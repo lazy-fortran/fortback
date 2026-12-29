@@ -1016,6 +1016,7 @@ contains
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
     integer :: to, from, count
+    logical :: is_wide
     if (is_constant(z_of(v))) then
       if (n_of(z_of(v)) <= 128) then
         call copy_short(v, table)
@@ -1032,8 +1033,41 @@ contains
     end if
     call copy(rdi, to, 2)
     call copy(rsi, from, 2)
-    call copy_loop(known_zeros((z_of(v))))
+    is_wide = can_be_wide((z_of(v)))
+    if (is_wide) then
+      call open_wide('5a', '51', table)
+      call line('48 8b d6 48 2b d7 48 83 fa 40 72 1a')         ! rdx = rsi - rdi. If it is from 0 to 63, the start
+      call line('c5 fe 6f 06 c5 fe 7f 07 48 8b d7 48 f7 da')   ! below would change what the loop reads
+      call line('83 e2 1f 48 03 fa 48 03 f2 48 2b ca')         ! 32 bytes, then on from the next multiple of 32 in rdi
+      call line('48 83 e9 40')                       ! sub rcx, 64
+      call line('c5 fe 6f 06 c5 fe 6f 4e 20 48 83 c6 40')      ! vmovdqu ymm0, [rsi]. ymm1, [rsi+32]. add rsi, 64
+      call line('c5 fe 7f 07 c5 fe 7f 4f 20 48 83 c7 40')
+      call line('48 83 e9 40 73 e0')                 ! sub rcx, 64. jae to the loop
+      call line('c5 f8 77 48 83 c1 40')              ! vzeroupper. add rcx, 64
+    end if
+    if (is_wide) call copy_loop(0)                   ! the aligned start leaves any number
+    if (.not. is_wide) call copy_loop(known_zeros((z_of(v))))
   end subroutine write_copy
+
+  ! rcx bytes: from 256 on, 64 at once if the processor has AVX2. What is left is for the loop behind. behind, rest: to there
+  subroutine open_wide(behind, rest, table)
+    character(len=*), intent(in) :: behind, rest
+    type(name_table), intent(in) :: table
+    call put_text(a2_text, '48 81 f9 00 01 00 00 72 ')
+    call line(behind)                                ! cmp rcx, 256. jb
+    call put_text(a2_text, 'call ')
+    call put_name(a2_text, table, wide_name)
+    call put_byte_to(a2_text, 10)
+    call put_text(a2_text, '3c 02 75 ')
+    call line(rest)                                  ! cmp al, 2. jne
+  end subroutine open_wide
+
+  function can_be_wide(count) result(answer)
+    integer, intent(in) :: count
+    logical :: answer
+    answer = wide_name /= 0
+    if (answer .and. is_constant(count)) answer = n_of(count) >= 256
+  end function can_be_wide
 
   function known_zeros(v) result(bits)               ! the last binary digits that are 0 in any case, up to 5
     integer, intent(in) :: v
@@ -1121,6 +1155,7 @@ contains
     type(name_table), intent(in) :: table
     integer :: to, count
     integer(int64) :: at, bytes
+    logical :: is_wide
     if (is_constant(y_of(v))) then
       if (n_of(y_of(v)) <= 128) then
         bytes = n_of(y_of(v))
@@ -1154,7 +1189,18 @@ contains
     call copy(rcx, count, 2)
     to = fetch((x_of(v)), rax, table)
     call copy(rdi, to, 2)
-    call clear_loop(known_zeros((y_of(v))))
+    is_wide = can_be_wide((y_of(v)))
+    if (is_wide) then
+      call open_wide('3e', '35', table)
+      call line('c5 f9 ef c0 c5 fe 7f 07 48 8b d7 48 f7 da')   ! vpxor xmm0, xmm0. 32 bytes, then on from the next
+      call line('83 e2 1f 48 03 fa 48 2b ca')        ! multiple of 32 in rdi
+      call line('48 83 e9 40')                       ! sub rcx, 64
+      call line('c5 fe 7f 07 c5 fe 7f 47 20 48 83 c7 40')      ! vmovdqu [rdi], ymm0. [rdi+32], ymm0. add rdi, 64
+      call line('48 83 e9 40 73 ed')                 ! sub rcx, 64. jae to the loop
+      call line('c5 f8 77 48 83 c1 40')              ! vzeroupper. add rcx, 64
+    end if
+    if (is_wide) call clear_loop(0)
+    if (.not. is_wide) call clear_loop(known_zeros((y_of(v))))
   end subroutine write_clear
 
   ! ------ Ends of blocks
