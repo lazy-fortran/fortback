@@ -1,0 +1,43 @@
+# Builds the back end with gfortran and tests it. FortFront stands beside fortback,
+# FortOS is downloaded at a fixed commit for the byte input and output of host programs.
+FORTOS_COMMIT := e77f2dbc9761611e7d287ee84f29457f69061f36
+FORTOS := build/fortos-$(FORTOS_COMMIT)
+FORTFRONT := $(if $(wildcard fortfront/src),,../)fortfront/src
+B := build
+vpath %.f90 src
+.DELETE_ON_ERROR:
+
+SHARED := $(FORTFRONT)/buffers.f90 $(FORTFRONT)/names.f90
+IR := ir.f90 ir_text.f90 a2_output.f90
+
+all: $(B)/host-ir_to_a2 $(B)/host-object_file
+
+$(B)/ir_to_a2.f90: $(SHARED) $(IR) ir_to_a2.f90
+	@mkdir -p $(B)
+	cat $^ > $@
+$(B)/object_file.f90: $(FORTFRONT)/buffers.f90 object_file.f90
+	@mkdir -p $(B)
+	cat $^ > $@
+
+define fetch
+	@mkdir -p $(@D)
+	git -C $(@D) init -q
+	git -C $(@D) fetch -q --depth 1 https://github.com/lazy-fortran/$(1) $(2)
+	git -C $(@D) -c advice.detachedHead=false checkout -q FETCH_HEAD
+endef
+build/fortos-$(FORTOS_COMMIT)/Makefile:
+	$(call fetch,fortos,$(FORTOS_COMMIT))
+$(FORTOS)/tests/host/bytes.f90: | build/fortos-$(FORTOS_COMMIT)/Makefile
+
+# By gfortran, with all checks
+$(B)/host-%: $(B)/%.f90 $(FORTOS)/tests/host/bytes.f90
+	@mkdir -p $@-files
+	gfortran -std=f2018 -Wall -Werror -O1 -g -fcheck=all -fsanitize=undefined -fno-sanitize-recover -J $@-files -o $@ $^
+
+# Regression golden: written by host-ir_to_a2 built from ffc main e94f4cc on
+# 2026-12-29, whose test-ir passes. It changes only with a stated reason.
+test: $(B)/host-ir_to_a2
+	$(B)/host-ir_to_a2 < test/control.ir > $(B)/control.a2
+	cmp $(B)/control.a2 test/control.a2.golden && echo "ir_to_a2 writes the golden A2 of ffc main e94f4cc"
+
+.PHONY: all test
