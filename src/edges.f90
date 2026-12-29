@@ -5,7 +5,8 @@ module edges
                     is_reached, new_block, new_operands, unlink, grow, c_phi, e_jump, e_branch, e_switch
   implicit none
   private
-  public :: tidy_blocks, find_blocks_before, find_dominators, find_loops, split_edges, dominates, successors, successor
+  public :: replace_successor, tidy_blocks, find_blocks_before, find_dominators, find_loops, split_edges, dominates, &
+            successors, successor
   public :: before_first, before_count, before, sequence, reached_count, above, loop_head, loop_depth, position, loop_before
 
   integer, allocatable :: before_first(:), before_count(:), before(:)  ! blocks from which one comes to b, each once
@@ -52,6 +53,14 @@ contains
       case_to(case_first(b) + k - 2) = s
     end if
   end subroutine set_successor
+
+  subroutine replace_successor(b, old, new)
+    integer, intent(in) :: b, old, new
+    integer :: k
+    do k = 1, successors(b)
+      if (successor(b, k) == old) call set_successor(b, k, new)
+    end do
+  end subroutine replace_successor
 
   subroutine room_for_blocks()
     integer :: i

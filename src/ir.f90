@@ -11,7 +11,7 @@ module ir
             o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, o_not_equal, o_less, &
             o_less_equal, o_greater, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, o_if, &
             o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
-            o_square_root, o_variable
+            o_square_root, o_variable, o_mark, o_take, o_release, o_fence, plain_calls
 
   integer, parameter :: t_none = 0, t_i8 = 1, t_i16 = 2, t_i32 = 3, t_i64 = 4, t_u8 = 5, t_u16 = 6, t_u32 = 7, t_u64 = 8, &
                         t_f32 = 9, t_f64 = 10
@@ -44,7 +44,8 @@ module ir
   integer, parameter :: o_block = 37, o_loop = 38, o_if = 39, o_else = 40, o_end = 41, o_branch = 42, o_branch_if = 43
   integer, parameter :: o_label = 44, o_jump = 45, o_switch = 46, o_case = 47, o_copy_memory = 48, o_clear_memory = 49
   integer, parameter :: o_square_root = 50, o_variable = 51
-  integer, parameter :: operation_count = 51
+  integer, parameter :: o_mark = 52, o_take = 53, o_release = 54, o_fence = 55
+  integer, parameter :: operation_count = 55
 
   character(len=17), parameter :: operation_name(operation_count) = [ &
     'procedure        ', 'end_procedure    ', 'data             ', 'end_data         ', 'zeros            ', &
@@ -57,7 +58,8 @@ module ir
     'return           ', 'block            ', 'loop             ', 'if               ', 'else             ', &
     'end              ', 'branch           ', 'branch_if        ', 'label            ', 'jump             ', &
     'switch           ', 'case             ', 'copy_memory      ', 'clear_memory     ', 'square_root      ', &
-    'variable         ']
+    'variable         ', 'mark             ', 'take             ', 'release          ', &
+    'fence            ']
 
   ! What stands behind the name, in this order: m name, l label, f second type, n number, t type, r type or nothing
   character(len=3), parameter :: operation_form(operation_count) = [ &
@@ -66,7 +68,7 @@ module ir
     't  ', 't  ', 't  ', 't  ', 't  ', 't  ', 't  ', 't  ', 't  ', 't  ', &
     't  ', 't  ', 'ft ', 'mnr', 'nr ', 'r  ', '   ', '   ', 'r  ', '   ', &
     '   ', 'n  ', 'n  ', 'l  ', 'l  ', 'n  ', 'nl ', '   ', '   ', 't  ', &
-    'nl ']
+    'nl ', 'mn ', 'm  ', 'm  ', '   ']
 
 contains
 
@@ -95,6 +97,29 @@ contains
     list%op(list%count)%a = a
     list%op(list%count)%n = n
   end subroutine add_operation
+
+  subroutine plain_calls(list)                       ! instead of mark, take and release. For outputs that move no load
+    type(code_list), intent(inout) :: list
+    type(operation) :: op
+    integer :: i, code, count
+    count = 0
+    do i = 1, list%count
+      if (list%op(i)%code == o_fence) cycle
+      count = count + 1
+      op = list%op(i)
+      list%op(count) = op
+    end do
+    list%count = count
+    do i = 1, list%count
+      code = list%op(i)%code
+      if (code < o_mark .or. code > o_release) cycle
+      list%op(i)%code = o_call
+      list%op(i)%n = 1
+      if (code == o_mark) list%op(i)%n = 0
+      list%op(i)%type = t_i64
+      if (code == o_release) list%op(i)%type = t_none
+    end do
+  end subroutine plain_calls
 
   function type_is_signed(t) result(r)               ! integers
     integer, intent(in) :: t

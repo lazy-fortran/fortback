@@ -9,21 +9,25 @@ module values
                 o_store, o_assign, o_duplicate, o_discard, o_add, o_multiply, o_and, o_or, o_xor, o_shift_left, o_shift_right, &
                 o_negate, o_equal, o_not_equal, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, &
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
-                o_square_root, o_variable
+                o_square_root, o_variable, o_mark, o_take, o_release, o_fence
   implicit none
   private
+  public :: m_mark, m_complete_mark, m_take, m_release, add_variable
   public :: c_phi, c_bits, e_none, e_jump, e_branch, e_switch, e_return
   public :: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, before_of, &
             same_as
   public :: operand, operand_from, operands
   public :: block_count, first_of, last_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
             case_to, case_total
-  public :: returns_twice, order, order_count, is_reached, variables, variable_offset, variable_bytes, whole_frame, &
+  public :: returns_twice, order, order_count, is_reached, variables, variable_offset, variable_bytes, own_bytes, &
             frame_bytes
-  public :: read_procedure, make_value, link_last, link_first, link_before, unlink, final_value, new_block, grow, grow_long
+  public :: open_inlining, close_inlining, read_procedure, make_value, link_last, link_first, link_before, unlink, &
+            final_value, new_block, grow, grow_long, only_variable_at
   public :: is_pure, has_effect, has_list, resolve, new_operands, class_of, is_commutative, is_constant, is_short
 
   integer, parameter :: c_phi = 60, c_bits = 61      ! besides those of the IR. c_bits: the same bits as another type of this size
+
+  integer(int64), parameter :: m_mark = 1, m_complete_mark = 2, m_take = 3, m_release = 4      ! n of a call, otherwise 0
 
   ! x, y, z are the operands. Load and store: x + index*scale + n is the address, y the value. Convert and c_bits: a is the type
   ! before. Calls and c_phi: x is the first of y places in operand, z the address for call_address. Copy: x to, y from, z bytes
@@ -54,17 +58,32 @@ module values
   integer(int64), allocatable :: variable_offset(:), variable_bytes(:)
   integer, allocatable :: known(:)                   ! variables that have not ended, by rising offset
   integer :: known_count
-  logical :: whole_frame                             ! some address belongs to no variable
+  integer(int64) :: own_bytes                        ! of the frame without the procedures that are read in place of their calls
   integer(int64) :: frame_bytes
   logical :: returns_twice                           ! it calls the procedure that works as setjmp: all variables stay in memory
+
+  ! Small procedures are read in place of their call. For each name: its operation o_procedure in the list, and if it is small and
+  ! simple enough
+  integer, allocatable :: procedure_at(:), fitness(:)
+  logical :: knows_procedures = .false.
+  integer, parameter :: f_unknown = 0, f_good = 1, f_bad = 2
+  integer, parameter :: always_length = 40, loop_length = 400, deepest = 8, most_values = 20000
+  integer(int64), parameter :: largest_frame = 4096
+  integer :: level                                   ! of procedures within procedures now
+  integer :: inside(deepest)                         ! their names
+  integer :: given                                   ! place of the values of the present one in given_value, first parameter 0
+  integer, allocatable :: given_value(:)
+  integer :: given_count
+  integer(int64) :: local_base, result_place         ! of its local memory and its result in the frame
+  integer :: return_nest
 
   ! State of the reader
   integer :: here                                    ! the block that is written
   integer, allocatable :: stack(:)
   integer :: depth
   integer :: nested
-  integer, allocatable :: nest_code(:), nest_start(:), nest_end(:), nest_depth(:), nest_type(:), nest_body(:), nest_test(:), &
-                          nest_last(:), nest_value(:), nest_from(:)
+  integer, allocatable :: nest_code(:), nest_start(:), nest_end(:), nest_depth(:), nest_type(:), nest_test(:), &
+                          nest_last(:), nest_value(:)
   integer, allocatable :: label_block(:)
   logical :: is_correct
   integer, parameter :: longest_test = 30            ! operations of a loop's test that are written twice
@@ -240,7 +259,7 @@ contains
     integer, intent(in) :: code
     logical :: answer
     answer = code == o_store .or. code == o_call .or. code == o_call_address .or. code == o_copy_memory .or. &
-             code == o_clear_memory
+             code == o_clear_memory .or. code == o_fence
   end function has_effect
 
   function has_list(code) result(answer)             ! its operands stand in operand
@@ -392,9 +411,12 @@ contains
     case_total = 0
     variables = 0
     known_count = 0
-    whole_frame = .false.
     returns_twice = .false.
+    level = 0
+    given_count = 0
+    local_base = 0
     frame_bytes = list%op(first)%n
+    own_bytes = frame_bytes
     depth = 0
     nested = 0
     is_correct = .true.
@@ -430,7 +452,7 @@ contains
     n = list%op(i)%n
     select case (code)
     case (o_variable)
-      call add_variable(n, int(list%op(i)%a, int64))
+      call add_variable(local_base + n, int(list%op(i)%a, int64))
     case (o_constant)
       call push(add_value(code, type, 0, 0, n))
     case (o_address, o_procedure_address)
@@ -438,10 +460,15 @@ contains
       a_of(v) = list%op(i)%a
       call push(v)
     case (o_local)
-      v = add_value(code, t_u64, 0, 0, n)
-      a_of(v) = variable_at(n)
+      v = add_value(code, t_u64, 0, 0, local_base + n)
+      a_of(v) = variable_at(local_base + n)
       call push(v)
     case (o_parameter)
+      if (level > 0) then                            ! with the load behind it
+        i = i + 1
+        call push(as_type((given_value(given + int(n))), list%op(i)%type))
+        return
+      end if
       v = add_value(code, t_u64, 0, 0, 0_int64)
       a_of(v) = int(n)
       call push(v)
@@ -480,6 +507,12 @@ contains
         is_correct = .false.
         return
       end if
+      if (code == o_call) then
+        if (is_inlined(list, i)) then
+          call read_inside(list, i)
+          return
+        end if
+      end if
       x = new_operands(count)
       do k = 1, count
         operand(x + k - 1) = stack(depth - count + k)
@@ -489,6 +522,23 @@ contains
       z_of(v) = z
       a_of(v) = list%op(i)%a
       if (type /= t_none) call push(v)
+    case (o_fence)
+      v = add_value(code, t_none, 0, 0, 0_int64)
+    case (o_mark, o_take, o_release)
+      count = 1
+      if (code == o_mark) count = 0
+      y = 0
+      if (count == 1) y = fitted(pop(), t_i64)
+      x = new_operands(count)
+      if (count == 1) operand(x) = y
+      type = t_i64
+      if (code == o_release) type = t_none
+      v = add_value(o_call, type, x, count, m_take)
+      if (code == o_mark) n_of(v) = m_mark
+      if (code == o_mark .and. n == 1) n_of(v) = m_complete_mark
+      if (code == o_release) n_of(v) = m_release
+      a_of(v) = list%op(i)%a
+      if (code /= o_release) call push(v)
     case (o_copy_memory)
       z = fitted(pop(), t_i64)
       y = pop()
@@ -523,12 +573,23 @@ contains
   recursive subroutine read_control(list, i)
     type(code_list), intent(in) :: list
     integer, intent(inout) :: i
-    integer :: code, b, c, v, k
+    integer :: code, b, c, v, k, x
     code = list%op(i)%code
     select case (code)
     case (o_return)
       v = 0
       if (list%op(i)%type /= t_none) v = pop()
+      if (level > 0) then
+        if (v > 0) then
+          x = add_value(o_local, t_u64, 0, 0, result_place)
+          a_of(x) = variable_at(result_place)
+          v = fitted(v, list%op(i)%type)
+          x = add_value(o_store, list%op(i)%type, x, v, 0_int64)
+        end if
+        call end_block(e_jump, 0, nest_end(return_nest), 0)
+        call start_block(new_block())
+        return
+      end if
       call end_block(e_return, v, 0, 0)
       end_type(here) = list%op(i)%type
       call start_block(new_block())
@@ -590,6 +651,161 @@ contains
     end select
   end subroutine read_control
 
+  ! ------ Procedures in place of their calls
+
+  subroutine open_inlining(list, names)              ! names: how many there are
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: names
+    integer :: i
+    call grow(procedure_at, names + 1)
+    call grow(fitness, names + 1)
+    do i = 1, names
+      procedure_at(i) = 0
+      fitness(i) = f_unknown
+    end do
+    do i = 1, list%count
+      if (list%op(i)%code == o_procedure) procedure_at(list%op(i)%a) = i
+    end do
+    knows_procedures = .true.
+  end subroutine open_inlining
+
+  subroutine close_inlining()
+    knows_procedures = .false.
+  end subroutine close_inlining
+
+  function length_of(list, name) result(length)      ! of a procedure that is there and fit
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: name
+    integer :: length
+    if (fitness(name) == f_unknown) call judge(list, name)
+    length = 1000000
+    if (fitness(name) == f_good) then
+      length = 0
+      do while (list%op(procedure_at(name) + length + 1)%code /= o_end_procedure)
+        length = length + 1
+        if (length > loop_length) return
+      end do
+    end if
+  end function length_of
+
+  subroutine judge(list, name)
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: name
+    integer :: i, code
+    fitness(name) = f_bad
+    i = procedure_at(name)
+    if (i == 0) return
+    if (list%op(i)%n > largest_frame) return
+    i = i + 1
+    do while (list%op(i)%code /= o_end_procedure)
+      code = list%op(i)%code
+      if (code == o_label .or. code == o_jump .or. code == o_switch) return
+      if (code == o_call .and. list%op(i)%a == name) return
+      if (code == o_local .and. list%op(i)%n < 8) return       ! the address of the whole local memory
+      if (code == o_parameter .and. list%op(i + 1)%code /= o_load) return
+      if (i > procedure_at(name) + loop_length) return
+      i = i + 1
+    end do
+    fitness(name) = f_good
+  end subroutine judge
+
+  function is_inlined(list, i) result(answer)
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: i                         ! the call
+    logical :: answer
+    integer :: k, name, length, first, count, from, to
+    answer = .false.
+    if (.not. knows_procedures .or. level == deepest .or. returns_twice .or. values_count > most_values) return
+    name = list%op(i)%a
+    do k = 1, level
+      if (inside(k) == name) return
+    end do
+    length = length_of(list, name)
+    if (length > loop_length) return
+    if (length > always_length) then
+      do k = 1, nested
+        if (nest_code(k) == o_loop) answer = .true.
+      end do
+      if (.not. answer) return
+      answer = .false.
+    end if
+    first = procedure_at(name)
+    count = int(list%op(i)%n)
+    do k = first + 1, first + length                 ! the parameters have to be what the procedure loads
+      if (list%op(k)%code /= o_parameter) cycle
+      if (list%op(k)%n < 0 .or. list%op(k)%n >= count) return
+      from = type_of(stack(depth - int(list%op(k)%n)))
+      to = list%op(k + 1)%type
+      if (from == to) cycle
+      if (type_is_real(from) .or. type_is_real(to)) return
+    end do
+    answer = .true.
+  end function is_inlined
+
+  function as_type(v, type) result(w)                ! an integer as a load from the memory of a parameter gives it
+    integer, intent(in) :: v, type
+    integer :: w
+    w = v
+    if (type_of(v) == type) return
+    w = add_value(o_convert, type, v, 0, 0_int64)
+    a_of(w) = type_of(v)
+  end function as_type
+
+  recursive subroutine read_inside(list, call_place)
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: call_place
+    integer :: i, k, count, name, type, x, old_given, old_nest, old_depth
+    integer(int64) :: old_base, old_result, bytes
+    name = list%op(call_place)%a
+    type = list%op(call_place)%type
+    count = int(list%op(call_place)%n)
+    old_given = given
+    old_nest = return_nest
+    old_base = local_base
+    old_result = result_place
+    given = given_count + 1
+    given_count = given_count + count
+    call grow(given_value, given_count + 1)
+    do k = 0, count - 1                              ! the first parameter is the last value
+      given_value(given + k) = stack(depth - k)
+    end do
+    depth = depth - count
+    old_depth = depth
+    level = level + 1
+    inside(level) = name
+    result_place = iand(frame_bytes + 7, -8_int64)
+    local_base = result_place + 8
+    bytes = list%op(procedure_at(name))%n
+    frame_bytes = local_base + bytes
+    call add_variable(result_place, 8_int64)
+    call open_nest_room()
+    return_nest = nested
+    nest_code(nested) = o_block
+    nest_end(nested) = new_block()
+    i = procedure_at(name) + 1
+    do while (list%op(i)%code /= o_end_procedure)
+      call read_operation(list, i)
+      if (.not. is_correct) return
+      i = i + 1
+    end do
+    if (nested /= return_nest) is_correct = .false.
+    call end_block(e_jump, 0, nest_end(nested), 0)
+    call start_block(nest_end(nested))
+    nested = nested - 1
+    depth = old_depth
+    if (type /= t_none) then
+      x = add_value(o_local, t_u64, 0, 0, result_place)
+      a_of(x) = variable_at(result_place)
+      call push(add_value(o_load, type, x, 0, 0_int64))
+    end if
+    level = level - 1
+    given_count = given - 1
+    given = old_given
+    return_nest = old_nest
+    local_base = old_base
+    result_place = old_result
+  end subroutine read_inside
+
   function block_of_label(label) result(b)
     integer, intent(in) :: label
     integer :: b
@@ -609,26 +825,10 @@ contains
     code = list%op(i)%code
     v = 0
     if (code == o_if) v = pop()
-    nested = nested + 1
+    call open_nest_room()
     k = nested
-    call grow(nest_code, k)
-    call grow(nest_start, k)
-    call grow(nest_end, k)
-    call grow(nest_depth, k)
-    call grow(nest_type, k)
-    call grow(nest_body, k)
-    call grow(nest_test, k)
-    call grow(nest_last, k)
-    call grow(nest_value, k)
-    call grow(nest_from, k)
     nest_code(k) = code
-    nest_depth(k) = depth
     nest_type(k) = list%op(i)%type
-    nest_body(k) = 0
-    nest_test(k) = 0
-    nest_last(k) = 0
-    nest_value(k) = 0
-    nest_from(k) = 0
     b = new_block()
     nest_start(k) = b
     c = new_block()
@@ -653,6 +853,25 @@ contains
       call start_block(b)
     end if
   end subroutine open_nest
+
+  subroutine open_nest_room()                        ! for one more block
+    integer :: k
+    nested = nested + 1
+    k = nested
+    call grow(nest_code, k)
+    call grow(nest_start, k)
+    call grow(nest_end, k)
+    call grow(nest_depth, k)
+    call grow(nest_type, k)
+    call grow(nest_test, k)
+    call grow(nest_last, k)
+    call grow(nest_value, k)
+    nest_depth(k) = depth
+    nest_type(k) = t_none
+    nest_test(k) = 0
+    nest_last(k) = 0
+    nest_value(k) = 0
+  end subroutine open_nest_room
 
   ! first = 0: the loop does not begin with a test. Otherwise branch_if stands behind last
   subroutine find_test(list, k, start, first, last)
@@ -779,7 +998,23 @@ contains
     if (k > 0) then
       if (n >= variable_offset(k) + max(variable_bytes(k), 1_int64)) k = 0
     end if
-    if (k == 0) whole_frame = .true.
   end function variable_at
+
+  ! An inner procedure gets the address of the whole local memory of its host. Read in place of its call, it gives places in this
+  ! memory without their variable. 0: there is none, or several share the place
+  function only_variable_at(n) result(k)
+    integer(int64), intent(in) :: n
+    integer :: k, i
+    k = 0
+    if (n < 0 .or. n >= own_bytes) return
+    do i = 1, variables
+      if (n < variable_offset(i) .or. n >= variable_offset(i) + variable_bytes(i)) cycle
+      if (k > 0) then
+        k = 0
+        return
+      end if
+      k = i
+    end do
+  end function only_variable_at
 
 end module values

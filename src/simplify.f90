@@ -1,15 +1,15 @@
 ! Simpler values: numbers calculated here, constants of a chain together at its end, equal values only once, unused ones gone.
 module simplify
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_f32, &
-                o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, o_subtract, &
+  use ir, only: o_call, type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, &
+                t_f32, o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, o_subtract, &
                 o_multiply, o_divide, o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, &
                 o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert
-  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, n_of, a_of, block_of, next_of, same_as, &
-                    operand, first_of, end_kind, end_value, to_1, to_2, final_value, make_value, link_before, unlink, grow, &
-                    has_list, has_effect, is_pure, is_commutative, is_constant, is_short, resolve, c_phi, c_bits, e_jump, &
-                    e_branch
-  use edges, only: sequence, reached_count, dominates
+  use values, only: values_count, block_count, code_of, type_of, x_of, y_of, z_of, index_of, n_of, a_of, block_of, next_of, &
+                    same_as, operand, first_of, end_kind, end_value, to_1, to_2, final_value, make_value, link_before, unlink, &
+                    grow, has_list, has_effect, is_pure, is_commutative, is_constant, is_short, resolve, only_variable_at, c_phi, &
+                    c_bits, e_jump, e_branch
+  use edges, only: sequence, reached_count, dominates, before_first, before_count, before
   implicit none
   private
   public :: simplify_values, remove_unused, canonical
@@ -20,6 +20,13 @@ module simplify
   integer(int64), parameter :: calm = 1099511627776_int64        ! products and sums of smaller numbers stay in 64 bits
   logical :: is_changed
 
+  ! Each store or call makes a new state of the memory. Loads from the same place in the same state give the same value
+  integer :: states
+  integer, allocatable :: made_by(:), state_before(:)          ! the store that made a state, 0: something else did
+  integer, allocatable :: state_at_end(:)            ! of each block, 0: not known yet
+  integer, allocatable :: state_of(:)                ! of a load
+  integer :: state                                   ! the present one
+
 contains
 
   subroutine simplify_values(changed)
@@ -27,15 +34,31 @@ contains
     integer :: i, b, v, next
     is_changed = .false.
     call open_buckets()
+    states = 0
+    call grow(state_at_end, block_count + 1)
+    do i = 1, block_count
+      state_at_end(i) = 0
+    end do
     do i = 1, reached_count
       b = sequence(i)
+      state = 0
+      if (before_count(b) == 1) state = state_at_end(before(before_first(b)))
+      if (state == 0) call new_state(0)
       v = first_of(b)
       do while (v > 0)
         next = next_of(v)
         call resolve(v)
         call treat(v)
+        if (has_effect(code_of(v))) then
+          if (code_of(v) == o_store) then
+            call new_state(v)
+          else if (code_of(v) /= o_call .or. n_of(v) == 0) then      ! mark, take and release change nothing
+            call new_state(0)
+          end if
+        end if
         v = next
       end do
+      state_at_end(b) = state
       call simplify_end(b)
     end do
     do i = 1, reached_count                          ! phis have operands from blocks further down
@@ -48,6 +71,16 @@ contains
     end do
     changed = is_changed
   end subroutine simplify_values
+
+  subroutine new_state(store)
+    integer, intent(in) :: store
+    states = states + 1
+    call grow(made_by, states)
+    call grow(state_before, states)
+    made_by(states) = store
+    state_before(states) = state
+    state = states
+  end subroutine new_state
 
   subroutine open_buckets()
     integer :: i
@@ -77,6 +110,7 @@ contains
       call treat_phi(v)
     else if (code_of(v) == o_load .or. code_of(v) == o_store) then
       call treat_access(v)
+      if (code_of(v) == o_load) call treat_load(v)
     else if (is_pure(code_of(v))) then
       w = simpler(v)
       if (w == v) call find_equal(v, w)
@@ -139,6 +173,8 @@ contains
     logical :: answer
     answer = code_of(v) == code_of(w) .and. type_of(v) == type_of(w) .and. x_of(v) == x_of(w) .and. y_of(v) == y_of(w) .and. &
              a_of(v) == a_of(w) .and. n_of(v) == n_of(w) .and. block_of(w) > 0
+    if (.not. answer .or. code_of(v) /= o_load) return
+    answer = state_of(v) == state_of(w)
   end function is_equal
 
   subroutine treat_phi(v)
@@ -164,9 +200,9 @@ contains
     call replace(v, w)
   end subroutine treat_phi
 
-  subroutine treat_access(v)                         ! numbers of the address go into the instruction
+  recursive subroutine treat_access(v)                         ! numbers of the address go into the instruction
     integer, intent(in) :: v
-    integer :: x
+    integer :: x, k
     x = x_of(v)
     do while (code_of(x) == o_add)
       if (.not. is_constant(y_of(x))) return
@@ -177,7 +213,120 @@ contains
       x_of(v) = x
       is_changed = .true.
     end do
+    if (code_of(x) /= o_local .or. a_of(x) > 0) return
+    k = only_variable_at(n_of(x) + n_of(v))          ! a variable of the host in an inner procedure read in its place
+    if (k == 0) return
+    k = build(o_local, type_of(x), 0, 0, n_of(x) + n_of(v), k, v)
+    x_of(v) = k
+    n_of(v) = 0
+    is_changed = .true.
   end subroutine treat_access
+
+  recursive subroutine treat_load(v)                 ! a value that a store wrote or another load found is known
+    integer, intent(in) :: v
+    integer :: s, c, step, w
+    s = state
+    do step = 1, 12
+      c = made_by(s)
+      if (c == 0) exit
+      if (x_of(c) == x_of(v) .and. n_of(c) == n_of(v) .and. is_same_kind(type_of(c), type_of(v))) then
+        w = y_of(c)
+        call replace(v, w)
+        return
+      end if
+      if (.not. are_apart(c, v)) exit
+      s = state_before(s)
+    end do
+    call grow(state_of, values_count + 1)
+    state_of(v) = s
+    call find_equal(v, w)
+    call replace(v, w)
+  end subroutine treat_load
+
+  function is_same_kind(a, b) result(answer)         ! types whose numbers stand in a register as they stand in memory
+    integer, intent(in) :: a, b
+    logical :: answer
+    answer = type_bytes(a) == type_bytes(b) .and. type_bytes(a) >= 4 .and. (type_is_real(a) .eqv. type_is_real(b))
+  end function is_same_kind
+
+  function are_apart(c, v) result(answer)            ! two places in memory without a common byte
+    integer, intent(in) :: c, v
+    logical :: answer
+    integer :: x, y
+    integer(int64) :: from, to
+    x = x_of(c)
+    y = x_of(v)
+    from = n_of(c)
+    to = n_of(v)
+    answer = .false.
+    if (x /= y) then
+      if (.not. has_name(x) .or. .not. has_name(y)) return
+      answer = code_of(x) /= code_of(y) .or. a_of(x) /= a_of(y)
+      if (answer) return
+      from = from + n_of(x)
+      to = to + n_of(y)
+    end if
+    answer = from + type_bytes(type_of(c)) <= to .or. to + type_bytes(type_of(v)) <= from
+  end function are_apart
+
+  function has_name(x) result(answer)                ! the address of a certain variable
+    integer, intent(in) :: x
+    logical :: answer
+    answer = code_of(x) == o_address .or. (code_of(x) == o_local .and. a_of(x) > 0)
+  end function has_name
+
+  ! So many of the lowest binary digits can differ from 0
+  recursive function digits_of(v, depth) result(count)
+    integer, intent(in) :: v, depth
+    integer :: count, all_digits, x, y
+    integer(int64) :: n
+    all_digits = 32
+    if (type_bytes(type_of(v)) == 8) all_digits = 64
+    count = all_digits
+    if (type_is_real(type_of(v)) .or. depth == 0) return
+    select case (code_of(v))
+    case (o_constant)
+      n = n_of(v)
+      if (n < 0) return
+      count = 0
+      do while (n > 0)
+        n = n/2
+        count = count + 1
+      end do
+    case (o_and)
+      x = digits_of(x_of(v), depth - 1)
+      y = digits_of(y_of(v), depth - 1)
+      count = min(x, y)
+    case (o_or, o_xor)
+      x = digits_of(x_of(v), depth - 1)
+      y = digits_of(y_of(v), depth - 1)
+      count = max(x, y)
+    case (o_add)
+      x = digits_of(x_of(v), depth - 1)
+      y = digits_of(y_of(v), depth - 1)
+      count = min(max(x, y) + 1, all_digits)
+    case (o_multiply)
+      x = digits_of(x_of(v), depth - 1)
+      y = digits_of(y_of(v), depth - 1)
+      count = min(x + y, all_digits)
+    case (o_shift_right)
+      if (.not. is_constant(y_of(v))) return
+      if (n_of(y_of(v)) < 0 .or. n_of(y_of(v)) >= all_digits .or. type_bytes(type_of(v)) < 4) return
+      x = digits_of(x_of(v), depth - 1)
+      if (type_is_signed(type_of(v)) .and. x == all_digits) return
+      count = max(x - int(n_of(y_of(v))), 0)
+    case (o_load)
+      if (type_of(v) == t_u8) count = 8
+      if (type_of(v) == t_u16) count = 16
+    case (o_convert)
+      if (type_is_real(a_of(v)) .or. type_bytes(type_of(v)) < 4) return
+      x = digits_of(x_of(v), depth - 1)
+      if (type_is_signed(a_of(v)) .and. x >= 8*type_bytes(a_of(v))) return
+      if (type_bytes(a_of(v)) < 4) return
+      count = min(x, all_digits)
+    end select
+    if (code_of(v) >= o_equal .and. code_of(v) <= o_greater_equal) count = 1
+  end function digits_of
 
   function is_calm(n) result(answer)
     integer(int64), intent(in) :: n
@@ -283,7 +432,9 @@ contains
         w = build(o_add, type, x_of(x), build_constant(type, c + n_of(y_of(x)), v), 0_int64, 0, v)
       else if (code_of(x) == o_local .or. code_of(x) == o_address .or. code_of(x) == o_parameter) then
         if (abs(n_of(x) + c) > 1073741824_int64) return
-        w = build(code_of(x), type_of(x), 0, 0, n_of(x) + c, a_of(x), v)
+        w = a_of(x)
+        if (code_of(x) == o_local .and. w == 0) w = only_variable_at(n_of(x) + c)
+        w = build(code_of(x), type_of(x), 0, 0, n_of(x) + c, w, v)
       end if
     case (o_multiply)
       if (c == 1) then
@@ -306,7 +457,7 @@ contains
     case (o_and)
       if (c == 0) then
         w = y_of(v)
-      else if (c == -1) then
+      else if (c == -1 .or. covers(c, digits_of(x, 4))) then
         w = x
       else if (code_of(x) == o_and) then
         if (is_constant(y_of(x))) w = build(o_and, type, x_of(x), build_constant(type, iand(c, n_of(y_of(x))), v), 0_int64, 0, v)
@@ -323,6 +474,17 @@ contains
       if (c == 0) w = x
     end select
   end function with_number
+
+  function covers(mask, digits) result(answer)       ! all of these lowest digits
+    integer(int64), intent(in) :: mask
+    integer, intent(in) :: digits
+    logical :: answer
+    integer(int64) :: all
+    answer = .false.
+    if (digits > 62) return
+    all = ishft(1_int64, digits) - 1
+    answer = iand(mask, all) == all
+  end function covers
 
   subroutine calculate(code, type, a, b, r, is_known)
     integer, intent(in) :: code, type

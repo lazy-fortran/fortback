@@ -8,6 +8,7 @@ module a2_output
                 o_address, o_procedure_address
   use a2_lines, only: a2_text, makes_object, labels, label_base, line, empty_place, foreign_name, foreign_count, foreign_rows, &
                       foreign_uses, is_empty, foreign_number
+  use values, only: open_inlining, close_inlining
   use optimiser, only: write_procedure
   implicit none
   private
@@ -114,7 +115,9 @@ contains
   subroutine write_a2(list, table)
     type(code_list), intent(in) :: list
     type(name_table), intent(in) :: table
+    call open_inlining(list, table%count)
     call write_unit(list, 1, list%count, table)
+    call close_inlining()
   end subroutine write_a2
 
   subroutine write_unit(list, first, last, table)    ! one procedure or data, or several

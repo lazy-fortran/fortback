@@ -1,0 +1,425 @@
+! Values that are the same in every round of a loop are calculated in front of it, and counters are kept with the width in which
+! addresses need them.
+module loops
+  use, intrinsic :: iso_fortran_env, only: int64
+  use ir, only: type_is_real, t_i32, t_i64, t_u64, o_constant, o_address, o_procedure_address, o_local, o_parameter, o_add, &
+                o_divide, o_remainder, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert
+  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, order, &
+                    order_count, first_of, end_kind, end_value, to_1, to_2, has_list, same_as, new_block, new_operands, &
+                    make_value, link_first, link_last, link_before, unlink, resolve, is_pure, is_constant, is_short, grow, c_phi, &
+                    e_jump, e_branch
+  use edges, only: sequence, reached_count, before_first, before_count, before, loop_head, loop_before, dominates, successors, &
+                   replace_successor, find_blocks_before, find_dominators, find_loops
+  implicit none
+  private
+  public :: unroll_short_loops, open_loops, move_out_of_loops, widen_counters, front_of, is_in_loop
+
+  integer, allocatable :: front(:)                   ! for the first block of a loop: the block in front, which leads only to it
+  integer, allocatable :: outside(:)
+  integer, allocatable :: copy_of(:), later(:)       ! of the values of a loop in the present round and of its phis in the next one
+  integer, parameter :: most_rounds = 8, most_copies = 200
+
+contains
+
+  function front_of(h) result(b)
+    integer, intent(in) :: h
+    integer :: b
+    b = front(h)
+  end function front_of
+
+  function is_in_loop(b, h) result(answer)           ! h: first block of a loop
+    integer, intent(in) :: b, h
+    logical :: answer
+    integer :: k
+    answer = .true.
+    k = loop_head(b)
+    do while (k > 0)
+      if (k == h) return
+      k = loop_before(k)
+    end do
+    answer = .false.
+  end function is_in_loop
+
+  ! Gives each loop a block in front, with the edges known afterwards
+  subroutine open_loops()
+    integer :: i, h, count
+    logical :: is_changed
+    call find_loops()
+    is_changed = .false.
+    count = reached_count
+    do i = 1, count
+      h = sequence(i)
+      if (loop_head(h) /= h) cycle
+      call make_front(h, is_changed)
+    end do
+    if (is_changed) then
+      call find_blocks_before()
+      call find_dominators()
+      call find_loops()
+    end if
+    call grow(front, size(loop_head))
+    do i = 1, reached_count
+      h = sequence(i)
+      if (loop_head(h) == h) front(h) = the_front(h)
+    end do
+  end subroutine open_loops
+
+  function the_front(h) result(b)
+    integer, intent(in) :: h
+    integer :: b, k
+    b = 0
+    do k = before_first(h), before_first(h) + before_count(h) - 1
+      if (.not. dominates(h, before(k))) b = before(k)
+    end do
+  end function the_front
+
+  subroutine make_front(h, is_changed)
+    integer, intent(in) :: h
+    logical, intent(inout) :: is_changed
+    integer :: k, count, p, new, v, w, x, first, stay, i, place
+    count = 0
+    do k = before_first(h), before_first(h) + before_count(h) - 1
+      p = before(k)
+      if (dominates(h, p)) cycle
+      count = count + 1
+      call grow(outside, count)
+      outside(count) = p
+    end do
+    if (count == 1) then
+      if (successors(outside(1)) == 1) return
+    end if
+    is_changed = .true.
+    new = new_block()
+    end_kind(new) = e_jump
+    to_1(new) = h
+    do k = 1, count
+      call replace_successor((outside(k)), h, new)
+    end do
+    v = first_of(h)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) exit
+      first = new_operands(count + y_of(v))          ! those from outside for a phi in the new block, the others stay
+      w = make_value(c_phi, type_of(v), first, 0, 0_int64)
+      stay = first + count
+      do k = x_of(v), x_of(v) + y_of(v) - 1
+        if (dominates(h, operand_from(k))) then
+          operand(stay) = operand(k)
+          operand_from(stay) = operand_from(k)
+          stay = stay + 1
+        else
+          operand(first + y_of(w)) = operand(k)
+          operand_from(first + y_of(w)) = operand_from(k)
+          y_of(w) = y_of(w) + 1
+        end if
+      end do
+      x = w
+      if (y_of(w) == 1) x = operand(first)
+      if (y_of(w) > 1) call link_last(new, w)
+      operand(stay) = x
+      operand_from(stay) = new
+      x_of(v) = first + count
+      y_of(v) = stay - first - count + 1
+      v = next_of(v)
+    end do
+    place = 0
+    do i = 1, order_count
+      if (order(i) == h) place = i
+    end do
+    order_count = order_count + 1
+    call grow(order, order_count)
+    do i = order_count, place + 1, -1
+      order(i) = order(i - 1)
+    end do
+    order(place) = new
+  end subroutine make_front
+
+  ! ------ Loops of few rounds, one round behind the other
+
+  subroutine unroll_short_loops(is_changed)
+    logical, intent(out) :: is_changed
+    integer :: i, h, rounds, count
+    is_changed = .false.
+    call open_loops()
+    count = reached_count
+    do i = 1, count
+      h = sequence(i)
+      if (loop_head(h) /= h .or. end_kind(h) /= e_branch) cycle
+      if (to_1(h) /= h .and. to_2(h) /= h) cycle     ! more than one block
+      if (front(h) == 0) cycle
+      call count_rounds(h, rounds)
+      if (rounds == 0) cycle
+      if (rounds*length_of(h) > most_copies) cycle
+      call unroll(h, rounds)
+      is_changed = .true.
+    end do
+  end subroutine unroll_short_loops
+
+  function length_of(b) result(length)
+    integer, intent(in) :: b
+    integer :: length, v
+    length = 0
+    v = first_of(b)
+    do while (v > 0)
+      if (code_of(v) /= o_constant .and. code_of(v) /= c_phi) length = length + 1
+      v = next_of(v)
+    end do
+  end function length_of
+
+  subroutine count_rounds(h, rounds)                 ! 0: not known or too many
+    integer, intent(in) :: h
+    integer, intent(out) :: rounds
+    integer :: v, x, i, k, start, next
+    integer(int64) :: now, step, limit
+    logical :: goes_on, tests_next
+    rounds = 0
+    v = end_value(h)
+    if (code_of(v) < o_equal .or. code_of(v) > o_greater_equal) return
+    if (a_of(v) /= t_i32 .and. a_of(v) /= t_i64) return
+    if (.not. is_constant(y_of(v))) return
+    limit = n_of(y_of(v))
+    x = x_of(v)
+    tests_next = code_of(x) == o_add
+    i = x
+    if (tests_next) i = x_of(x)
+    if (code_of(i) /= c_phi) return
+    if (block_of(i) /= h .or. y_of(i) /= 2) return
+    k = x_of(i)
+    if (operand_from(k) /= front(h)) k = k + 1
+    if (operand_from(k) /= front(h)) return
+    start = operand(k)
+    next = operand(2*x_of(i) + 1 - k)
+    if (.not. is_constant(start) .or. code_of(next) /= o_add) return
+    if (tests_next .and. next /= x) return
+    if (x_of(next) /= i .or. .not. is_constant(y_of(next))) return
+    now = n_of(start)
+    step = n_of(y_of(next))
+    if (.not. is_short(now) .or. .not. is_short(step) .or. .not. is_short(limit)) return
+    do k = 1, most_rounds
+      if (tests_next) now = now + step
+      if (.not. is_short(now)) return
+      select case (code_of(v))
+      case (o_equal)
+        goes_on = now == limit
+      case (o_not_equal)
+        goes_on = now /= limit
+      case (o_less)
+        goes_on = now < limit
+      case (o_less_equal)
+        goes_on = now <= limit
+      case (o_greater)
+        goes_on = now > limit
+      case default
+        goes_on = now >= limit
+      end select
+      if (to_1(h) /= h) goes_on = .not. goes_on
+      if (.not. goes_on) then
+        rounds = k
+        return
+      end if
+      if (.not. tests_next) now = now + step
+    end do
+  end subroutine count_rounds
+
+  function in_round(x, h) result(y)                  ! the value x of the loop in the present round
+    integer, intent(in) :: x, h
+    integer :: y
+    y = x
+    if (x == 0) return
+    if (block_of(x) == h) y = copy_of(x)
+  end function in_round
+
+  subroutine unroll(h, rounds)                       ! the last round stays where the loop was, the others stand in front
+    integer, intent(in) :: h, rounds
+    integer :: v, w, k, round, next, from
+    call grow(copy_of, values_count + 1)
+    call grow(later, values_count + 1)
+    from = front(h)
+    v = first_of(h)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) exit
+      k = x_of(v)
+      if (operand_from(k) /= from) k = k + 1
+      copy_of(v) = operand(k)
+      v = next_of(v)
+    end do
+    do round = 1, rounds - 1
+      v = first_of(h)
+      do while (v > 0)
+        if (code_of(v) /= c_phi) then
+          w = copied(v, h)
+          call link_last(from, w)
+          copy_of(v) = w
+        end if
+        v = next_of(v)
+      end do
+      v = first_of(h)
+      do while (v > 0)
+        if (code_of(v) /= c_phi) exit
+        k = x_of(v)
+        if (operand_from(k) == from) k = k + 1
+        later(v) = in_round((operand(k)), h)
+        v = next_of(v)
+      end do
+      v = first_of(h)
+      do while (v > 0)
+        if (code_of(v) /= c_phi) exit
+        copy_of(v) = later(v)
+        v = next_of(v)
+      end do
+    end do
+    v = first_of(h)
+    do while (v > 0)
+      next = next_of(v)
+      if (code_of(v) /= c_phi) exit
+      same_as(v) = copy_of(v)
+      call unlink(v)
+      v = next
+    end do
+    if (to_1(h) == h) to_1(h) = to_2(h)
+    end_kind(h) = e_jump
+    end_value(h) = 0
+  end subroutine unroll
+
+  function copied(v, h) result(w)
+    integer, intent(in) :: v, h
+    integer :: w, k, first, count, x, y
+    if (has_list(code_of(v))) then
+      count = y_of(v)
+      first = new_operands(count)
+      do k = 0, count - 1
+        operand(first + k) = in_round((operand(x_of(v) + k)), h)
+      end do
+      w = make_value(code_of(v), type_of(v), first, count, n_of(v))
+    else
+      x = in_round((x_of(v)), h)
+      y = in_round((y_of(v)), h)
+      w = make_value(code_of(v), type_of(v), x, y, n_of(v))
+    end if
+    x = in_round((z_of(v)), h)
+    z_of(w) = x
+    a_of(w) = a_of(v)
+  end function copied
+
+  ! ------ In front of the loop
+
+  subroutine move_out_of_loops()
+    integer :: i, b, v, next, h, target
+    do i = 1, reached_count
+      b = sequence(i)
+      if (loop_head(b) == 0) cycle
+      v = first_of(b)
+      do while (v > 0)
+        next = next_of(v)
+        call resolve(v)
+        if (is_worth_it(v)) then
+          target = 0
+          h = loop_head(b)
+          do while (h > 0)
+            if (.not. is_same_in(v, h) .or. front(h) == 0) exit
+            target = front(h)
+            h = loop_before(h)
+          end do
+          if (target > 0) then
+            call unlink(v)
+            call link_last(target, v)
+          end if
+        end if
+        v = next
+      end do
+    end do
+  end subroutine move_out_of_loops
+
+  function is_worth_it(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    integer :: code
+    code = code_of(v)
+    answer = .false.
+    if (.not. is_pure(code)) return
+    if (code == o_local .or. code == o_parameter) return
+    if (code >= o_equal .and. code <= o_greater_equal) return              ! a jump needs it where it stands
+    if (code == o_divide .or. code == o_remainder) then
+      if (.not. type_is_real(type_of(v))) return     ! it could stop the program
+    end if
+    answer = .true.
+    if (code == o_constant .and. .not. type_is_real(type_of(v))) answer = .not. is_short(n_of(v))
+  end function is_worth_it
+
+  function is_same_in(v, h) result(answer)
+    integer, intent(in) :: v, h
+    logical :: answer
+    answer = is_outside((x_of(v)), h)
+    if (answer) answer = is_outside((y_of(v)), h)
+  end function is_same_in
+
+  function is_outside(x, h) result(answer)           ! an operand that is known in front of the loop
+    integer, intent(in) :: x, h
+    logical :: answer
+    answer = .true.
+    if (x == 0) return
+    if (code_of(x) == o_local .or. code_of(x) == o_parameter) return
+    if (is_constant(x)) then
+      if (.not. type_is_real(type_of(x)) .and. is_short(n_of(x))) return
+    end if
+    answer = .not. is_in_loop((block_of(x)), h)
+  end function is_outside
+
+  ! ------ Counters
+
+  ! A counter with 32 bits that is needed with 64 gets a second one with 64 bits. The first often becomes unused
+  subroutine widen_counters(is_changed)
+    logical, intent(out) :: is_changed
+    integer :: i, b, v, next
+    is_changed = .false.
+    do i = 1, reached_count
+      b = sequence(i)
+      if (loop_head(b) == 0) cycle
+      v = first_of(b)
+      do while (v > 0)
+        next = next_of(v)
+        if (code_of(v) == o_convert) then
+          if (a_of(v) == t_i32 .and. (type_of(v) == t_i64 .or. type_of(v) == t_u64)) call widen(v, is_changed)
+        end if
+        v = next
+      end do
+    end do
+  end subroutine widen_counters
+
+  subroutine widen(v, is_changed)
+    integer, intent(in) :: v
+    logical, intent(inout) :: is_changed
+    integer :: i, h, k, start, step, w, x, first, number, type
+    i = x_of(v)
+    if (code_of(i) /= c_phi) return
+    h = block_of(i)
+    if (loop_head(h) /= h .or. y_of(i) /= 2) return
+    k = x_of(i)
+    if (operand_from(k) /= front(h)) k = k + 1
+    if (operand_from(k) /= front(h)) return
+    start = operand(k)
+    step = operand(2*x_of(i) + 1 - k)
+    if (code_of(step) /= o_add .or. type_of(step) /= t_i32) return
+    if (x_of(step) /= i .or. .not. is_constant(y_of(step))) return
+    if (n_of(y_of(step)) < -1024 .or. n_of(y_of(step)) > 1024) return
+    type = type_of(v)
+    x = make_value(o_convert, type, start, 0, 0_int64)
+    a_of(x) = t_i32
+    call link_last(front(h), x)
+    first = new_operands(2)
+    w = make_value(c_phi, type, first, 2, 0_int64)
+    number = make_value(o_constant, type, 0, 0, n_of(y_of(step)))
+    call link_before(number, step)
+    k = make_value(o_add, type, w, number, 0_int64)
+    call link_before(k, step)
+    operand(first) = x
+    operand_from(first) = front(h)
+    operand(first + 1) = k
+    operand_from(first + 1) = operand_from(x_of(i))
+    if (operand_from(first + 1) == front(h)) operand_from(first + 1) = operand_from(x_of(i) + 1)
+    call link_first(h, w)
+    same_as(v) = w
+    call unlink(v)
+    is_changed = .true.
+  end subroutine widen
+
+end module loops
