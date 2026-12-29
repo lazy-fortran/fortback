@@ -350,7 +350,7 @@ contains
           do while (h > 0)
             if (.not. is_same_in(v, h) .or. front(h) == 0) exit
             if (is_load) then                        ! no operation of the loop writes there, and a loop without rounds is no loop
-              if (is_in_loop((state_block(state_of(v))), h)) exit
+              if (is_in_loop((final_block((state_block(state_of(v))))), h)) exit
               if (b /= h .and. .not. can_always_be_loaded(v)) exit
             end if
             target = front(h)

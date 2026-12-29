@@ -249,8 +249,10 @@ zeros 8
 
 zeros 4
 :places
->letters 01 00 00 00
->show 00 00 00 00
+>letters
+ 01 00 00 00
+>show
+ 00 00 00 00
 zeros 8
 
 :data_end
