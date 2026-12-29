@@ -50,6 +50,8 @@ Parameters and results of calls have 64 bits, each with the sign of its type.
 A value that is needed behind a call gets a copy for each loop without calls, in front of it if it comes from outside, behind it if
 the loop gives it. So it has a register in the loop.
 
+A real constant needs no register. It stands behind the code of the procedure, where an instruction reads it.
+
 Blocks of memory from 256 bytes on move with 64 bytes at once if the procedure allows `vectors` and the processor has AVX2, to
 addresses that are multiples of 32.
 

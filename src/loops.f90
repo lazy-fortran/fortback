@@ -400,7 +400,10 @@ contains
       if (.not. type_is_real(type_of(v))) return     ! it could stop the program
     end if
     answer = .true.
-    if (code == o_constant .and. .not. type_is_real(type_of(v))) answer = .not. is_short(n_of(v))
+    if (code == o_constant) then                     ! the others are made where they are used
+      answer = .not. type_is_real(type_of(v))
+      if (answer) answer = .not. is_short(n_of(v))
+    end if
   end function is_worth_it
 
   function is_same_in(v, h) result(answer)
@@ -418,7 +421,7 @@ contains
     if (x == 0) return
     if (code_of(x) == o_local .or. code_of(x) == o_parameter) return
     if (is_constant(x)) then
-      if (.not. type_is_real(type_of(x)) .and. is_short(n_of(x))) return
+      if (type_is_real(type_of(x)) .or. is_short(n_of(x))) return
     end if
     answer = .not. is_in_loop((block_of(x)), h)
   end function is_outside

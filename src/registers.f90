@@ -254,7 +254,10 @@ contains
     integer, intent(in) :: v
     logical :: answer
     answer = is_frame(v)
-    if (code_of(v) == o_constant .and. .not. type_is_real(type_of(v))) answer = is_short(n_of(v))
+    if (code_of(v) == o_constant) then               ! a real one stands in memory behind the procedure
+      answer = type_is_real(type_of(v))
+      if (.not. answer) answer = is_short(n_of(v))
+    end if
   end function is_made_again
 
   function needs_place(v) result(answer)

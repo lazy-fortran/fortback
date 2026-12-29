@@ -8,7 +8,7 @@ module machine_code
                 o_multiply, o_divide, o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, &
                 o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert, o_call, o_call_address, o_copy_memory, &
                 o_clear_memory, o_square_root
-  use values, only: code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, operand_from, &
+  use values, only: grow_long, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, operand_from, &
                     block_count, first_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
                     case_to, order, order_count, frame_bytes, class_of, lanes_of, wide_name, c_splat, c_reduce, c_wide, c_quiet, &
                     is_constant, is_short, grow, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return
@@ -28,6 +28,9 @@ module machine_code
   integer(int64) :: frame                            ! bytes below r15 for variables, behind them the slots
   integer :: block_labels                            ! label of block b: block_labels + b
   integer, allocatable :: goal(:)                    ! where a jump to a block leads, behind blocks without any instruction
+  integer :: numbers                                 ! real constants that stand behind the procedure
+  integer(int64), allocatable :: number_of(:)
+  integer, allocatable :: number_bytes_of(:), number_label(:)
   integer :: move_count
   integer, allocatable :: move_to(:), move_from(:), move_value(:), move_class(:)     ! places: register, or 32 + slot
 
@@ -47,6 +50,7 @@ contains
     if (bytes > 0) call with_number(0, 1, 5, rsp, bytes)
     if (uses_rbx) call with_memory(0, 1, 137, rbx, r15, -(frame + 8*slots + 8))
     if (uses_rbp) call with_memory(0, 1, 137, rbp, r15, -bytes)
+    numbers = 0
     block_labels = labels
     labels = labels + block_count
     call find_goals()
@@ -61,7 +65,52 @@ contains
       end do
       call write_end(b, following(i), table)
     end do
+    do i = 1, numbers
+      call put_label(':', number_label(i))
+      call number_bytes(number_of(i), number_bytes_of(i))
+      call end_line()
+    end do
   end subroutine write_machine_code
+
+  ! ------ Real constants, which an instruction reads from behind the procedure
+
+  function label_of_number(v) result(label)
+    integer, intent(in) :: v
+    integer :: label, i, bytes
+    integer, parameter :: looked_at = 64             ! of the last ones, so that long lists of numbers take no longer
+    bytes = type_bytes(type_of(v))
+    do i = numbers, max(1, numbers - looked_at), -1
+      if (number_of(i) == n_of(v) .and. number_bytes_of(i) == bytes) then
+        label = number_label(i)
+        return
+      end if
+    end do
+    numbers = numbers + 1
+    call grow_long(number_of, numbers)
+    call grow(number_bytes_of, numbers)
+    call grow(number_label, numbers)
+    labels = labels + 1
+    number_of(numbers) = n_of(v)
+    number_bytes_of(numbers) = bytes
+    number_label(numbers) = labels
+    label = labels
+  end function label_of_number
+
+  function is_in_table(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = .false.
+    if (code_of(v) == o_constant .and. type_is_real(type_of(v))) answer = n_of(v) /= 0 .and. lanes_of(v) == 0
+  end function is_in_table
+
+  subroutine with_real_constant(prefix, code, r, v)  ! register r and the constant v: [rip + distance]
+    integer, intent(in) :: prefix, code, r, v
+    integer :: label
+    label = label_of_number(v)
+    call begin_code(prefix, 0, code, r, -1, 0, .false.)
+    call byte(5 + 8*iand(r, 7))
+    call put_label('>', label)
+  end subroutine with_real_constant
 
   function needs_frame() result(answer)
     logical :: answer
@@ -185,7 +234,7 @@ contains
     if (code_of(v) == o_parameter) distance = 16 + 8*a_of(v) + n_of(v)
   end function frame_place
 
-  ! Writes a constant or an address into a register. A real one changes rax
+  ! Writes a constant or an address into a register
   subroutine make_again(v, r, table)
     integer, intent(in) :: v, r
     type(name_table), intent(in) :: table
@@ -195,8 +244,7 @@ contains
       else if (n_of(v) == 0) then
         call two(0, 0, 3927, r, r)                   ! xorps
       else
-        call set_number(rax, n_of(v), wide_type(type_of(v)))
-        call copy(r, rax, class_of(type_of(v)))
+        call with_real_constant(letter((type_of(v))), 3856, r, v)              ! movss, movsd
       end if
     else if (code_of(v) == o_address .or. code_of(v) == o_procedure_address) then
       call write_address(r, code_of(v), (a_of(v)), (n_of(v)), table)
@@ -508,7 +556,7 @@ contains
     type(name_table), intent(in) :: table
     integer :: y, r
     y = y_of(v)
-    if (code_of(y) == o_constant .and. is_short(n_of(y)) .and. &
+    if (code_of(y) == o_constant .and. (is_short(n_of(y)) .or. type_of(v) == t_f32) .and. &
         (type_bytes(type_of(v)) < 8 .or. .not. type_is_real(type_of(v)) .or. n_of(y) == 0)) then
       call find_memory(v, table)
       call store_number((type_of(v)), (n_of(y)))
@@ -732,8 +780,19 @@ contains
     if (code_of(v) == o_subtract) code = 3932
     if (code_of(v) == o_divide) code = 3934
     d = home(v)
-    x = fetch((x_of(v)), xmm0, table)
-    y = fetch((y_of(v)), xmm1, table)
+    x = x_of(v)
+    y = y_of(v)
+    if (is_in_table(x) .and. .not. is_in_table(y) .and. (code_of(v) == o_add .or. code_of(v) == o_multiply)) then
+      x = y
+      y = x_of(v)
+    end if
+    x = fetch(x, xmm0, table)
+    if (is_in_table(y)) then
+      call copy(d, x, 3)
+      call with_real_constant(prefix, code, d, y)
+      return
+    end if
+    y = fetch(y, xmm1, table)
     if (d == y .and. d /= x) then
       if (code_of(v) == o_add .or. code_of(v) == o_multiply) then
         call two(prefix, 0, code, d, x)
@@ -762,11 +821,9 @@ contains
     x = x_of(v)
     y = y_of(v)
     if (type_is_real(type)) then
-      x = fetch(x, xmm0, table)
-      y = fetch(y, xmm1, table)
-      if (code == o_less .or. code == o_less_equal) call compare_reals(type, 3887, y, x)
-      if (code == o_greater .or. code == o_greater_equal) call compare_reals(type, 3887, x, y)
-      if (code == o_equal .or. code == o_not_equal) call compare_reals(type, 3886, x, y)
+      if (code == o_less .or. code == o_less_equal) call compare_reals(type, 3887, y, x, table)
+      if (code == o_greater .or. code == o_greater_equal) call compare_reals(type, 3887, x, y, table)
+      if (code == o_equal .or. code == o_not_equal) call compare_reals(type, 3886, x, y, table)
       condition = 7
       if (code == o_less_equal .or. code == o_greater_equal) condition = 3
       if (code == o_equal) condition = 4
@@ -812,10 +869,18 @@ contains
     end if
   end subroutine write_flags
 
-  subroutine compare_reals(type, code, x, y)         ! comiss reports every NaN as invalid, ucomiss does not
+  subroutine compare_reals(type, code, x, y, table)  ! comiss reports every NaN as invalid, ucomiss does not
     integer, intent(in) :: type, code, x, y
-    if (type == t_f32) call two(0, 0, code, x, y)
-    if (type /= t_f32) call two(102, 0, code, x, y)
+    type(name_table), intent(in) :: table
+    integer :: prefix, first
+    prefix = 0
+    if (type /= t_f32) prefix = 102
+    first = fetch(x, xmm0, table)
+    if (is_in_table(y)) then
+      call with_real_constant(prefix, code, first, y)
+    else
+      call two(prefix, 0, code, first, fetch(y, xmm1, table))
+    end if
   end subroutine compare_reals
 
   subroutine write_comparison(v, table)              ! 1 or 0

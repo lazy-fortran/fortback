@@ -10,9 +10,9 @@ and nvfortran decide, and in each case of the painter of fortgfx the fastest of 
 
 | Comparison | The others | State, December 2026 |
 |---|---|---|
-| scalar code | `-O3` without vectors | not measured since vectors exist |
-| vector code | `-O3` for the same processor | 0.35 to 1.8 times the cycles of gfortran, the others not measured since vectors exist |
-| time to compile, optimised | `-O0` | 0.14 s instead of 0.30 s, the fastest. Each step keeps this lead |
+| scalar code | `-O3` without vectors | 1.43 times the cycles of the fastest, geometric mean of ten cases, 1.15 to 2.17 |
+| vector code | `-O3` for the same processor | 1.11 times the cycles of the fastest, 0.72 to 1.66, first in four cases. On average 0.8 times the cycles of each single compiler |
+| time to compile, optimised | `-O0` | 0.08 s instead of 0.23 s, the fastest. Each step keeps this lead |
 
 The other compilers serve only as a comparison in measurements.
 
