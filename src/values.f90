@@ -9,7 +9,7 @@ module values
                 o_store, o_assign, o_duplicate, o_discard, o_add, o_multiply, o_and, o_or, o_xor, o_shift_left, o_shift_right, &
                 o_negate, o_equal, o_not_equal, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, &
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
-                o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors
+                o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere
   implicit none
   private
   public :: m_mark, m_complete_mark, m_take, m_release, add_variable
@@ -584,6 +584,7 @@ contains
       if (type /= t_none) call push(v)
     case (o_object)
       call note_object(n, int(list%op(i)%a))
+    case (o_elsewhere)
     case (o_vectors)
       if (level == 0) wide_name = list%op(i)%a
     case (o_fence)
@@ -792,6 +793,12 @@ contains
     knows_procedures = .false.
   end subroutine close_inlining
 
+  function is_counted(code) result(answer)           ! the others become no instruction
+    integer, intent(in) :: code
+    logical :: answer
+    answer = code /= o_object .and. code /= o_vectors .and. code /= o_elsewhere
+  end function is_counted
+
   function length_of(list, name) result(length)      ! of a procedure that is there and fit
     type(code_list), intent(in) :: list
     integer, intent(in) :: name
@@ -802,7 +809,7 @@ contains
       length = 0
       i = procedure_at(name) + 1
       do while (list%op(i)%code /= o_end_procedure)
-        if (list%op(i)%code /= o_object .and. list%op(i)%code /= o_vectors) length = length + 1
+        if (is_counted((list%op(i)%code))) length = length + 1
         if (length > loop_length) return
         i = i + 1
       end do
@@ -825,7 +832,7 @@ contains
       if (code == o_call .and. list%op(i)%a == name) return
       if (code == o_local .and. list%op(i)%n < 8) return       ! the address of the whole local memory
       if (code == o_parameter .and. list%op(i + 1)%code /= o_load) return
-      if (code /= o_object .and. code /= o_vectors) length = length + 1
+      if (is_counted(code)) length = length + 1
       if (length > loop_length) return
       i = i + 1
     end do
