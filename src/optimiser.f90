@@ -12,7 +12,7 @@ module optimiser
   use branches, only: simplify_branches
   use loops, only: unroll_short_loops, open_loops, move_out_of_loops, widen_counters
   use vectors, only: make_vectors
-  use registers, only: choose_addresses, assign_registers
+  use registers, only: choose_addresses, assign_registers, split_at_loops
   use machine_code, only: write_machine_code
   use a2_lines, only: a2_text, makes_object
   implicit none
@@ -66,6 +66,7 @@ contains
     call split_edges()
     call find_dominators()
     call find_loops()
+    call split_at_loops()
     call assign_registers()
     call write_machine_code(table)
   end subroutine write_procedure

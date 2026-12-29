@@ -9,15 +9,15 @@ module registers
                 o_store, o_add, o_multiply, o_call, o_call_address, o_copy_memory, o_clear_memory, o_equal, o_not_equal, &
                 o_greater_equal, o_address, o_procedure_address
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, operand, &
-                    same_as, unlink, operand_from, block_count, first_of, end_kind, end_value, order, order_count, is_reached, &
-                    grow, grow_long, lanes_of, wide_used, has_list, is_constant, is_short, is_commutative, returns_twice, c_phi, &
-                    c_select, c_quiet, e_branch
+                    same_as, final_value, unlink, make_value, link_first, link_last, operand_from, block_count, first_of, &
+                    end_kind, end_value, order, order_count, is_reached, grow, grow_long, lanes_of, wide_used, has_list, &
+                    is_constant, is_short, is_commutative, returns_twice, c_phi, c_bits, c_select, c_quiet, e_branch
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_depth, loop_head, loop_before, successors, &
                    successor
   implicit none
   private
-  public :: choose_addresses, assign_registers, register_of, slot_of, slots, is_folded, needs_place, is_made_again, uses_rbx, &
-            uses_rbp
+  public :: choose_addresses, assign_registers, split_at_loops, register_of, slot_of, slots, is_folded, needs_place, is_made_again
+  public :: uses_rbx, uses_rbp
 
   integer, allocatable :: uses(:)                    ! number of uses of each value
   logical, allocatable :: folded(:)                  ! a comparison that only the end of its block uses
@@ -53,6 +53,14 @@ module registers
   integer :: marks
   integer, allocatable :: waiting(:), free_at(:), first_place(:), last_place(:), list(:)
   logical :: uses_rbx, uses_rbp
+
+  integer :: calls, quiet_loops
+  integer, allocatable :: calls_at(:), calls_until(:)          ! calls in front of each value, and in front of its last use
+  integer, allocatable :: block_calls(:), loop_calls(:), loop_first_calls(:)  ! first: in front of it
+  integer, allocatable :: quiet_loop(:), loud(:)
+  integer, allocatable :: loop_front(:), loop_exit(:)          ! for the first block of a loop: the one block in front, or behind
+  integer, allocatable :: copies(:)                  ! of each value for the loops, one after the other
+  integer :: values_before
 
 contains
 
@@ -132,8 +140,18 @@ contains
       v = first_of(order(i))
       do while (v > 0)
         next = next_of(v)
-        if (code_of(v) == o_convert) then
+        if (code_of(v) == c_bits .and. lanes_of(v) == 0) then    ! the load can take them for the other kind of register
           x = x_of(v)
+          if (code_of(x) == o_load .and. lanes_of(x) == 0) then
+            if (uses(x) == 1 .and. a_of(x) == 0) then
+              type_of(x) = type_of(v)
+              uses(x) = uses(v)
+              same_as(v) = x
+              call unlink(v)
+            end if
+          end if
+        else if (code_of(v) == o_convert) then
+          x = final_value(x_of(v))
           from = a_of(v)
           if (code_of(x) == o_load .and. lanes_of(x) == 0 .and. (type_of(v) == t_i64 .or. type_of(v) == t_u64) .and. &
               (from == t_i32 .or. from == t_u32)) then
@@ -1065,5 +1083,252 @@ contains
     call move_others()
     call choose_slots()
   end subroutine assign_registers
+
+  ! ------ A second place within a loop
+
+  ! A value that is needed behind a call stands in memory. For a loop without calls it gets a copy, which only has to find a
+  ! register for the loop: at the end of the block in front for what comes from outside, and behind the loop for what the loop gives
+  subroutine split_at_loops()
+    integer :: i, b, v, k, h
+    logical :: crosses                               ! a call
+    call count_calls()
+    if (calls == 0) return
+    call find_quiet_loops()
+    if (quiet_loops == 0) return
+    call find_last_uses()
+    call grow(copies, values_count + 1)
+    do i = 1, values_count
+      copies(i) = 0
+    end do
+    values_before = values_count
+    do i = 1, order_count
+      b = order(i)
+      v = first_of(b)
+      do while (v > 0)
+        if (v > values_before) then                  ! a copy
+          v = next_of(v)
+          cycle
+        end if
+        if (code_of(v) == c_phi) then
+          do k = x_of(v), x_of(v) + y_of(v) - 1
+            h = quiet_loop(operand_from(k))
+            if (quiet_loop(b) == b) h = b            ! the first value of a counter, too
+            crosses = calls_until(v) > calls_at(v)   ! values that phis join get one place
+            if (h == b) crosses = code_of(operand(k)) == c_phi
+            operand(k) = near_copy((operand(k)), h, crosses)
+          end do
+        else
+          h = quiet_loop(b)
+          if (has_list(code_of(v))) then
+            do k = x_of(v), x_of(v) + y_of(v) - 1
+              operand(k) = near_copy((operand(k)), h, .false.)
+            end do
+          else
+            k = near_copy((x_of(v)), h, .false.)
+            x_of(v) = k
+            k = near_copy((y_of(v)), h, .false.)
+            y_of(v) = k
+          end if
+          k = near_copy((z_of(v)), h, .false.)
+          z_of(v) = k
+          k = near_copy((index_of(v)), h, .false.)
+          index_of(v) = k
+        end if
+        v = next_of(v)
+      end do
+      end_value(b) = near_copy((end_value(b)), (quiet_loop(b)), .false.)
+    end do
+  end subroutine split_at_loops
+
+  subroutine count_calls()                           ! calls_at: up to the place of each value
+    integer :: i, b, v, h
+    calls = 0
+    call grow(calls_at, values_count + 1)
+    call grow(calls_until, values_count + 1)
+    call grow(loop_calls, block_count + 1)
+    call grow(loop_first_calls, block_count + 1)
+    call grow(block_calls, block_count + 1)
+    do i = 1, order_count
+      b = order(i)
+      loop_first_calls(b) = calls
+      v = first_of(b)
+      do while (v > 0)
+        if (code_of(v) == o_call .or. code_of(v) == o_call_address) calls = calls + 1
+        calls_at(v) = calls
+        calls_until(v) = calls
+        v = next_of(v)
+      end do
+      block_calls(b) = calls
+      loop_calls(b) = calls
+      h = loop_head(b)
+      do while (h > 0)
+        loop_calls(h) = calls                        ! the last block of the loop is what counts
+        h = loop_before(h)
+      end do
+    end do
+  end subroutine count_calls
+
+  subroutine find_quiet_loops()                      ! for each block the outermost loop around it without a call
+    integer :: i, k, b, h, s
+    call grow(quiet_loop, block_count + 1)
+    call grow(loop_front, block_count + 1)
+    call grow(loop_exit, block_count + 1)
+    call grow(loud, block_count + 1)
+    quiet_loops = 0
+    do i = 1, block_count
+      loud(i) = 0
+      quiet_loop(i) = 0
+      loop_front(i) = 0
+      loop_exit(i) = 0
+    end do
+    do i = 1, order_count
+      b = order(i)
+      if (block_calls(b) == loop_first_calls(b)) cycle
+      h = loop_head(b)
+      do while (h > 0)
+        loud(h) = 1
+        h = loop_before(h)
+      end do
+    end do
+    do i = 1, order_count
+      b = order(i)
+      h = loop_head(b)
+      do while (h > 0)
+        if (loud(h) == 1) exit
+        quiet_loop(b) = h
+        h = loop_before(h)
+      end do
+      if (quiet_loop(b) /= b) cycle
+      loop_front(b) = only_way_in(b)
+      if (loop_front(b) > 0) quiet_loops = quiet_loops + 1
+    end do
+    do i = 1, order_count                            ! -1: more than one way out
+      b = order(i)
+      h = quiet_loop(b)
+      if (h == 0) cycle
+      do k = 1, successors(b)
+        s = successor(b, k)
+        if (quiet_loop(s) == h) cycle
+        if (loop_exit(h) /= 0 .or. before_count(s) /= 1) then
+          loop_exit(h) = -1
+        else
+          loop_exit(h) = s
+        end if
+      end do
+    end do
+  end subroutine find_quiet_loops
+
+  function only_way_in(h) result(front)              ! the block in front of a loop, if it leads only there, otherwise 0
+    integer, intent(in) :: h
+    integer :: front, k, p
+    front = 0
+    do k = before_first(h), before_first(h) + before_count(h) - 1
+      p = before(k)
+      if (is_within((loop_head(p)), h)) cycle
+      if (front > 0 .or. successors(p) /= 1) then
+        front = 0
+        return
+      end if
+      front = p
+    end do
+  end function only_way_in
+
+  function is_within(inner, h) result(answer)        ! the loop inner is h or stands in it
+    integer, intent(in) :: inner, h
+    logical :: answer
+    integer :: i
+    i = inner
+    do while (i > 0 .and. i /= h)
+      i = loop_before(i)
+    end do
+    answer = i > 0
+  end function is_within
+
+  subroutine find_last_uses()
+    integer :: i, b, v, k
+    do i = 1, order_count
+      b = order(i)
+      v = first_of(b)
+      do while (v > 0)
+        if (code_of(v) == c_phi) then
+          do k = x_of(v), x_of(v) + y_of(v) - 1
+            call note_last((operand(k)), (operand_from(k)), (block_calls(operand_from(k))))
+          end do
+        else
+          k = calls_at(v)
+          if (code_of(v) == o_call .or. code_of(v) == o_call_address) k = k - 1
+          call note_uses_of(v, b, k)
+        end if
+        v = next_of(v)
+      end do
+      call note_last((end_value(b)), b, (block_calls(b)))
+    end do
+  end subroutine find_last_uses
+
+  subroutine note_uses_of(v, b, now)
+    integer, intent(in) :: v, b, now
+    integer :: k
+    if (has_list(code_of(v))) then
+      do k = x_of(v), x_of(v) + y_of(v) - 1
+        call note_last((operand(k)), b, now)
+      end do
+    else
+      call note_last((x_of(v)), b, now)
+      call note_last((y_of(v)), b, now)
+    end if
+    call note_last((z_of(v)), b, now)
+    call note_last((index_of(v)), b, now)
+  end subroutine note_uses_of
+
+  subroutine note_last(v, b, now)                    ! a use in a loop counts until the end of the loop
+    integer, intent(in) :: v, b, now
+    integer :: h
+    if (v == 0) return
+    calls_until(v) = max(calls_until(v), now)
+    if (loop_head(b) == loop_head(block_of(v))) return
+    h = loop_head(b)
+    do while (h > 0)
+      if (is_within((loop_head(block_of(v))), h)) return
+      calls_until(v) = max(calls_until(v), loop_calls(h))
+      h = loop_before(h)
+    end do
+  end subroutine note_last
+
+  ! Of v for a use in the quiet loop h, 0: in none. v itself if nothing is won. crosses: its place is needed behind a call
+  function near_copy(v, h, crosses) result(w)
+    integer, intent(in) :: v, h
+    logical, intent(in) :: crosses
+    integer :: w, home, at
+    w = v
+    if (v == 0) return
+    if (v > values_before) return
+    if (.not. crosses .and. calls_until(v) == calls_at(v)) return
+    home = quiet_loop(block_of(v))
+    if (home == h) return
+    if (type_of(v) == t_none .or. is_made_again(v) .or. lanes_of(v) > 0) return
+    if (code_of(v) == o_constant .or. code_of(v) == o_address .or. code_of(v) == o_procedure_address) return
+    if (h > 0) then
+      at = loop_front(h)
+      if (home > 0) return
+    else
+      at = loop_exit(home)
+    end if
+    if (at <= 0) return
+    if (h == 0 .and. first_of(at) > 0) then
+      if (code_of(first_of(at)) == c_phi) return
+    end if
+    w = copies(v)
+    do while (w > 0)
+      if (block_of(w) == at) return
+      w = copies(w)
+    end do
+    w = make_value(c_bits, (type_of(v)), v, 0, 0_int64)
+    a_of(w) = type_of(v)
+    call grow(copies, w)
+    copies(w) = copies(v)
+    copies(v) = w
+    if (h > 0) call link_last(at, w)
+    if (h == 0) call link_first(at, w)
+  end function near_copy
 
 end module registers

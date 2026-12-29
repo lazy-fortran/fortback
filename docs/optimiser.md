@@ -47,6 +47,12 @@ Parameters and results of calls have 64 bits, each with the sign of its type.
 | `rsi rdi r8` to `r13`, `xmm2` to `xmm15` | values. A call changes them. In a procedure with vectors, `xmm15` serves within one operation |
 | `r14`, `r15` | distance to the data in memory, frame |
 
+A value that is needed behind a call gets a copy for each loop without calls, in front of it if it comes from outside, behind it if
+the loop gives it. So it has a register in the loop.
+
+Blocks of memory from 256 bytes on move with 64 bytes at once if the procedure allows `vectors` and the processor has AVX2, to
+addresses that are multiples of 32.
+
 A value that finds no free register takes that of others if together they are used less often than itself. How often a block runs
 follows from its place: a loop eight times, each way of a branch equally often.
 

@@ -102,7 +102,7 @@ module values
   integer, allocatable :: procedure_at(:), fitness(:)
   logical :: knows_procedures = .false.
   integer, parameter :: f_unknown = 0, f_good = 1, f_bad = 2
-  integer, parameter :: always_length = 40, loop_length = 400, deepest = 8, most_values = 20000
+  integer, parameter :: always_length = 20, loop_length = 200, deepest = 8, most_values = 20000
   integer(int64), parameter :: largest_frame = 4096
   integer :: level                                   ! of procedures within procedures now
   integer :: inside(deepest)                         ! their names
@@ -632,6 +632,16 @@ contains
       second = popped
       x = pop()
       fact = popped
+      if (is_constant(z)) then
+        type = whole_type(n_of(z))
+        if (type /= t_none) then                     ! one number is no block
+          y = add_value(o_load, type, fitted(y, t_u64), 0, 0_int64)
+          fact_of(y) = second
+          v = add_value(o_store, type, fitted(x, t_u64), y, 0_int64)
+          fact_of(v) = fact
+          return
+        end if
+      end if
       v = add_value(code, t_none, x, y, 0_int64)
       z_of(v) = z
       fact_of(v) = fact
@@ -761,6 +771,16 @@ contains
     if (code_of(v) /= o_local) return
     if (a_of(v) > 0) kept_fact(a_of(v)) = -1
   end subroutine note_other_use
+
+  function whole_type(bytes) result(type)            ! of a number with so many bytes, if there is one
+    integer(int64), intent(in) :: bytes
+    integer :: type
+    type = t_none
+    if (bytes == 1) type = t_u8
+    if (bytes == 2) type = t_u16
+    if (bytes == 4) type = t_u32
+    if (bytes == 8) type = t_u64
+  end function whole_type
 
   function better_fact(f, g) result(fact)
     integer, intent(in) :: f, g
@@ -938,10 +958,12 @@ contains
     knows_procedures = .false.
   end subroutine close_inlining
 
-  function is_counted(code) result(answer)           ! the others become no instruction
+  function is_counted(code) result(answer)           ! the others become no instruction, or a part of one
     integer, intent(in) :: code
     logical :: answer
-    answer = code /= o_object .and. code /= o_vectors .and. code /= o_elsewhere
+    answer = code /= o_object .and. code /= o_vectors .and. code /= o_elsewhere .and. code /= o_variable .and. &
+             code /= o_shared .and. code /= o_constant .and. code /= o_local .and. code /= o_parameter .and. &
+             code /= o_block .and. code /= o_loop .and. code /= o_end .and. code /= o_convert
   end function is_counted
 
   function length_of(list, name) result(length)      ! of a procedure that is there and fit
