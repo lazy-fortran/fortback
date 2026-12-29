@@ -102,7 +102,7 @@ module values
   integer, allocatable :: procedure_at(:), fitness(:)
   logical :: knows_procedures = .false.
   integer, parameter :: f_unknown = 0, f_good = 1, f_bad = 2
-  integer, parameter :: always_length = 20, loop_length = 200, deepest = 8, most_values = 20000
+  integer, parameter :: always_length = 20, local_length = 40, loop_length = 200, deepest = 8, most_values = 20000
   integer(int64), parameter :: largest_frame = 4096
   integer :: level                                   ! of procedures within procedures now
   integer :: inside(deepest)                         ! their names
@@ -1023,6 +1023,11 @@ contains
       do k = 1, nested
         if (nest_code(k) == o_loop) answer = .true.
       end do
+      if (length <= local_length) then               ! variables whose address it gets can move to registers
+        do k = 0, int(list%op(i)%n) - 1
+          if (code_of(stack(depth - k)) == o_local) answer = .true.
+        end do
+      end if
       if (.not. answer) return
       answer = .false.
     end if
