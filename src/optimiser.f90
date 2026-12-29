@@ -8,6 +8,8 @@ module optimiser
   use promotion, only: promote_variables
   use simplify, only: simplify_values, remove_unused
   use temporaries, only: place_temporaries
+  use memory, only: remove_overwritten
+  use branches, only: simplify_branches
   use loops, only: unroll_short_loops, open_loops, move_out_of_loops, widen_counters
   use registers, only: choose_addresses, assign_registers
   use machine_code, only: write_machine_code
@@ -45,6 +47,12 @@ contains
       if (is_changed) cycle
       call place_temporaries(is_changed)
       if (is_changed) cycle
+      call simplify_branches(is_changed)
+      if (is_changed) then
+        call tidy_blocks()
+        call find_dominators()
+        cycle
+      end if
       call unroll_short_loops(is_changed)            ! each element of a small array can then become a value
       call tidy_blocks()
       call find_dominators()
@@ -63,6 +71,7 @@ contains
 
   subroutine improve_loops()
     logical :: is_changed
+    call remove_overwritten()
     call open_loops()
     call widen_counters(is_changed)
     if (is_changed) call simplify_values(is_changed)

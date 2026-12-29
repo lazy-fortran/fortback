@@ -3,7 +3,7 @@
 Every procedure takes the same way from the [operations](ir.md) to machine code. There is no second path without optimisation.
 
 ```text
-operations ── values ── edges ── promotion ⇄ simplify, temporaries ── loops ── registers ── machine_code ── A2
+operations ── values ── edges ── promotion ⇄ simplify, temporaries, branches ── loops ── registers ── machine_code ── A2
 ```
 
 | File in `src` | Task |
@@ -11,9 +11,11 @@ operations ── values ── edges ── promotion ⇄ simplify, temporaries
 | `values.f90` | operations of a stack become numbered values in blocks (SSA form). Small procedures are read in place of their calls. A loop that begins with its test gets the test again at its end |
 | `edges.f90` | reached blocks, blocks before each one, dominators, loops, fewer blocks |
 | `promotion.f90` | local variables, their components and parameters become values if their address only serves to load and store |
-| `simplify.f90` | constants, sums with the number at the end, equal values and loads once, unused values gone |
+| `simplify.f90` | constants, sums with the number at the end, equal values and loads once, division by constants as multiplication, unused values gone |
+| `memory.f90` | which stores a load can see, by address and by `object`. Stores that a later one overwrites are gone |
+| `branches.f90` | a jump over a known condition leads directly to its target, a choice between two whole numbers needs no jump |
 | `temporaries.f90` | small memory for the length of a statement becomes a local variable |
-| `loops.f90` | loops of up to 8 rounds are written out, equal calculations stand in front of the loop, counters have the width of addresses |
+| `loops.f90` | loops of up to 8 rounds are written out, equal calculations and loads stand in front of the loop, counters have the width of addresses |
 | `registers.f90` | time in which each value is alive, one place for the values that a phi joins, registers by use for the time they are needed |
 | `machine_code.f90` | instructions of x86-64 as bytes |
 | `a2_lines.f90` | labels and addresses in the language of A2 |

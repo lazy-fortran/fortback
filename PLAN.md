@@ -30,7 +30,8 @@ The other compilers serve only as a comparison in measurements.
       `target` has no address that outlives a call, the rounds of a `do` loop are fixed at its start and its counter does not
       overflow, elements of array expressions and rounds of `do concurrent` are independent, `contiguous` and explicit shapes
       fix the distance of elements.
-- [ ] The IR learns what is missing: memory that does not overlap, independent iterations,
+  - [x] Different objects share no memory: operation `object`.
+- [ ] The IR learns what is missing: independent iterations,
       alignment, local variables without an address, counted loops, properties of functions,
       places in the source, `volatile` and atomic access. For C also bit-fields, variable
       arguments, computed jumps and `setjmp`. (Was fortseed plan, common optimiser, order 4.)
@@ -38,10 +39,11 @@ The other compilers serve only as a comparison in measurements.
   - [x] **B3 Registers** over the whole procedure, whole numbers and real ones, by use for the time they are needed.
   - [ ] Values that live across calls: more registers that calls keep, parameters and results in registers.
   - [x] **B4 Simplification:** constants, equal expressions once, unused values gone.
-  - [ ] Division by constants as multiplication.
+  - [x] Division by constants as multiplication or shift.
+  - [x] Choices such as `min` and `max` without jumps, conditions with `.and.` without numbers in between.
   - [x] Equal loads once, with `fence` for `volatile`.
   - [x] Calculations moved out of loops, loops of up to 8 rounds written out, small temporaries in the frame.
-  - [ ] **B5 Loops:** loads moved out, addresses by addition, checks of bounds once before a counted loop.
+  - [ ] **B5 Loops:** addresses by addition, checks of bounds once before a counted loop.
   - [x] **B6 Inlining** of small procedures within a file, up to 400 operations in a loop.
   - [ ] Inlining from other files.
   - [ ] **B7 Vectors:** independent loops with SSE2, and AVX2 as a second version chosen once by `cpuid`. Bytes widened to

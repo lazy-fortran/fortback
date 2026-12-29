@@ -9,11 +9,11 @@ module values
                 o_store, o_assign, o_duplicate, o_discard, o_add, o_multiply, o_and, o_or, o_xor, o_shift_left, o_shift_right, &
                 o_negate, o_equal, o_not_equal, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, &
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
-                o_square_root, o_variable, o_mark, o_take, o_release, o_fence
+                o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object
   implicit none
   private
   public :: m_mark, m_complete_mark, m_take, m_release, add_variable
-  public :: c_phi, c_bits, e_none, e_jump, e_branch, e_switch, e_return
+  public :: c_phi, c_bits, c_select, e_none, e_jump, e_branch, e_switch, e_return
   public :: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, before_of, &
             same_as
   public :: operand, operand_from, operands
@@ -23,14 +23,17 @@ module values
             frame_bytes
   public :: open_inlining, close_inlining, read_procedure, make_value, link_last, link_first, link_before, unlink, &
             final_value, new_block, grow, grow_long, only_variable_at
+  public :: fact_of, fact_scope, fact_object, fact_outside, fact_base, fact_bytes, scope_start, joined_to, final_block, s_all, s_own
   public :: is_pure, has_effect, has_list, resolve, new_operands, class_of, is_commutative, is_constant, is_short
 
-  integer, parameter :: c_phi = 60, c_bits = 61      ! besides those of the IR. c_bits: the same bits as another type of this size
+  integer, parameter :: c_phi = 60, c_bits = 61, c_select = 62       ! besides those of the IR
+  ! c_bits: the same bits as another type of this size
 
   integer(int64), parameter :: m_mark = 1, m_complete_mark = 2, m_take = 3, m_release = 4      ! n of a call, otherwise 0
 
   ! x, y, z are the operands. Load and store: x + index*scale + n is the address, y the value. Convert and c_bits: a is the type
-  ! before. Calls and c_phi: x is the first of y places in operand, z the address for call_address. Copy: x to, y from, z bytes
+  ! before. c_select: x if z is not 0, otherwise y. Calls and c_phi: x is the first of y places in operand, z the address for
+  ! call_address. Copy: x to, y from, z bytes
   integer :: values_count
   integer, allocatable :: code_of(:), type_of(:), x_of(:), y_of(:), z_of(:), index_of(:), scale_of(:), a_of(:)
   integer(int64), allocatable :: n_of(:)
@@ -38,6 +41,19 @@ module values
   integer, allocatable :: same_as(:)                 ! the value that has taken the place of this one, or 0
   integer, allocatable :: operand(:), operand_from(:)                  ! operand_from: the block before, for c_phi
   integer :: operands
+
+  ! What the program says about the memory of a load or store, 0: nothing. A copy has the fact about its source in a_of. As long as
+  ! a scope lasts, that is one run of a procedure, no byte of one object that changes belongs to another object. If the procedure is
+  ! read in place of its call, the next fact tells the same for the procedure around it
+  integer, allocatable :: fact_of(:)                 ! of each value
+  integer :: facts
+  integer, allocatable :: fact_scope(:), fact_outside(:)
+  integer, allocatable :: fact_object(:)
+  integer, allocatable :: fact_base(:), fact_bytes(:)          ! behind this address so many bytes exist
+  integer, parameter :: s_all = 1, s_own = 2         ! parts of an object that have memory of their own. The procedure itself
+  integer :: scopes
+  integer, allocatable :: scope_start(:)             ! a block
+  integer, allocatable :: joined_to(:)               ! the block that has taken what stood in this one, or 0
 
   integer, parameter :: e_none = 0, e_jump = 1, e_branch = 2, e_switch = 3, e_return = 4
   integer :: block_count
@@ -72,14 +88,16 @@ module values
   integer :: level                                   ! of procedures within procedures now
   integer :: inside(deepest)                         ! their names
   integer :: given                                   ! place of the values of the present one in given_value, first parameter 0
-  integer, allocatable :: given_value(:)
+  integer, allocatable :: given_value(:), given_fact(:)
+  integer :: scope                                   ! of the present one
   integer :: given_count
   integer(int64) :: local_base, result_place         ! of its local memory and its result in the frame
   integer :: return_nest
 
   ! State of the reader
   integer :: here                                    ! the block that is written
-  integer, allocatable :: stack(:)
+  integer, allocatable :: stack(:), stack_fact(:)
+  integer :: popped                                  ! the fact about the value taken last
   integer :: depth
   integer :: nested
   integer, allocatable :: nest_code(:), nest_start(:), nest_end(:), nest_depth(:), nest_type(:), nest_test(:), &
@@ -144,6 +162,7 @@ contains
     call grow(next_of, count)
     call grow(before_of, count)
     call grow(same_as, count)
+    call grow(fact_of, count)
   end subroutine need_value_room
 
   ! ------ Values
@@ -174,6 +193,7 @@ contains
     next_of(v) = 0
     before_of(v) = 0
     same_as(v) = 0
+    fact_of(v) = 0
   end function make_value
 
   subroutine link_last(b, v)
@@ -252,7 +272,8 @@ contains
     integer, intent(in) :: code
     logical :: answer
     answer = code == o_constant .or. (code >= o_address .and. code <= o_parameter) .or. &
-             (code >= o_add .and. code <= o_convert) .or. code == o_square_root .or. code == c_bits
+             (code >= o_add .and. code <= o_convert) .or. code == o_square_root .or. code == c_bits .or. &
+             code == c_select
   end function is_pure
 
   function has_effect(code) result(answer)
@@ -326,6 +347,8 @@ contains
     call grow(to_2, b)
     call grow(case_first, b)
     call grow(case_count, b)
+    call grow(joined_to, b)
+    joined_to(b) = 0
     first_of(b) = 0
     last_of(b) = 0
     end_kind(b) = e_none
@@ -359,17 +382,27 @@ contains
     integer, intent(in) :: v
     depth = depth + 1
     call grow(stack, depth)
+    call grow(stack_fact, depth)
     stack(depth) = v
+    stack_fact(depth) = 0
   end subroutine push
+
+  subroutine push_address(v, fact)
+    integer, intent(in) :: v, fact
+    call push(v)
+    stack_fact(depth) = fact
+  end subroutine push_address
 
   function pop() result(v)
     integer :: v
     v = 0
+    popped = 0
     if (depth == 0) then
       is_correct = .false.
       return
     end if
     v = stack(depth)
+    popped = stack_fact(depth)
     depth = depth - 1
   end function pop
 
@@ -413,6 +446,9 @@ contains
     known_count = 0
     returns_twice = .false.
     level = 0
+    facts = 0
+    scopes = s_own
+    scope = s_own
     given_count = 0
     local_base = 0
     frame_bytes = list%op(first)%n
@@ -432,6 +468,9 @@ contains
       if (code == o_label .or. code == o_jump .or. code == o_case) label_block(list%op(i)%a) = 0
     end do
     call start_block(new_block())
+    call grow(scope_start, 16)
+    scope_start(s_all) = here
+    scope_start(s_own) = here
     i = first + 1
     do while (i < last)
       call read_operation(list, i)
@@ -445,7 +484,7 @@ contains
   recursive subroutine read_operation(list, i)
     type(code_list), intent(in) :: list
     integer, intent(inout) :: i                      ! behind a test or cases that are read with it: the last of them
-    integer :: code, type, v, x, y, z, k, count
+    integer :: code, type, v, x, y, z, k, count, fact, second
     integer(int64) :: n
     code = list%op(i)%code
     type = list%op(i)%type
@@ -466,7 +505,7 @@ contains
     case (o_parameter)
       if (level > 0) then                            ! with the load behind it
         i = i + 1
-        call push(as_type((given_value(given + int(n))), list%op(i)%type))
+        call push_address(as_type((given_value(given + int(n))), list%op(i)%type), (given_fact(given + int(n))))
         return
       end if
       v = add_value(code, t_u64, 0, 0, 0_int64)
@@ -474,19 +513,25 @@ contains
       call push(v)
     case (o_load)
       x = pop()
+      fact = popped
       x = fitted(x, t_u64)
-      call push(add_value(code, type, x, 0, 0_int64))
+      v = add_value(code, type, x, 0, 0_int64)
+      fact_of(v) = fact
+      call push(v)
     case (o_store, o_assign)
       y = pop()
       x = pop()
+      fact = popped
       x = fitted(x, t_u64)
       y = fitted(y, type)
       v = add_value(o_store, type, x, y, 0_int64)
+      fact_of(v) = fact
       if (code == o_assign) call push(y)
     case (o_duplicate)
       v = pop()
-      call push(v)
-      call push(v)
+      fact = popped
+      call push_address(v, fact)
+      call push_address(v, fact)
     case (o_discard)
       v = pop()
     case (o_negate, o_square_root)
@@ -495,10 +540,12 @@ contains
       call push(add_value(code, type, x, 0, 0_int64))
     case (o_convert)
       x = pop()
+      fact = popped
+      if (type_bytes(type) < 8 .or. type_is_real(type)) fact = 0
       x = fitted(x, list%op(i)%a)
       v = add_value(code, type, x, 0, 0_int64)
       a_of(v) = list%op(i)%a
-      call push(v)
+      call push_address(v, fact)
     case (o_call, o_call_address)
       z = 0
       if (code == o_call_address) z = pop()
@@ -522,6 +569,8 @@ contains
       z_of(v) = z
       a_of(v) = list%op(i)%a
       if (type /= t_none) call push(v)
+    case (o_object)
+      call note_object(n, int(list%op(i)%a))
     case (o_fence)
       v = add_value(code, t_none, 0, 0, 0_int64)
     case (o_mark, o_take, o_release)
@@ -542,20 +591,29 @@ contains
     case (o_copy_memory)
       z = fitted(pop(), t_i64)
       y = pop()
+      second = popped
       x = pop()
+      fact = popped
       v = add_value(code, t_none, x, y, 0_int64)
       z_of(v) = z
+      fact_of(v) = fact
+      a_of(v) = second
     case (o_clear_memory)
       y = fitted(pop(), t_i64)
       x = pop()
+      fact = popped
       v = add_value(code, t_none, x, y, 0_int64)
+      fact_of(v) = fact
     case default
       if (code >= o_add .and. code <= o_shift_right) then
         y = pop()
+        second = popped
         x = pop()
+        fact = 0
+        if (code == o_add) fact = max(popped, second)          ! only one of them is an address
         x = fitted(x, type)
         y = fitted(y, type)
-        call push(add_value(code, type, x, y, 0_int64))
+        call push_address(add_value(code, type, x, y, 0_int64), fact)
       else if (code >= o_equal .and. code <= o_greater_equal) then
         y = pop()                                    ! a_of: the type of the operands
         x = pop()
@@ -569,6 +627,52 @@ contains
       end if
     end select
   end subroutine read_operation
+
+  ! The address on the stack belongs to this object of the present procedure. k < 0: a part with memory of its own, which is another
+  ! object than all other such parts in every procedure
+  subroutine note_object(k, bytes)
+    integer(int64), intent(in) :: k
+    integer, intent(in) :: bytes
+    integer :: fact, outside
+    if (depth == 0) return
+    outside = stack_fact(depth)
+    do while (outside > 0)
+      if (fact_scope(outside) /= scope .and. fact_scope(outside) /= s_all) exit
+      outside = fact_outside(outside)
+    end do
+    if (k < 0) then
+      call add_fact(s_all, int(-k), outside, 0, fact)
+      outside = fact
+    end if
+    call add_fact(scope, int(abs(k)), outside, bytes, fact)
+    stack_fact(depth) = fact
+  end subroutine note_object
+
+  subroutine add_fact(in_scope, object, outside, bytes, fact)
+    integer, intent(in) :: in_scope, object, outside, bytes
+    integer, intent(out) :: fact
+    facts = facts + 1
+    fact = facts
+    call grow(fact_scope, facts)
+    call grow(fact_object, facts)
+    call grow(fact_outside, facts)
+    call grow(fact_base, facts)
+    call grow(fact_bytes, facts)
+    fact_scope(fact) = in_scope
+    fact_object(fact) = object
+    fact_outside(fact) = outside
+    fact_base(fact) = stack(depth)
+    fact_bytes(fact) = bytes
+  end subroutine add_fact
+
+  function final_block(b) result(c)                  ! where the values of the block stand now
+    integer, intent(in) :: b
+    integer :: c
+    c = b
+    do while (joined_to(c) > 0)
+      c = joined_to(c)
+    end do
+  end function final_block
 
   recursive subroutine read_control(list, i)
     type(code_list), intent(in) :: list
@@ -676,14 +780,16 @@ contains
   function length_of(list, name) result(length)      ! of a procedure that is there and fit
     type(code_list), intent(in) :: list
     integer, intent(in) :: name
-    integer :: length
+    integer :: length, i
     if (fitness(name) == f_unknown) call judge(list, name)
     length = 1000000
     if (fitness(name) == f_good) then
       length = 0
-      do while (list%op(procedure_at(name) + length + 1)%code /= o_end_procedure)
-        length = length + 1
+      i = procedure_at(name) + 1
+      do while (list%op(i)%code /= o_end_procedure)
+        if (list%op(i)%code /= o_object) length = length + 1
         if (length > loop_length) return
+        i = i + 1
       end do
     end if
   end function length_of
@@ -691,10 +797,11 @@ contains
   subroutine judge(list, name)
     type(code_list), intent(in) :: list
     integer, intent(in) :: name
-    integer :: i, code
+    integer :: i, code, length
     fitness(name) = f_bad
     i = procedure_at(name)
     if (i == 0) return
+    length = 0
     if (list%op(i)%n > largest_frame) return
     i = i + 1
     do while (list%op(i)%code /= o_end_procedure)
@@ -703,7 +810,8 @@ contains
       if (code == o_call .and. list%op(i)%a == name) return
       if (code == o_local .and. list%op(i)%n < 8) return       ! the address of the whole local memory
       if (code == o_parameter .and. list%op(i + 1)%code /= o_load) return
-      if (i > procedure_at(name) + loop_length) return
+      if (code /= o_object) length = length + 1
+      if (length > loop_length) return
       i = i + 1
     end do
     fitness(name) = f_good
@@ -731,7 +839,9 @@ contains
     end if
     first = procedure_at(name)
     count = int(list%op(i)%n)
-    do k = first + 1, first + length                 ! the parameters have to be what the procedure loads
+    k = first
+    do while (list%op(k)%code /= o_end_procedure)    ! the parameters have to be what the procedure loads
+      k = k + 1
       if (list%op(k)%code /= o_parameter) cycle
       if (list%op(k)%n < 0 .or. list%op(k)%n >= count) return
       from = type_of(stack(depth - int(list%op(k)%n)))
@@ -754,7 +864,7 @@ contains
   recursive subroutine read_inside(list, call_place)
     type(code_list), intent(in) :: list
     integer, intent(in) :: call_place
-    integer :: i, k, count, name, type, x, old_given, old_nest, old_depth
+    integer :: i, k, count, name, type, x, old_given, old_nest, old_depth, old_scope
     integer(int64) :: old_base, old_result, bytes
     name = list%op(call_place)%a
     type = list%op(call_place)%type
@@ -766,13 +876,20 @@ contains
     given = given_count + 1
     given_count = given_count + count
     call grow(given_value, given_count + 1)
+    call grow(given_fact, given_count + 1)
     do k = 0, count - 1                              ! the first parameter is the last value
       given_value(given + k) = stack(depth - k)
+      given_fact(given + k) = stack_fact(depth - k)
     end do
     depth = depth - count
     old_depth = depth
     level = level + 1
     inside(level) = name
+    old_scope = scope
+    scopes = scopes + 1
+    scope = scopes
+    call grow(scope_start, scopes)
+    scope_start(scope) = here
     result_place = iand(frame_bytes + 7, -8_int64)
     local_base = result_place + 8
     bytes = list%op(procedure_at(name))%n
@@ -799,6 +916,7 @@ contains
       call push(add_value(o_load, type, x, 0, 0_int64))
     end if
     level = level - 1
+    scope = old_scope
     given_count = given - 1
     given = old_given
     return_nest = old_nest
@@ -890,7 +1008,7 @@ contains
         last = i - 1
         return
       end if
-      if (code /= o_load .and. .not. is_pure(code)) return
+      if (code /= o_load .and. code /= o_object .and. .not. is_pure(code)) return
     end do
   end subroutine find_test
 
