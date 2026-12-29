@@ -125,7 +125,7 @@ contains
     place = iand(31*place + iand(a_of(v), 1048575), 16777215)
     place = iand(31*place + int(iand(n_of(v), 1048575_int64)), 16777215)
     is_near = .false.                                ! a register for the way through the procedure costs more than a new value
-    if (code_of(v) == o_constant) is_near = type_is_real(type_of(v)) .or. .not. is_short(n_of(v))
+    if (code_of(v) == o_constant .and. .not. type_is_real(type_of(v))) is_near = .not. is_short(n_of(v))
     if (code_of(v) == o_address .or. code_of(v) == o_procedure_address) is_near = .true.
     if (is_near) place = iand(31*place + block_of(v), 16777215)
     if (code_of(v) == o_load) place = iand(31*place + state_of(v), 16777215)
