@@ -67,7 +67,8 @@ are also `label l`, `jump l`, and `switch n` with `case NUMBER l` in the n lines
 next operation follows. A label stands where no value is on the stack.
 
 **Units:** `procedure NAME n` ... `end_procedure` with n bytes of local memory. `variable n b` within it: from here on the b bytes from n are
-a new local variable, see [optimiser.md](optimiser.md). `data NAME n` ... `end_data` at a multiple of n, containing `constant`,
+a new local variable, see [optimiser.md](optimiser.md). `shared n b` is the same for a variable that inner procedures reach through the address of byte 0.
+`data NAME n` ... `end_data` at a multiple of n, containing `constant`,
 `zeros n` and addresses.
 
 ## Output for A2

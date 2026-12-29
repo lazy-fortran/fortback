@@ -9,7 +9,7 @@ module loops
                     order_count, first_of, end_kind, end_value, to_1, to_2, has_list, same_as, new_block, new_operands, &
                     make_value, link_first, link_last, link_before, unlink, resolve, is_pure, is_constant, is_short, grow, c_phi, &
                     e_jump, e_branch
-  use values, only: fact_of, fact_outside, fact_scope, scope_start, final_block, fact_base, fact_bytes, final_value
+  use values, only: s_nothing, fact_of, fact_outside, fact_scope, scope_start, final_block, fact_base, fact_bytes, final_value
   use memory, only: is_named, state_block
   use simplify, only: state_of
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_head, loop_before, dominates, successors, &
@@ -324,7 +324,9 @@ contains
     integer :: f
     f = fact
     do while (f > 0)
-      if (final_block((scope_start(fact_scope(f)))) /= h) exit
+      if (fact_scope(f) /= s_nothing) then
+        if (final_block((scope_start(fact_scope(f)))) /= h) exit
+      end if
       f = fact_outside(f)
     end do
   end function fact_behind
