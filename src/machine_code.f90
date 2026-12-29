@@ -1,7 +1,7 @@
 ! Writes the machine code for x86-64 of a procedure whose values have their registers. Each instruction is a line of bytes for A2.
 module machine_code
   use, intrinsic :: iso_fortran_env, only: int64
-  use buffers, only: put_byte_to, put_text, put_hexadecimal
+  use buffers, only: put_text, put_byte_to
   use names, only: name_table, put_name
   use ir, only: type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_f32, &
                 t_f64, o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, o_subtract, &
@@ -10,10 +10,14 @@ module machine_code
                 o_clear_memory, o_square_root
   use values, only: code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, operand_from, &
                     block_count, first_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
-                    case_to, order, order_count, frame_bytes, class_of, is_constant, is_short, grow, c_phi, c_bits, c_select, &
-                    e_jump, e_branch, e_switch, e_return
+                    case_to, order, order_count, frame_bytes, class_of, lanes_of, wide_name, c_splat, c_reduce, c_wide, c_quiet, &
+                    is_constant, is_short, grow, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return
   use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, uses_rbx, uses_rbp
   use a2_lines, only: a2_text, line, put_label, labels, write_address
+  use instructions, only: m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
+                          place_bytes, at_place, with_memory
+  use wide_code, only: scratch, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, wide_shift, &
+                       wide_compare, wide_select, wide_convert, wide_multiply_long
   implicit none
   private
   public :: write_machine_code
@@ -22,8 +26,6 @@ module machine_code
   integer, parameter :: xmm0 = 16, xmm1 = 17
   integer(int64) :: frame                            ! bytes below r15 for variables, behind them the slots
   integer :: block_labels                            ! label of block b: block_labels + b
-  integer :: m_base, m_index, m_scale                ! the present place in memory, m_index = -1: none
-  integer(int64) :: m_distance
   integer, allocatable :: goal(:)                    ! where a jump to a block leads, behind blocks without any instruction
   integer :: move_count
   integer, allocatable :: move_to(:), move_from(:), move_value(:), move_class(:)     ! places: register, or 32 + slot
@@ -110,111 +112,6 @@ contains
       if (goal(goal(b)) /= goal(b)) goal(b) = b
     end do
   end subroutine find_goals
-
-  ! ------ Bytes of instructions
-
-  subroutine byte(n)
-    integer, intent(in) :: n
-    call put_hexadecimal(a2_text, int(n, int64), 2)
-    call put_byte_to(a2_text, 32)
-  end subroutine byte
-
-  subroutine number_bytes(n, count)                  ! lowest first
-    integer(int64), intent(in) :: n
-    integer, intent(in) :: count
-    integer :: i
-    do i = 1, count
-      call put_hexadecimal(a2_text, ishft(n, 8 - 8*i), 2)
-      call put_byte_to(a2_text, 32)
-    end do
-  end subroutine number_bytes
-
-  subroutine end_line()
-    call put_byte_to(a2_text, 10)
-  end subroutine end_line
-
-  ! prefix: 0 or a byte in front. wide: 1 for 64 bits. code: one byte, or 3840 = 0f00 + the second one
-  subroutine begin_code(prefix, wide, code, r, x, b, is_byte)
-    integer, intent(in) :: prefix, wide, code, r, x, b
-    logical, intent(in) :: is_byte                   ! sil, dil and bpl need the byte 40 in front
-    integer :: rex
-    if (prefix > 0) call byte(prefix)
-    rex = 8*wide
-    if (iand(r, 8) /= 0) rex = rex + 4
-    if (x >= 0) then
-      if (iand(x, 8) /= 0) rex = rex + 2
-    end if
-    if (iand(b, 8) /= 0) rex = rex + 1
-    if (rex > 0 .or. is_byte) call byte(64 + rex)
-    if (code >= 256) call byte(code/256)
-    call byte(iand(code, 255))
-  end subroutine begin_code
-
-  subroutine two(prefix, wide, code, r, m)           ! two registers
-    integer, intent(in) :: prefix, wide, code, r, m
-    logical :: is_byte
-    is_byte = .false.
-    if (code == 4022 .or. code == 4030) is_byte = m >= 4 .and. m < 8           ! movzx and movsx of a byte
-    call begin_code(prefix, wide, code, r, -1, m, is_byte)
-    call byte(192 + 8*iand(r, 7) + iand(m, 7))
-    call end_line()
-  end subroutine two
-
-  subroutine with_number(prefix, wide, extension, r, n)        ! add 0, or 1, and 4, sub 5, xor 6, cmp 7
-    integer, intent(in) :: prefix, wide, extension, r
-    integer(int64), intent(in) :: n
-    if (n >= -128 .and. n <= 127) then
-      call begin_code(prefix, wide, 131, 0, -1, r, .false.)
-      call byte(192 + 8*extension + iand(r, 7))
-      call number_bytes(n, 1)
-    else
-      call begin_code(prefix, wide, 129, 0, -1, r, .false.)
-      call byte(192 + 8*extension + iand(r, 7))
-      call number_bytes(n, 4)
-    end if
-    call end_line()
-  end subroutine with_number
-
-  subroutine place_bytes(r)                          ! of the present place in memory
-    integer, intent(in) :: r
-    integer :: mode, low, shift
-    low = iand(m_base, 7)
-    mode = 128
-    if (m_distance >= -128 .and. m_distance <= 127) mode = 64
-    if (m_distance == 0 .and. low /= 5) mode = 0
-    if (m_index >= 0) then
-      shift = 0
-      if (m_scale == 2) shift = 64
-      if (m_scale == 4) shift = 128
-      if (m_scale == 8) shift = 192
-      call byte(mode + 8*iand(r, 7) + 4)
-      call byte(shift + 8*iand(m_index, 7) + low)
-    else
-      call byte(mode + 8*iand(r, 7) + low)
-      if (low == 4) call byte(36)
-    end if
-    if (mode == 64) call number_bytes(m_distance, 1)
-    if (mode == 128) call number_bytes(m_distance, 4)
-  end subroutine place_bytes
-
-  subroutine at_place(prefix, wide, code, r)         ! register r and the present place
-    integer, intent(in) :: prefix, wide, code, r
-    logical :: is_byte
-    is_byte = code == 136 .and. r >= 4 .and. r < 8
-    call begin_code(prefix, wide, code, r, m_index, m_base, is_byte)
-    call place_bytes(r)
-    call end_line()
-  end subroutine at_place
-
-  subroutine with_memory(prefix, wide, code, r, base, distance)
-    integer, intent(in) :: prefix, wide, code, r, base
-    integer(int64), intent(in) :: distance
-    m_base = base
-    m_index = -1
-    m_scale = 1
-    m_distance = distance
-    call at_place(prefix, wide, code, r)
-  end subroutine with_memory
 
   ! ------ Values in registers
 
@@ -321,6 +218,8 @@ contains
     r = spare
     if (slot_of(v) == 0) then
       call make_again(v, r, table)
+    else if (lanes_of(v) > 0) then
+      call load_wide_slot(r, slot_of(v))
     else
       call load_slot(r, slot_of(v))
     end if
@@ -338,19 +237,41 @@ contains
     if (r < 16) call with_memory(0, 1, 137, r, r15, slot_place(s))
   end subroutine store_slot
 
+  subroutine load_wide_slot(r, s)                    ! four slots, s is the last one with the lowest address
+    integer, intent(in) :: r, s
+    call find_slot(s)
+    call wide_load(r, 32)
+  end subroutine load_wide_slot
+
+  subroutine store_wide_slot(r, s)
+    integer, intent(in) :: r, s
+    call find_slot(s)
+    call wide_store(r, 32)
+  end subroutine store_wide_slot
+
+  subroutine find_slot(s)
+    integer, intent(in) :: s
+    m_base = r15
+    m_index = -1
+    m_scale = 1
+    m_distance = slot_place(s)
+  end subroutine find_slot
+
   function home(v) result(r)                         ! where the result v comes, a spare one if it stands in memory
     integer, intent(in) :: v
     integer :: r
     r = register_of(v)
     if (r >= 0) return
     r = rax
-    if (type_is_real(type_of(v))) r = xmm0
+    if (type_is_real(type_of(v)) .or. lanes_of(v) > 0) r = xmm0
   end function home
 
   subroutine settle(v)
     integer, intent(in) :: v
     if (register_of(v) >= 0) return
-    if (slot_of(v) > 0) call store_slot(home(v), slot_of(v))
+    if (slot_of(v) == 0) return
+    if (lanes_of(v) > 0) call store_wide_slot(home(v), slot_of(v))
+    if (lanes_of(v) == 0) call store_slot(home(v), slot_of(v))
   end subroutine settle
 
   subroutine wrap(type, r)                           ! 8 and 16 bits stand with their sign in 32
@@ -380,7 +301,14 @@ contains
     integer :: code, r
     code = code_of(v)
     if (is_folded(v)) return
+    if (lanes_of(v) > 0) then
+      call write_wide(v, table)
+      return
+    end if
     select case (code)
+    case (c_quiet)
+      call line('c5 f8 77')                          ! vzeroupper
+      return
     case (o_store)
       call write_store(v, table)
       return
@@ -409,6 +337,13 @@ contains
       call copy(home(v), r, class_of(type_of(v)))
     case (c_select)
       call write_choice(v, table)
+    case (c_wide)
+      call put_text(a2_text, 'call ')
+      call put_name(a2_text, table, wide_name)
+      call put_byte_to(a2_text, 10)
+      call copy(home(v), rax, 1)
+    case (c_reduce)
+      call wide_reduce(home(v), fetch((x_of(v)), xmm0, table), int(n_of(v)), type_bytes(type_of(v)), lanes_of(x_of(v)))
     case (o_negate, o_square_root)
       call write_single(v, table)
     case default
@@ -422,6 +357,48 @@ contains
     end select
     call settle(v)
   end subroutine write_value
+
+  subroutine write_wide(v, table)                    ! an operation with several lanes
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: code, x, y, z, d, bytes, lanes
+    code = code_of(v)
+    lanes = lanes_of(v)
+    bytes = type_bytes(type_of(v))
+    if (code == o_store) then
+      y = fetch((y_of(v)), xmm0, table)
+      call find_memory(v, table)
+      call wide_store(y, lanes*bytes)
+      return
+    end if
+    d = home(v)
+    if (code == o_load) then
+      call find_memory(v, table)
+      call wide_load(d, lanes*bytes)
+    else if (code == c_splat) then
+      x = fetch((x_of(v)), spare_of((x_of(v))), table)
+      call wide_splat(d, x, bytes)
+    else
+      x = fetch((x_of(v)), xmm0, table)
+      y = xmm1
+      if (y_of(v) > 0) y = fetch((y_of(v)), xmm1, table)
+      if (code == c_select) then
+        z = fetch((z_of(v)), scratch, table)
+        call wide_select(d, x, y, z)
+      else if (code == o_convert) then
+        call wide_convert(d, x, (a_of(v)), (type_of(v)), lanes, int(n_of(v)))
+      else if (code >= o_equal .and. code <= o_greater_equal) then
+        call wide_compare(code, d, x, y, (a_of(v)))
+      else if (code == o_shift_left .or. code == o_shift_right) then
+        call wide_shift(code, d, x, (type_of(v)), int(n_of(v)))
+      else if (code == o_multiply .and. bytes == 8 .and. .not. type_is_real(type_of(v))) then
+        call wide_multiply_long(d, x, y, n_of(v) == 2)
+      else
+        call wide_operation(code, d, x, y, (type_of(v)))
+      end if
+    end if
+    call settle(v)
+  end subroutine write_wide
 
   function spare_of(v) result(r)
     integer, intent(in) :: v
@@ -1318,6 +1295,7 @@ contains
     move_from(move_count) = from
     move_value(move_count) = x
     move_class(move_count) = class_of(type_of(v))
+    if (lanes_of(v) > 0) move_class(move_count) = 5
   end subroutine add_move
 
   function is_needed(p) result(answer)               ! another move still reads the place
@@ -1374,7 +1352,18 @@ contains
 
   subroutine move(to, from, class)
     integer, intent(in) :: to, from, class
-    if (to < 32 .and. from < 32) then
+    if (class == 5) then
+      if (to < 32 .and. from < 32) then
+        call wide_copy(to, from)
+      else if (to < 32) then
+        call load_wide_slot(to, from - 32)
+      else if (from < 32) then
+        call store_wide_slot(from, to - 32)
+      else
+        call load_wide_slot(scratch, from - 32)
+        call store_wide_slot(scratch, to - 32)
+      end if
+    else if (to < 32 .and. from < 32) then
       call copy(to, from, class)
     else if (to < 32) then
       call load_slot(to, from - 32)

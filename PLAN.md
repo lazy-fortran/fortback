@@ -46,8 +46,8 @@ The other compilers serve only as a comparison in measurements.
   - [ ] **B5 Loops:** addresses by addition, checks of bounds once before a counted loop.
   - [x] **B6 Inlining** of small procedures within a file, up to 400 operations in a loop.
   - [ ] Inlining from other files.
-  - [ ] **B7 Vectors:** independent loops with SSE2, and AVX2 as a second version chosen once by `cpuid`. Bytes widened to
-        16 bits and back, multiplication of 16-bit lanes, minimum, maximum and choice by mask, as painting needs them.
+  - [x] **B7 Vectors:** independent loops of one block with AVX2, chosen by `cpuid`, in the narrowest lanes that keep the result.
+  - [ ] Vectors for loops with branches, for indirect loads and for operations on narrow lanes beside wide ones.
   - [ ] **B8 Elementwise expressions** in one loop, together with ffc.
   - Done when each case of the painter is at least as fast as with the fastest other compiler.
 - [ ] A binary pipe form of the IR for compilers outside this program, so no text is parsed.

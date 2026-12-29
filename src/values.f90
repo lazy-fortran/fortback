@@ -9,10 +9,11 @@ module values
                 o_store, o_assign, o_duplicate, o_discard, o_add, o_multiply, o_and, o_or, o_xor, o_shift_left, o_shift_right, &
                 o_negate, o_equal, o_not_equal, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, &
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
-                o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object
+                o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors
   implicit none
   private
   public :: m_mark, m_complete_mark, m_take, m_release, add_variable
+  public :: lanes_of, wide_name, wide_used, c_splat, c_reduce, c_wide, c_quiet
   public :: c_phi, c_bits, c_select, e_none, e_jump, e_branch, e_switch, e_return
   public :: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, before_of, &
             same_as
@@ -27,6 +28,7 @@ module values
   public :: is_pure, has_effect, has_list, resolve, new_operands, class_of, is_commutative, is_constant, is_short
 
   integer, parameter :: c_phi = 60, c_bits = 61, c_select = 62       ! besides those of the IR
+  integer, parameter :: c_splat = 63, c_reduce = 64, c_wide = 65, c_quiet = 66
   ! c_bits: the same bits as another type of this size
 
   integer(int64), parameter :: m_mark = 1, m_complete_mark = 2, m_take = 3, m_release = 4      ! n of a call, otherwise 0
@@ -34,9 +36,16 @@ module values
   ! x, y, z are the operands. Load and store: x + index*scale + n is the address, y the value. Convert and c_bits: a is the type
   ! before. c_select: x if z is not 0, otherwise y. Calls and c_phi: x is the first of y places in operand, z the address for
   ! call_address. Copy: x to, y from, z bytes
+  !
+  ! Values with several lanes, see vectors.f90: lanes_of is their number, the type that of one lane. A comparison has all bits of a
+  ! lane or none. c_splat: x in all lanes. c_reduce: operation n of all lanes of x. c_wide: 2 if the processor has the instructions.
+  ! c_quiet: none of them follow
   integer :: values_count
   integer, allocatable :: code_of(:), type_of(:), x_of(:), y_of(:), z_of(:), index_of(:), scale_of(:), a_of(:)
   integer(int64), allocatable :: n_of(:)
+  integer, allocatable :: lanes_of(:)                ! 0: an ordinary value
+  integer :: wide_name                               ! of the procedure that tells what the processor has, 0: none
+  logical :: wide_used                               ! there are values with lanes
   integer, allocatable :: block_of(:), next_of(:), before_of(:)        ! 0: in no block
   integer, allocatable :: same_as(:)                 ! the value that has taken the place of this one, or 0
   integer, allocatable :: operand(:), operand_from(:)                  ! operand_from: the block before, for c_phi
@@ -163,6 +172,7 @@ contains
     call grow(before_of, count)
     call grow(same_as, count)
     call grow(fact_of, count)
+    call grow(lanes_of, count)
   end subroutine need_value_room
 
   ! ------ Values
@@ -194,6 +204,7 @@ contains
     before_of(v) = 0
     same_as(v) = 0
     fact_of(v) = 0
+    lanes_of(v) = 0
   end function make_value
 
   subroutine link_last(b, v)
@@ -280,7 +291,7 @@ contains
     integer, intent(in) :: code
     logical :: answer
     answer = code == o_store .or. code == o_call .or. code == o_call_address .or. code == o_copy_memory .or. &
-             code == o_clear_memory .or. code == o_fence
+             code == o_clear_memory .or. code == o_fence .or. code == c_quiet
   end function has_effect
 
   function has_list(code) result(answer)             ! its operands stand in operand
@@ -445,6 +456,8 @@ contains
     variables = 0
     known_count = 0
     returns_twice = .false.
+    wide_name = 0
+    wide_used = .false.
     level = 0
     facts = 0
     scopes = s_own
@@ -571,6 +584,8 @@ contains
       if (type /= t_none) call push(v)
     case (o_object)
       call note_object(n, int(list%op(i)%a))
+    case (o_vectors)
+      if (level == 0) wide_name = list%op(i)%a
     case (o_fence)
       v = add_value(code, t_none, 0, 0, 0_int64)
     case (o_mark, o_take, o_release)
@@ -787,7 +802,7 @@ contains
       length = 0
       i = procedure_at(name) + 1
       do while (list%op(i)%code /= o_end_procedure)
-        if (list%op(i)%code /= o_object) length = length + 1
+        if (list%op(i)%code /= o_object .and. list%op(i)%code /= o_vectors) length = length + 1
         if (length > loop_length) return
         i = i + 1
       end do
@@ -810,7 +825,7 @@ contains
       if (code == o_call .and. list%op(i)%a == name) return
       if (code == o_local .and. list%op(i)%n < 8) return       ! the address of the whole local memory
       if (code == o_parameter .and. list%op(i + 1)%code /= o_load) return
-      if (code /= o_object) length = length + 1
+      if (code /= o_object .and. code /= o_vectors) length = length + 1
       if (length > loop_length) return
       i = i + 1
     end do

@@ -8,7 +8,7 @@ module simplify
   use values, only: values_count, block_count, code_of, type_of, x_of, y_of, z_of, index_of, n_of, a_of, block_of, next_of, &
                     same_as, operand, first_of, end_kind, end_value, to_1, to_2, final_value, make_value, link_before, link_first, &
                     order, unlink, grow, has_list, has_effect, is_pure, is_commutative, is_constant, is_short, resolve, &
-                    only_variable_at, c_phi, c_bits, c_select, e_jump, e_branch
+                    only_variable_at, lanes_of, c_phi, c_bits, c_select, e_jump, e_branch
   use edges, only: sequence, reached_count, dominates
   use memory, only: open_memory, start_state, note_effect, leave_state, state, state_before, made_by, passes
   implicit none
@@ -80,6 +80,7 @@ contains
   recursive subroutine treat(v)                      ! v stands in its block and has final operands
     integer, intent(in) :: v
     integer :: w
+    if (lanes_of(v) > 0) return
     if (code_of(v) == c_phi) then
       call treat_phi(v)
     else if (code_of(v) == o_load .or. code_of(v) == o_store) then
@@ -209,7 +210,7 @@ contains
     do step = 1, 40
       c = made_by(s)
       if (c > 0) then
-        if (code_of(c) == o_store) then
+        if (code_of(c) == o_store .and. lanes_of(c) == 0) then
           if (x_of(c) == x_of(v) .and. n_of(c) == n_of(v) .and. is_same_kind(type_of(c), type_of(v))) then
             w = y_of(c)
             call replace(v, w)

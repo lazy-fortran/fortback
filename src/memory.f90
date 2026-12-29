@@ -4,7 +4,7 @@ module memory
   use ir, only: type_bytes, o_load, o_store, o_call, o_copy_memory, o_clear_memory, o_local, o_parameter, o_address, o_constant
   use values, only: block_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, block_of, next_of, first_of, final_value, &
                     has_effect, is_constant, is_reached, unlink, grow, fact_of, fact_scope, fact_object, fact_outside, &
-                    scope_start, &
+                    scope_start, lanes_of, &
                     final_block, s_own
   use edges, only: sequence, reached_count, above, dominates, before_first, before_count, before
   implicit none
@@ -109,6 +109,12 @@ contains
     answer = .true.
   end function passes
 
+  function bytes_of(v) result(bytes)                 ! that a load or store touches
+    integer, intent(in) :: v
+    integer :: bytes
+    bytes = type_bytes(type_of(v))*max(lanes_of(v), 1)
+  end function bytes_of
+
   subroutine find_list(b)
     integer, intent(in) :: b
     integer :: count, k, p, v, code
@@ -164,10 +170,10 @@ contains
       first = first + n_of(x)
       second = second + n_of(y)
     end if
-    if (second + type_bytes(type_of(v)) <= first) answer = .true.
+    if (second + bytes_of(v) <= first) answer = .true.
     if (answer) return
     if (code_of(c) == o_store) then
-      bytes = type_bytes(type_of(c))
+      bytes = bytes_of(c)
     else
       x = y_of(c)
       if (code_of(c) == o_copy_memory) x = z_of(c)
@@ -205,7 +211,7 @@ contains
       code = code_of(w)
       if (code == o_store) then
         answer = final_value(x_of(w)) == final_value(x_of(v)) .and. n_of(w) == n_of(v) .and. &
-                 type_bytes(type_of(w)) >= type_bytes(type_of(v))
+                 bytes_of(w) >= bytes_of(v)
         if (answer) return
       else if (code == o_load) then
         if (.not. are_apart(v, w, 0)) return
