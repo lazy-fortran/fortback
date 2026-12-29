@@ -10,8 +10,8 @@ module machine_code
                 o_clear_memory, o_square_root
   use values, only: code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, operand_from, &
                     block_count, first_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
-                    case_to, order, order_count, frame_bytes, class_of, is_constant, is_short, grow, c_phi, c_bits, e_jump, &
-                    e_branch, e_switch, e_return
+                    case_to, order, order_count, frame_bytes, class_of, is_constant, is_short, grow, c_phi, c_bits, c_select, &
+                    e_jump, e_branch, e_switch, e_return
   use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, uses_rbx, uses_rbp
   use a2_lines, only: a2_text, line, put_label, labels, write_address
   implicit none
@@ -407,6 +407,8 @@ contains
       r = spare_of((x_of(v)))
       r = fetch((x_of(v)), r, table)
       call copy(home(v), r, class_of(type_of(v)))
+    case (c_select)
+      call write_choice(v, table)
     case (o_negate, o_square_root)
       call write_single(v, table)
     case default
@@ -846,6 +848,56 @@ contains
     if (type_is_real((a_of(v))) .and. code_of(v) == o_not_equal) call line('0f 9a c1 08 c8')       ! setp cl. or al, cl
     call two(0, 0, 4022, d, rax)
   end subroutine write_comparison
+
+  subroutine write_choice(v, table)                  ! nothing behind the comparison changes its flags
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: condition, d, x, y, z, wide
+    z = z_of(v)
+    if (is_folded(z)) then
+      call write_flags(z, condition, table)
+    else
+      x = fetch(z, rax, table)
+      call two(0, 0, 133, x, x)
+      condition = 5
+    end if
+    wide = wide_type(type_of(v))
+    d = home(v)
+    x = x_of(v)
+    y = y_of(v)
+    if (place_or_none(x) == d) then
+      call fetch_quietly(y, rcx, z, table)
+      call two(0, wide, 3904 + ieor(condition, 1), d, z)
+    else
+      call fetch_quietly(y, d, z, table)
+      call copy(d, z, 1 + wide)
+      call fetch_quietly(x, rcx, z, table)
+      call two(0, wide, 3904 + condition, d, z)
+    end if
+  end subroutine write_choice
+
+  function place_or_none(v) result(r)                ! the register of v, -1: none
+    integer, intent(in) :: v
+    integer :: r
+    r = -1
+    if (.not. is_made_again(v)) r = register_of(v)
+  end function place_or_none
+
+  subroutine fetch_quietly(v, spare, r, table)       ! without any change of the flags
+    integer, intent(in) :: v, spare
+    integer, intent(out) :: r
+    type(name_table), intent(in) :: table
+    if (code_of(v) == o_constant .and. place_or_none(v) < 0) then
+      if (n_of(v) == 0) then
+        r = spare
+        call begin_code(0, 0, 184 + iand(r, 7), 0, -1, r, .false.)
+        call number_bytes(0_int64, 4)
+        call end_line()
+        return
+      end if
+    end if
+    r = fetch(v, spare, table)
+  end subroutine fetch_quietly
 
   ! ------ Conversions
 

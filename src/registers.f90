@@ -6,11 +6,11 @@
 module registers
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_is_real, type_bytes, t_none, t_i32, t_i64, t_u32, t_u64, o_convert, o_constant, o_local, o_parameter, o_load, &
-                o_store, o_add, o_multiply, o_call, o_call_address, o_copy_memory, o_clear_memory, o_equal, o_greater_equal, &
-                o_address, o_procedure_address
+                o_store, o_add, o_multiply, o_call, o_call_address, o_copy_memory, o_clear_memory, o_equal, o_not_equal, &
+                o_greater_equal, o_address, o_procedure_address
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, operand, &
                     same_as, unlink, operand_from, block_count, first_of, end_kind, end_value, order, order_count, is_reached, &
-                    grow, grow_long, has_list, is_constant, is_short, is_commutative, returns_twice, c_phi, e_branch
+                    grow, grow_long, has_list, is_constant, is_short, is_commutative, returns_twice, c_phi, c_select, e_branch
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_depth, loop_head, loop_before, successors, &
                    successor
   implicit none
@@ -292,7 +292,14 @@ contains
       call add_used((x_of(v)))
       call add_used((y_of(v)))
     end if
-    call add_used((z_of(v)))
+    if (z_of(v) > 0) then
+      if (folded(z_of(v))) then                      ! a comparison for c_select
+        call add_used((x_of(z_of(v))))
+        call add_used((y_of(z_of(v))))
+      else
+        call add_used((z_of(v)))
+      end if
+    end if
     call add_used((index_of(v)))
   end subroutine list_used
 
@@ -341,7 +348,21 @@ contains
       if (code_of(v) < o_equal .or. code_of(v) > o_greater_equal) cycle
       folded(v) = uses(v) == 1 .and. block_of(v) == b
     end do
+    do i = 1, order_count
+      v = first_of(order(i))
+      do while (v > 0)
+        if (code_of(v) == c_select) call fold_condition((z_of(v)), (block_of(v)))
+        v = next_of(v)
+      end do
+    end do
   end subroutine fold_comparisons
+
+  subroutine fold_condition(v, b)                    ! of a choice. Real numbers that are equal need two tests
+    integer, intent(in) :: v, b
+    if (code_of(v) < o_equal .or. code_of(v) > o_greater_equal) return
+    if (type_is_real(a_of(v)) .and. (code_of(v) == o_equal .or. code_of(v) == o_not_equal)) return
+    folded(v) = uses(v) == 1 .and. block_of(v) == b
+  end subroutine fold_condition
 
   subroutine make_room()
     integer :: i
@@ -485,7 +506,7 @@ contains
           do k = 1, used_count
             call count_use((used(k)), (place(v)), b)
           end do
-          if (code_of(v) >= o_add .and. code_of(v) <= o_convert .and. needs_place(v)) then
+          if ((code_of(v) >= o_add .and. code_of(v) <= o_convert .or. code_of(v) == c_select) .and. needs_place(v)) then
             heir(x_of(v)) = v
             if (is_commutative(code_of(v))) then
               if (heir(y_of(v)) == 0) heir(y_of(v)) = v

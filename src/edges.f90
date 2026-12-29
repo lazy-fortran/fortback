@@ -2,9 +2,10 @@
 module edges
   use values, only: code_of, x_of, y_of, block_of, next_of, before_of, same_as, operand, operand_from, block_count, first_of, &
                     last_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_to, order, order_count, &
-                    is_reached, new_block, new_operands, unlink, grow, c_phi, e_jump, e_branch, e_switch
+                    is_reached, joined_to, new_block, new_operands, unlink, grow, c_phi, e_jump, e_branch, e_switch
   implicit none
   private
+  public :: comes_before, add_from, add_edge
   public :: replace_successor, tidy_blocks, find_blocks_before, find_dominators, find_loops, split_edges, dominates, &
             successors, successor
   public :: before_first, before_count, before, sequence, reached_count, above, loop_head, loop_depth, position, loop_before
@@ -13,6 +14,7 @@ module edges
   integer, allocatable :: sequence(:)                ! reached blocks, each behind those that dominate it
   integer, allocatable :: position(:)                ! place of a block there
   integer :: reached_count
+  integer :: before_total                            ! elements of before in use
   integer, allocatable :: above(:)                   ! the nearest dominator, 0 for the first block
   integer, allocatable :: enter(:), leave(:)         ! of a walk through the tree of dominators
   integer, allocatable :: loop_head(:)               ! first block of the innermost loop around b, 0: none
@@ -149,6 +151,7 @@ contains
       mark(i) = 0
     end do
     call grow(before, total + 1)
+    before_total = total
     do i = 1, reached_count
       b = sequence(i)
       do k = 1, successors(b)
@@ -268,6 +271,7 @@ contains
     case_first(b) = case_first(s)
     case_count(b) = case_count(s)
     is_reached(s) = .false.
+    joined_to(s) = b
     first_of(s) = 0
     last_of(s) = 0
     do k = 1, successors(b)
@@ -380,6 +384,20 @@ contains
       v = next_of(v)
     end do
   end subroutine add_from
+
+  subroutine add_edge(p, b)                          ! before is known again after find_blocks_before
+    integer, intent(in) :: p, b
+    integer :: first, k
+    first = before_first(b)
+    call grow(before, before_total + before_count(b) + 1)
+    do k = 0, before_count(b) - 1
+      before(before_total + 1 + k) = before(first + k)
+    end do
+    before_first(b) = before_total + 1
+    before_count(b) = before_count(b) + 1
+    before(before_first(b) + before_count(b) - 1) = p
+    before_total = before_total + before_count(b)
+  end subroutine add_edge
 
   subroutine add_operand(v, value, from)             ! the operands move behind all others if there is no room
     integer, intent(in) :: v, value, from

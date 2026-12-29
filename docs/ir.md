@@ -43,6 +43,18 @@ Operations take their operands from a stack of values and put the result there. 
 | `mark NAME n`, `release NAME` | none, the value of `mark` | place in the memory for temporaries, everything taken since then is free. n = 1: only `take` takes memory in between |
 | `take NAME` | number of bytes | address of new memory, `i64`. NAME is in all three the procedure that does it at run time |
 | `fence` | | loads behind it read memory again |
+| `object k n` | address | the same address. It belongs to object k of this procedure, and n bytes exist behind it, 0: not known |
+
+**Objects:** as long as a procedure runs, memory that changes belongs to one object only, which Fortran guarantees for variables,
+arguments and allocatable components. The number is 4 i + kind:
+
+| Kind | Object |
+|---|---|
+| 0 | variable i, or an allocatable component i of any variable. Components have negative numbers, which mean the same in every procedure |
+| 1 | the descriptor of variable i |
+| 2 | as kind 0, but a pointer can reach it. Number 2 itself is everything that a pointer reaches |
+
+An address without `object` can belong to anything. Where memory passes from one object to another, as in `move_alloc`, stands a `fence`.
 
 **Parameters:** each takes 8 bytes, one behind the other. The first parameter is the last value before the call, so a procedure with a variable
 number of them finds them all.

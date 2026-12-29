@@ -2,12 +2,16 @@
 ! addresses need them.
 module loops
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_is_real, t_i32, t_i64, t_u64, o_constant, o_address, o_procedure_address, o_local, o_parameter, o_add, &
-                o_divide, o_remainder, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert
+  use ir, only: type_bytes, o_load, type_is_real, t_i32, t_i64, t_u64, o_constant, o_address, o_procedure_address, o_local, &
+                o_parameter, o_add, o_divide, o_remainder, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, &
+                o_convert, o_copy_memory
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, order, &
                     order_count, first_of, end_kind, end_value, to_1, to_2, has_list, same_as, new_block, new_operands, &
                     make_value, link_first, link_last, link_before, unlink, resolve, is_pure, is_constant, is_short, grow, c_phi, &
                     e_jump, e_branch
+  use values, only: fact_of, fact_outside, fact_scope, scope_start, final_block, fact_base, fact_bytes, final_value
+  use memory, only: is_named, state_block
+  use simplify, only: state_of
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_head, loop_before, dominates, successors, &
                    replace_successor, find_blocks_before, find_dominators, find_loops
   implicit none
@@ -16,6 +20,8 @@ module loops
 
   integer, allocatable :: front(:)                   ! for the first block of a loop: the block in front, which leads only to it
   integer, allocatable :: outside(:)
+  integer, allocatable :: wide_of(:)                 ! for a counter with 32 bits: the one with 64
+  integer :: widened                                 ! values that wide_of knows
   integer, allocatable :: copy_of(:), later(:)       ! of the values of a loop in the present round and of its phis in the next one
   integer, parameter :: most_rounds = 8, most_copies = 200
 
@@ -233,6 +239,7 @@ contains
     integer :: v, w, k, round, next, from
     call grow(copy_of, values_count + 1)
     call grow(later, values_count + 1)
+    call forget_scopes(h)
     from = front(h)
     v = first_of(h)
     do while (v > 0)
@@ -298,12 +305,35 @@ contains
     x = in_round((z_of(v)), h)
     z_of(w) = x
     a_of(w) = a_of(v)
+    fact_of(w) = fact_of(v)
   end function copied
+
+  subroutine forget_scopes(h)                        ! those that began in the loop: each round has others
+    integer, intent(in) :: h
+    integer :: v
+    v = first_of(h)
+    do while (v > 0)
+      fact_of(v) = fact_behind((fact_of(v)), h)
+      if (code_of(v) == o_copy_memory) a_of(v) = fact_behind((a_of(v)), h)
+      v = next_of(v)
+    end do
+  end subroutine forget_scopes
+
+  function fact_behind(fact, h) result(f)
+    integer, intent(in) :: fact, h
+    integer :: f
+    f = fact
+    do while (f > 0)
+      if (final_block((scope_start(fact_scope(f)))) /= h) exit
+      f = fact_outside(f)
+    end do
+  end function fact_behind
 
   ! ------ In front of the loop
 
   subroutine move_out_of_loops()
     integer :: i, b, v, next, h, target
+    logical :: is_load
     do i = 1, reached_count
       b = sequence(i)
       if (loop_head(b) == 0) cycle
@@ -311,11 +341,16 @@ contains
       do while (v > 0)
         next = next_of(v)
         call resolve(v)
-        if (is_worth_it(v)) then
+        is_load = code_of(v) == o_load
+        if (is_load .or. is_worth_it(v)) then
           target = 0
           h = loop_head(b)
           do while (h > 0)
             if (.not. is_same_in(v, h) .or. front(h) == 0) exit
+            if (is_load) then                        ! no operation of the loop writes there, and a loop without rounds is no loop
+              if (is_in_loop((state_block(state_of(v))), h)) exit
+              if (b /= h .and. .not. can_always_be_loaded(v)) exit
+            end if
             target = front(h)
             h = loop_before(h)
           end do
@@ -328,6 +363,27 @@ contains
       end do
     end do
   end subroutine move_out_of_loops
+
+  function can_always_be_loaded(v) result(answer)    ! its memory is there also where the program does not load it
+    integer, intent(in) :: v
+    logical :: answer
+    integer :: f, x
+    integer(int64) :: at
+    answer = is_named((x_of(v)))
+    f = fact_of(v)
+    do while (f > 0 .and. .not. answer)
+      at = n_of(v)
+      x = final_value((fact_base(f)))
+      if (code_of(x) == o_add) then
+        if (is_constant(y_of(x))) then
+          at = at - n_of(y_of(x))
+          x = final_value((x_of(x)))
+        end if
+      end if
+      if (x == x_of(v) .and. at >= 0) answer = at + type_bytes(type_of(v)) <= fact_bytes(f)
+      f = fact_outside(f)
+    end do
+  end function can_always_be_loaded
 
   function is_worth_it(v) result(answer)
     integer, intent(in) :: v
@@ -350,6 +406,7 @@ contains
     logical :: answer
     answer = is_outside((x_of(v)), h)
     if (answer) answer = is_outside((y_of(v)), h)
+    if (answer) answer = is_outside((z_of(v)), h)
   end function is_same_in
 
   function is_outside(x, h) result(answer)           ! an operand that is known in front of the loop
@@ -371,6 +428,11 @@ contains
     logical, intent(out) :: is_changed
     integer :: i, b, v, next
     is_changed = .false.
+    call grow(wide_of, values_count + 1)
+    widened = values_count
+    do i = 1, values_count
+      wide_of(i) = 0
+    end do
     do i = 1, reached_count
       b = sequence(i)
       if (loop_head(b) == 0) cycle
@@ -390,7 +452,13 @@ contains
     logical, intent(inout) :: is_changed
     integer :: i, h, k, start, step, w, x, first, number, type
     i = x_of(v)
-    if (code_of(i) /= c_phi) return
+    if (code_of(i) /= c_phi .or. i > widened) return
+    if (wide_of(i) > 0) then                         ! both types have the same bits
+      w = wide_of(i)
+      same_as(v) = w
+      call unlink(v)
+      return
+    end if
     h = block_of(i)
     if (loop_head(h) /= h .or. y_of(i) /= 2) return
     k = x_of(i)
@@ -417,6 +485,7 @@ contains
     operand_from(first + 1) = operand_from(x_of(i))
     if (operand_from(first + 1) == front(h)) operand_from(first + 1) = operand_from(x_of(i) + 1)
     call link_first(h, w)
+    wide_of(i) = w
     same_as(v) = w
     call unlink(v)
     is_changed = .true.

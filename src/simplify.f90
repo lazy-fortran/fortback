@@ -8,11 +8,12 @@ module simplify
   use values, only: values_count, block_count, code_of, type_of, x_of, y_of, z_of, index_of, n_of, a_of, block_of, next_of, &
                     same_as, operand, first_of, end_kind, end_value, to_1, to_2, final_value, make_value, link_before, link_first, &
                     order, unlink, grow, has_list, has_effect, is_pure, is_commutative, is_constant, is_short, resolve, &
-                    only_variable_at, c_phi, c_bits, e_jump, e_branch
-  use edges, only: sequence, reached_count, dominates, before_first, before_count, before
+                    only_variable_at, c_phi, c_bits, c_select, e_jump, e_branch
+  use edges, only: sequence, reached_count, dominates
+  use memory, only: open_memory, start_state, note_effect, leave_state, state, state_before, made_by, passes
   implicit none
   private
-  public :: simplify_values, remove_unused, canonical
+  public :: simplify_values, remove_unused, canonical, state_of
 
   integer, allocatable :: bucket(:), bucket_next(:)
   integer :: buckets
@@ -20,12 +21,7 @@ module simplify
   integer(int64), parameter :: calm = 1099511627776_int64        ! products and sums of smaller numbers stay in 64 bits
   logical :: is_changed
 
-  ! Each store or call makes a new state of the memory. Loads from the same place in the same state give the same value
-  integer :: states
-  integer, allocatable :: made_by(:), state_before(:)          ! the store that made a state, 0: something else did
-  integer, allocatable :: state_at_end(:)            ! of each block, 0: not known yet
-  integer, allocatable :: state_of(:)                ! of a load
-  integer :: state                                   ! the present one
+  integer, allocatable :: state_of(:)                ! of the memory that a load finds, as early as possible
 
 contains
 
@@ -34,31 +30,19 @@ contains
     integer :: i, b, v, next
     is_changed = .false.
     call open_buckets()
-    states = 0
-    call grow(state_at_end, block_count + 1)
-    do i = 1, block_count
-      state_at_end(i) = 0
-    end do
+    call open_memory()
     do i = 1, reached_count
       b = sequence(i)
-      state = 0
-      if (before_count(b) == 1) state = state_at_end(before(before_first(b)))
-      if (state == 0) call new_state(0)
+      call start_state(b)
       v = first_of(b)
       do while (v > 0)
         next = next_of(v)
         call resolve(v)
         call treat(v)
-        if (has_effect(code_of(v))) then
-          if (code_of(v) == o_store) then
-            call new_state(v)
-          else if (code_of(v) /= o_call .or. n_of(v) == 0) then      ! mark, take and release change nothing
-            call new_state(0)
-          end if
-        end if
+        call note_effect(v)
         v = next
       end do
-      state_at_end(b) = state
+      call leave_state(b)
       call simplify_end(b)
     end do
     do i = 1, reached_count                          ! phis have operands from blocks further down
@@ -71,16 +55,6 @@ contains
     end do
     changed = is_changed
   end subroutine simplify_values
-
-  subroutine new_state(store)
-    integer, intent(in) :: store
-    states = states + 1
-    call grow(made_by, states)
-    call grow(state_before, states)
-    made_by(states) = store
-    state_before(states) = state
-    state = states
-  end subroutine new_state
 
   subroutine open_buckets()
     integer :: i
@@ -178,7 +152,7 @@ contains
     integer, intent(in) :: v, w
     logical :: answer
     answer = code_of(v) == code_of(w) .and. type_of(v) == type_of(w) .and. x_of(v) == x_of(w) .and. y_of(v) == y_of(w) .and. &
-             a_of(v) == a_of(w) .and. n_of(v) == n_of(w) .and. block_of(w) > 0
+             a_of(v) == a_of(w) .and. n_of(v) == n_of(w) .and. z_of(v) == z_of(w) .and. block_of(w) > 0
     if (.not. answer .or. code_of(v) /= o_load) return
     answer = state_of(v) == state_of(w)
   end function is_equal
@@ -232,15 +206,18 @@ contains
     integer, intent(in) :: v
     integer :: s, c, step, w
     s = state
-    do step = 1, 12
+    do step = 1, 40
       c = made_by(s)
-      if (c == 0) exit
-      if (x_of(c) == x_of(v) .and. n_of(c) == n_of(v) .and. is_same_kind(type_of(c), type_of(v))) then
-        w = y_of(c)
-        call replace(v, w)
-        return
+      if (c > 0) then
+        if (code_of(c) == o_store) then
+          if (x_of(c) == x_of(v) .and. n_of(c) == n_of(v) .and. is_same_kind(type_of(c), type_of(v))) then
+            w = y_of(c)
+            call replace(v, w)
+            return
+          end if
+        end if
       end if
-      if (.not. are_apart(c, v)) exit
+      if (.not. passes(s, v)) exit
       s = state_before(s)
     end do
     call grow(state_of, values_count + 1)
@@ -254,32 +231,6 @@ contains
     logical :: answer
     answer = type_bytes(a) == type_bytes(b) .and. type_bytes(a) >= 4 .and. (type_is_real(a) .eqv. type_is_real(b))
   end function is_same_kind
-
-  function are_apart(c, v) result(answer)            ! two places in memory without a common byte
-    integer, intent(in) :: c, v
-    logical :: answer
-    integer :: x, y
-    integer(int64) :: from, to
-    x = x_of(c)
-    y = x_of(v)
-    from = n_of(c)
-    to = n_of(v)
-    answer = .false.
-    if (x /= y) then
-      if (.not. has_name(x) .or. .not. has_name(y)) return
-      answer = code_of(x) /= code_of(y) .or. a_of(x) /= a_of(y)
-      if (answer) return
-      from = from + n_of(x)
-      to = to + n_of(y)
-    end if
-    answer = from + type_bytes(type_of(c)) <= to .or. to + type_bytes(type_of(v)) <= from
-  end function are_apart
-
-  function has_name(x) result(answer)                ! the address of a certain variable
-    integer, intent(in) :: x
-    logical :: answer
-    answer = code_of(x) == o_address .or. (code_of(x) == o_local .and. a_of(x) > 0)
-  end function has_name
 
   ! So many of the lowest binary digits can differ from 0
   recursive function digits_of(v, depth) result(count)
@@ -385,6 +336,13 @@ contains
       end if
       return
     end if
+    if (code == c_select) then
+      if (x_of(v) == y_of(v)) w = x_of(v)
+      if (.not. is_constant(z_of(v))) return
+      w = x_of(v)
+      if (n_of(z_of(v)) == 0) w = y_of(v)
+      return
+    end if
     if (code < o_add .or. code > o_greater_equal) return
     if (code >= o_equal) then
       w = simpler_compare(v)
@@ -460,6 +418,17 @@ contains
       end if
     case (o_divide)
       if (c == 1) w = x
+      if (c > 1) call divide_by_number(v, x, c, w)
+    case (o_remainder)
+      if (c <= 1) return
+      if (digits_of(x, 4) < 8*type_bytes(type) .and. power_of(c) > 0) then
+        w = build(o_and, type, x, build_constant(type, c - 1, v), 0_int64, 0, v)
+        return
+      end if
+      call divide_by_number(v, x, c, w)
+      if (w == v) return
+      w = build(o_multiply, type, w, y_of(v), 0_int64, 0, v)
+      w = build(o_subtract, type, x, w, 0_int64, 0, v)
     case (o_and)
       if (c == 0) then
         w = y_of(v)
@@ -480,6 +449,55 @@ contains
       if (c == 0) w = x
     end select
   end function with_number
+
+  function power_of(n) result(p)                     ! n = 2**p, or -1
+    integer(int64), intent(in) :: n
+    integer :: p
+    do p = 0, 40
+      if (ishft(1_int64, p) == n) return
+    end do
+    p = -1
+  end function power_of
+
+  ! x/c for c > 1 without a division (Granlund and Montgomery 1994): multiplied by a little more than 2**(31 + p)/c,
+  ! where c <= 2**p. Rounded down, negative numbers get 1 more. w = v: it stays a division
+  recursive subroutine divide_by_number(v, x, c, w)
+    integer, intent(in) :: v, x
+    integer(int64), intent(in) :: c
+    integer, intent(inout) :: w
+    integer :: type, p, bits, y, sign
+    integer(int64) :: factor
+    logical :: is_negative
+    type = type_of(v)
+    if (type_bytes(type) < 4) return
+    bits = 8*type_bytes(type)
+    is_negative = type_is_signed(type)               ! perhaps
+    if (is_negative) is_negative = digits_of(x, 4) >= bits
+    p = power_of(c)
+    if (p > 0 .and. p < bits - 1) then
+      y = x
+      if (is_negative) then
+        y = build(o_shift_right, type, x, build_constant(type, int(bits - 1, int64), v), 0_int64, 0, v)
+        y = build(o_and, type, y, build_constant(type, c - 1, v), 0_int64, 0, v)
+        y = build(o_add, type, x, y, 0_int64, 0, v)
+      end if
+      w = build(o_shift_right, type, y, build_constant(type, int(p, int64), v), 0_int64, 0, v)
+      return
+    end if
+    if (type /= t_i32 .or. c > 2147483647_int64) return
+    p = 1
+    do while (ishft(1_int64, p) < c)
+      p = p + 1
+    end do
+    factor = ishft(1_int64, 31 + p)/c + 1
+    y = build(o_convert, t_i64, x, 0, 0_int64, t_i32, v)
+    sign = 0
+    if (is_negative) sign = build(o_shift_right, t_i64, y, build_constant(t_i64, 63_int64, v), 0_int64, 0, v)
+    y = build(o_multiply, t_i64, y, build_constant(t_i64, factor, v), 0_int64, 0, v)
+    y = build(o_shift_right, t_i64, y, build_constant(t_i64, int(31 + p, int64), v), 0_int64, 0, v)
+    if (is_negative) y = build(o_subtract, t_i64, y, sign, 0_int64, 0, v)
+    w = build(o_convert, type, y, 0, 0_int64, t_i64, v)
+  end subroutine divide_by_number
 
   function covers(mask, digits) result(answer)       ! all of these lowest digits
     integer(int64), intent(in) :: mask
