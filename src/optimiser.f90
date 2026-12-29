@@ -1,0 +1,96 @@
+! From the operations of a procedure to its machine code, see docs/optimiser.md.
+module optimiser
+  use buffers, only: buffer, open_buffer, put_text, put_byte_to
+  use names, only: name_table, put_name
+  use ir, only: code_list, o_call
+  use values, only: read_procedure
+  use edges, only: tidy_blocks, find_dominators, find_loops, split_edges
+  use promotion, only: promote_variables
+  use simplify, only: simplify_values, remove_unused
+  use registers, only: choose_addresses, assign_registers
+  use machine_code, only: write_machine_code
+  use a2_lines, only: a2_text, makes_object
+  implicit none
+  private
+  public :: write_procedure
+
+  type(buffer) :: message
+
+contains
+
+  subroutine write_procedure(list, first, last, table)         ! first: o_procedure, last: o_end_procedure
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: first, last
+    type(name_table), intent(in) :: table
+    logical :: is_correct, is_changed
+    integer :: round, i, save_name
+    if (makes_object) call put_text(a2_text, '.procedure ')
+    if (.not. makes_object) call put_text(a2_text, ':')
+    call put_name(a2_text, table, list%op(first)%a)
+    call put_byte_to(a2_text, 10)
+    save_name = 0
+    do i = first, last
+      if (list%op(i)%code /= o_call) cycle
+      if (is_named(table, list%op(i)%a, 'save_place')) save_name = list%op(i)%a
+    end do
+    call read_procedure(list, first, last, save_name, is_correct)
+    if (.not. is_correct) call reject(table, list%op(first)%a)
+    call tidy_blocks()
+    call find_dominators()
+    do round = 1, 6
+      call simplify_until_stable()
+      call promote_variables(is_changed)
+      if (.not. is_changed) exit
+    end do
+    call simplify_until_stable()
+    call choose_addresses()
+    call remove_unused()
+    call split_edges()
+    call find_dominators()
+    call find_loops()
+    call assign_registers()
+    call write_machine_code(table)
+  end subroutine write_procedure
+
+  function is_named(table, name, text) result(answer)
+    type(name_table), intent(in) :: table
+    integer, intent(in) :: name
+    character(len=*), intent(in) :: text
+    logical :: answer
+    integer :: i
+    answer = .false.
+    if (table%first(name + 1) - table%first(name) /= len(text)) return
+    do i = 1, len(text)
+      if (table%text%c(table%first(name) + i - 1) /= text(i:i)) return
+    end do
+    answer = .true.
+  end function is_named
+
+  subroutine simplify_until_stable()
+    logical :: is_changed
+    integer :: round
+    do round = 1, 4
+      call simplify_values(is_changed)
+      if (.not. is_changed) exit
+      call tidy_blocks()
+      call find_dominators()
+    end do
+    call remove_unused()
+  end subroutine simplify_until_stable
+
+  subroutine reject(table, name)
+    type(name_table), intent(in) :: table
+    integer, intent(in) :: name
+    external :: put_error_byte
+    integer :: i
+    call open_buffer(message, 200)
+    call put_text(message, 'operations that do not fit together in procedure ')
+    call put_name(message, table, name)
+    call put_byte_to(message, 10)
+    do i = 1, message%length
+      call put_error_byte(ichar(message%c(i)))
+    end do
+    stop 1
+  end subroutine reject
+
+end module optimiser

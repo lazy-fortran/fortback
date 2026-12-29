@@ -17,7 +17,8 @@ the sources of a front end. [docs/ir.md](docs/ir.md) defines the operations.
 | --- | --- |
 | `ir.f90` | the table of all operations and types, the contract |
 | `ir_text.f90` | reads and writes the text form, the test oracle and later the pipe form |
-| `a2_output.f90` | writes the language of A2, so A2 resolves all names and no linker is needed |
+| `optimiser.f90` | operations to machine code, with the passes of [docs/optimiser.md](docs/optimiser.md) |
+| `a2_output.f90` | procedures and data in the language of A2, so A2 resolves all names and no linker is needed |
 | `ir_to_a2.f90` | program: IR text to A2 text |
 | `object_file.f90` | program: assembled bytes to an ELF object file for x86-64 |
 
@@ -25,8 +26,7 @@ the sources of a front end. [docs/ir.md](docs/ir.md) defines the operations.
 make -j -O test    # needs gfortran and git, downloads FortOS at a fixed commit
 ```
 
-The test compares the A2 written for `test/control.ir` with a regression golden recorded from
-ffc main `e94f4cc`, whose own IR tests pass. No Python and no Node are used anywhere.
+The test compares the A2 written for `test/control.ir` with a regression golden. No Python and no Node are used anywhere.
 
 ## Licence
 

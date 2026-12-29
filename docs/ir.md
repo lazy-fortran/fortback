@@ -49,12 +49,13 @@ value. `branch n` leaves the n-th block around it, from 0, or starts it again if
 are also `label l`, `jump l`, and `switch n` with `case NUMBER l` in the n lines behind it, in the order of the numbers. Without a fitting case the
 next operation follows. A label stands where no value is on the stack.
 
-**Units:** `procedure NAME n` ... `end_procedure` with n bytes of local memory. `data NAME n` ... `end_data` at a multiple of n, containing `constant`,
+**Units:** `procedure NAME n` ... `end_procedure` with n bytes of local memory. `variable n b` within it: from here on the b bytes from n are
+a new local variable, see [optimiser.md](optimiser.md). `data NAME n` ... `end_data` at a multiple of n, containing `constant`,
 `zeros n` and addresses.
 
 ## Output for A2
 
-[a2_output.f90](a2_output.f90) writes the language of [A2](https://github.com/lazy-fortran/fortseed/blob/main/docs/assembly.md), so A2 resolves all names and no
+[a2_output.f90](../src/a2_output.f90) writes the language of [A2](https://github.com/lazy-fortran/fortseed/blob/main/docs/assembly.md), so A2 resolves all names and no
 linker is needed. [program_start.a2](program_start.a2) stands in front of it and calls the procedure `start`. `ir_to_a2` translates the text form.
 
 ## Output for WebAssembly
