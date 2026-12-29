@@ -11,7 +11,7 @@ and nvfortran decide, and in each case of the painter of fortgfx the fastest of 
 | Comparison | The others | State, December 2026 |
 |---|---|---|
 | scalar code | `-O3` without vectors | not measured since vectors exist |
-| vector code | `-O3` for the same processor | 1.0 to 1.8 times slower than gfortran, the others not measured since vectors exist |
+| vector code | `-O3` for the same processor | 0.35 to 1.8 times the cycles of gfortran, the others not measured since vectors exist |
 | time to compile, optimised | `-O0` | 0.14 s instead of 0.30 s, the fastest. Each step keeps this lead |
 
 The other compilers serve only as a comparison in measurements.

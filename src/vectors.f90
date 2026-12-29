@@ -12,7 +12,7 @@ module vectors
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, before_of, operand, &
                     operand_from, order, order_count, first_of, last_of, end_kind, end_value, to_1, to_2, has_list, new_block, &
                     new_operands, make_value, link_last, is_constant, grow, grow_long, fact_of, lanes_of, wide_name, wide_used, &
-                    c_phi, c_select, c_splat, c_reduce, c_wide, c_quiet, e_jump, e_branch
+                    c_phi, c_bits, c_select, c_splat, c_reduce, c_wide, c_quiet, e_jump, e_branch
   use edges, only: sequence, reached_count, loop_head, add_from, add_operand
   use loops, only: front_of
   use memory, only: are_distinct, is_named
@@ -32,6 +32,7 @@ module vectors
   integer :: counter, limit                          ! this phi. The loop goes on as long as counter + first_step < limit
   integer(int64) :: first_step
   integer :: together                                ! rounds at once
+  integer :: floor_of_lanes                          ! bytes that no lane goes below
   logical :: needs_last                              ! something behind the loop uses values of the last round
   integer, parameter :: most_checks = 6
   integer :: checks, check_store(most_checks), check_other(most_checks)
@@ -41,6 +42,9 @@ module vectors
   integer, parameter :: most_splats = 40
   integer :: splats, splat_of(most_splats), splat_lane(most_splats), splat_value(most_splats)
   integer :: prepare_block                           ! in front of the new loop
+  integer :: masks                                   ! 1 while the last rounds are written, which only use some lanes
+  integer :: mask_for(8)                             ! by the bytes of a lane, 4 or 8
+  integer, parameter :: least_rest = 3, least_work = 8       ! rounds and operations from which on masks are faster
   integer(int64), parameter :: endless = 9223372036854775807_int64
 
 contains
@@ -62,7 +66,7 @@ contains
       if (.not. fits) cycle
       if (.not. are_counted) call count_uses()
       call find_roles(h, fits)
-      if (fits) call find_lanes(h, fits)
+      if (fits) call choose_lanes(h, fits)
       if (fits) call find_dependences(h, fits)
       if (.not. fits) cycle
       call build(h)
@@ -562,13 +566,56 @@ contains
     if (bits > 32) bytes = 8
   end function bytes_for
 
-  subroutine ask(x, bits, h)                         ! the lowest bits of a whole number. All that are not 0 show it exactly
+  subroutine ask(x, bits, h)                         ! the lowest bits of a whole number, the others in its lanes can be anything
     integer, intent(in) :: x, bits, h
     integer :: enough
     if (role_of(x, h) == r_fixed) return
     call find_bits(x, (type_of(x)), .false., enough)
-    need(x) = max(need(x), min(8*bytes_for(bits), enough))
+    if (bits < enough) need(x) = max(need(x), bits)
+    if (bits >= enough) call ask_whole(x, enough, h)
   end subroutine ask
+
+  subroutine ask_whole(x, bits, h)                   ! these bits show the number, and its lanes have to show it too
+    integer, intent(in) :: x, bits, h
+    if (role_of(x, h) == r_fixed) return
+    need(x) = max(need(x), 8*max(bytes_for(bits), least_lane(x)))
+  end subroutine ask_whole
+
+  function least_lane(v) result(bytes)               ! narrower ones than the loop needs anyway only cost conversions
+    integer, intent(in) :: v
+    integer :: bytes
+    bytes = min(floor_of_lanes, type_bytes(type_of(v)))
+    if (code_of(v) == o_multiply .or. code_of(v) == o_shift_left .or. code_of(v) == o_shift_right) bytes = max(bytes, 2)
+  end function least_lane
+
+  function lane_for(v, bits) result(bytes)
+    integer, intent(in) :: v, bits
+    integer :: bytes
+    bytes = max(bytes_for(bits), least_lane(v))
+  end function lane_for
+
+  ! First the narrowest lanes, then all as wide as the widest of these, if the loop then still does as many rounds at once
+  subroutine choose_lanes(h, fits)
+    integer, intent(in) :: h
+    logical, intent(out) :: fits
+    integer :: rounds, round, v
+    floor_of_lanes = 1
+    call find_lanes(h, fits)
+    if (.not. fits) return
+    rounds = together
+    do round = 1, 2
+      floor_of_lanes = widest/rounds
+      if (round == 2) floor_of_lanes = 1
+      v = first_of(h)
+      do while (v > 0)
+        need(v) = 0
+        lane(v) = 0
+        v = next_of(v)
+      end do
+      call find_lanes(h, fits)
+      if (fits .and. together == rounds) return
+    end do
+  end subroutine choose_lanes
 
   subroutine find_lanes(h, fits)
     integer, intent(in) :: h
@@ -629,7 +676,7 @@ contains
       call find_lane_of_mask(v, h, fits)
       return
     else if (code == c_select) then
-      lane(v) = bytes_for(n)
+      lane(v) = lane_for(v, n)
       if (is_real) lane(v) = type_bytes(type)
       if (.not. is_real) call ask(x, n, h)
       if (.not. is_real) call ask(y, n, h)
@@ -647,14 +694,14 @@ contains
       k = int(n_of(y))
       call find_bits(x, type, .false., bits)
       bits = min(bits, n + k)
-      lane(v) = max(2, bytes_for(bits))
+      lane(v) = lane_for(v, bits)
       call ask(x, bits, h)
       if (lane(v) == 8 .and. .not. is_never_negative(x, type)) fits = .false.
     case (o_shift_left)
-      lane(v) = max(2, bytes_for(n))
+      lane(v) = lane_for(v, n)
       call ask(x, n, h)
     case (o_and)
-      lane(v) = bytes_for(n)
+      lane(v) = lane_for(v, n)
       bits = n
       if (is_constant(y)) then
         if (n_of(y) >= 0) then
@@ -667,8 +714,7 @@ contains
       call ask(x, bits, h)
       call ask(y, n, h)
     case default
-      lane(v) = bytes_for(n)
-      if (code == o_multiply) lane(v) = max(2, lane(v))
+      lane(v) = lane_for(v, n)
       if (code == o_multiply .and. lane(v) == 8) then
         if (.not. has_32_bits(y)) fits = .false.
       end if
@@ -704,9 +750,9 @@ contains
     end if
     call find_bits(x, (a_of(v)), .true., first)
     call find_bits(y, (a_of(v)), .true., second)
-    lane(v) = bytes_for(max(first, second))
-    call ask(x, first, h)
-    call ask(y, second, h)
+    lane(v) = max(bytes_for(max(first, second)), min(floor_of_lanes, type_bytes(a_of(v))))
+    call ask_whole(x, first, h)
+    call ask_whole(y, second, h)
   end subroutine find_lane_of_mask
 
   subroutine find_lane_of_convert(v, h, fits)
@@ -727,9 +773,9 @@ contains
       lane(v) = type_bytes(to)
       call find_bits(x, from, .true., bits)
       if (bits > 32) fits = .false.
-      call ask(x, bits, h)
+      call ask_whole(x, bits, h)
     else
-      lane(v) = bytes_for(need(v))
+      lane(v) = lane_for(v, need(v))
       call ask(x, min(need(v), 8*type_bytes(from)), h)
     end if
   end subroutine find_lane_of_convert
@@ -823,27 +869,43 @@ contains
   !   prepare: the same number in all lanes
   !   loop
   !   behind:  sums, are there rounds left?        otherwise the exit of h
+  !
+  ! If nothing behind the loop needs values from it and it calculates enough, the rest is one more round with a mask, and h is only
+  ! for processors without AVX2 and for memory that overlaps:
+  !
+  !   front:   at least least_rest rounds?         otherwise h
+  !   prepare: enough for the loop?                otherwise some
+  !   behind:  are there rounds left?              otherwise done
+  !   some:    the last rounds
+  !   done:    the exit of h
 
   subroutine build(h)
     integer, intent(in) :: h
-    integer :: front, question, prepare, loop, behind, exit_block, v, count, least, k, w, x, new_rest, now_rest, type
+    integer :: front, question, prepare, loop, behind, exit_block, v, count, least, k, new_rest, now_rest, type
+    logical :: has_mask
     wide_used = .true.
     front = front_of(h)
     exit_block = to_1(h)
     if (exit_block == h) exit_block = to_2(h)
-    call new_blocks(h, question, prepare, loop, behind)
+    has_mask = takes_mask(h)
+    call new_blocks(h, 4, question)
+    prepare = question + 1
+    loop = question + 2
+    behind = question + 3
     prepare_block = prepare
     splats = 0
     call find_count(front, h, count)
     type = type_of(count)
     least = together
     if (needs_last) least = together + 1
+    if (has_mask) least = least_rest
     end_kind(front) = e_branch
     end_value(front) = compared(front, o_greater_equal, type, count, whole(front, type, int(least, int64)))
     to_1(front) = question
     to_2(front) = h
     call add_from(h, front, question)
     call ask_memory(question, h, count)
+    if (has_mask) least = together
     to_1(question) = prepare
     to_2(question) = h
     end_kind(prepare) = e_jump
@@ -854,23 +916,8 @@ contains
     else
       now_rest = new_phi(loop, prepare, type, count)
     end if
-    v = first_of(h)
-    do while (v > 0)
-      if (code_of(v) /= c_phi) then
-        select case (role_of(v, h))
-        case (r_linear)
-          w = scalar(v, loop, h)
-        case (r_vector, r_mask)
-          call write_vector(v, loop, h)
-        case (r_sum)
-          x = x_of(v)
-          if (role_of(x, h) == r_sum) x = y_of(v)
-          w = lanes_value(loop, code_of(v), lane(v), wide(phi_of_sum(v, h)), in_lanes(x, (type_of(v)), (lane(v)), .false., loop, h))
-          wide(v) = w
-        end select
-      end if
-      v = next_of(v)
-    end do
+    masks = 0
+    call write_round(loop, h)
     new_rest = made(loop, o_add, type, now_rest, whole(loop, type, int(-together, int64)))
     call close_phis(h, loop, new_rest)
     if (rest == 0) call close_phi(now_rest, loop, new_rest)
@@ -878,6 +925,10 @@ contains
     end_value(loop) = compared(loop, o_greater_equal, type, new_rest, whole(loop, type, int(least, int64)))
     to_1(loop) = loop
     to_2(loop) = behind
+    if (has_mask) then
+      call write_rest(h, prepare, behind, exit_block, count, new_rest)
+      return
+    end if
     call leave_phis(h, front, behind, new_rest)
     v = made(behind, c_quiet, t_i32, 0, 0)
     end_kind(behind) = e_jump
@@ -894,6 +945,120 @@ contains
     end if
     if (k == 1) call add_from(exit_block, h, behind)
   end subroutine build
+
+  subroutine write_round(b, h)                       ! of all lanes
+    integer, intent(in) :: b, h
+    integer :: v, w, x
+    v = first_of(h)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) then
+        select case (role_of(v, h))
+        case (r_linear)
+          w = scalar(v, b, h)
+        case (r_vector, r_mask)
+          call write_vector(v, b, h)
+        case (r_sum)
+          x = x_of(v)
+          if (role_of(x, h) == r_sum) x = y_of(v)
+          w = lanes_value(b, code_of(v), lane(v), wide(phi_of_sum(v, h)), in_lanes(x, (type_of(v)), (lane(v)), .false., b, h))
+          wide(v) = w
+        end select
+      end if
+      v = next_of(v)
+    end do
+  end subroutine write_round
+
+  ! Masks exist for numbers of 4 and 8 bytes. A masked store costs up to 12 cycles, so there has to be something to calculate. Real
+  ! numbers are left out, because the lanes without a number could set the flags of IEEE arithmetic
+  function takes_mask(h) result(answer)
+    integer, intent(in) :: h
+    logical :: answer
+    integer :: v, work
+    answer = .false.
+    if (needs_last) return
+    work = 0
+    v = first_of(h)
+    do while (v > 0)
+      if (code_of(v) == o_load .or. code_of(v) == o_store) then
+        if (type_bytes(type_of(v)) < 4) return
+      else if (role(v) == r_vector .or. role(v) == r_mask) then
+        if (type_is_real(type_of(v))) return
+        if (code_of(v) == o_convert .and. type_is_real(a_of(v))) return
+        work = work + 1
+      else if (role(v) == r_sum) then
+        return
+      end if
+      v = next_of(v)
+    end do
+    answer = work >= least_work
+  end function takes_mask
+
+  subroutine write_rest(h, prepare, behind, exit_block, count, new_rest)
+    integer, intent(in) :: h, prepare, behind, exit_block, count, new_rest
+    integer :: some, done, v, w, now, type, k
+    type = type_of(count)
+    call new_blocks(h, 2, some)
+    done = some + 1
+    end_kind(prepare) = e_branch
+    end_value(prepare) = compared(prepare, o_greater_equal, type, count, whole(prepare, type, int(together, int64)))
+    to_2(prepare) = some
+    end_kind(behind) = e_branch
+    end_value(behind) = compared(behind, o_equal, type, new_rest, whole(behind, type, 0_int64))
+    to_1(behind) = done
+    to_2(behind) = some
+    now = 0
+    v = first_of(h)
+    do while (v > 0)
+      if (code_of(v) == c_phi) then
+        w = new_phi(some, prepare, (type_of(v)), from_front(v, h))
+        if (v == rest) then
+          call close_phi(w, behind, new_rest)
+          now = w
+        else
+          call close_phi(w, behind, (need(v)))
+        end if
+        twin(v) = w
+      else
+        twin(v) = 0
+        wide(v) = 0
+      end if
+      v = next_of(v)
+    end do
+    if (now == 0) then
+      now = new_phi(some, prepare, type, count)
+      call close_phi(now, behind, new_rest)
+    end if
+    call make_masks(some, now)
+    call write_round(some, h)
+    end_kind(some) = e_jump
+    to_1(some) = done
+    v = made(done, c_quiet, t_i32, 0, 0)
+    end_kind(done) = e_jump
+    to_1(done) = exit_block
+    k = 0
+    v = first_of(exit_block)
+    if (v > 0) then
+      if (code_of(v) == c_phi) k = 1
+    end if
+    if (k == 1) call add_from(exit_block, h, done)
+  end subroutine write_rest
+
+  subroutine make_masks(b, count)                    ! as many bytes with all bits, each made as wide as a lane
+    integer, intent(in) :: b, count
+    integer :: n, bits, m, bytes
+    n = count
+    if (type_of(count) /= t_i64) n = long(b, count)
+    n = made(b, o_multiply, t_i64, n, whole(b, t_i64, 8_int64))
+    n = made(b, o_subtract, t_i64, whole(b, t_i64, 64_int64), n)
+    n = made(b, o_shift_right, t_u64, whole(b, t_u64, -1_int64), n)
+    bits = lanes_value(b, c_bits, 1, n, 0)
+    masks = 1
+    do bytes = 4, widest/together, 4
+      m = lanes_value(b, o_convert, bytes, bits, 0)
+      a_of(m) = t_i8
+      mask_for(bytes) = m
+    end do
+  end subroutine make_masks
 
   subroutine find_count(front, h, count)             ! of the rounds, at least 1 or meaningless and not greater than 0
     integer, intent(in) :: front, h
@@ -922,27 +1087,26 @@ contains
     a_of(w) = t_i32
   end function long
 
-  subroutine new_blocks(h, question, prepare, loop, behind)    ! they stand in front of h
-    integer, intent(in) :: h
-    integer, intent(out) :: question, prepare, loop, behind
-    integer :: i, place
-    question = new_block()
-    prepare = new_block()
-    loop = new_block()
-    behind = new_block()
+  subroutine new_blocks(h, count, first)             ! they stand in front of h, numbers from first on
+    integer, intent(in) :: h, count
+    integer, intent(out) :: first
+    integer :: i, place, b
+    first = new_block()
+    do i = 2, count
+      b = new_block()
+    end do
     place = 0
     do i = 1, order_count
       if (order(i) == h) place = i
     end do
-    order_count = order_count + 4
+    order_count = order_count + count
     call grow(order, order_count)
-    do i = order_count, place + 4, -1
-      order(i) = order(i - 4)
+    do i = order_count, place + count, -1
+      order(i) = order(i - count)
     end do
-    order(place) = question
-    order(place + 1) = prepare
-    order(place + 2) = loop
-    order(place + 3) = behind
+    do i = 1, count
+      order(place + i - 1) = first + i - 1
+    end do
   end subroutine new_blocks
 
   function made(b, code, type, x, y) result(v)       ! a new value at the end of block b
@@ -1196,10 +1360,8 @@ contains
   function fit_of(x, bits) result(fit)               ! 1: the numbers in the lanes fit into these bits with sign, 2: without
     integer, intent(in) :: x, bits
     integer(int64) :: fit, low, high
-    integer :: enough
     fit = 0
-    call find_bits(x, (type_of(x)), .false., enough)
-    if (code_of(x) /= o_load .and. need(x) < enough) return    ! the upper bits of the lanes have no meaning
+    if (code_of(x) /= o_load .and. need(x) < 8*lane(x)) return       ! the upper bits of the lanes have no meaning
     call find_range(x, 8, low, high)
     if (bits > 32) return
     if (low >= -ishft(1_int64, bits - 1) .and. high < ishft(1_int64, bits - 1)) fit = 1
@@ -1260,6 +1422,7 @@ contains
       w = make_value(code, type, x, y, n_of(v))
       fact_of(w) = fact_of(v)
       lanes_of(w) = together
+      if (masks > 0) z_of(w) = mask_for(type_bytes(type))
       call link_last(b, w)
     else if (code == o_convert) then
       call write_vector_convert(v, b, h, w)
