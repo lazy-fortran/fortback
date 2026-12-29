@@ -42,6 +42,7 @@ Operations take their operands from a stack of values and put the result there. 
 | `clear_memory` | address, number of bytes | |
 | `mark NAME n`, `release NAME` | none, the value of `mark` | place in the memory for temporaries, everything taken since then is free. n = 1: only `take` takes memory in between |
 | `take NAME` | number of bytes | address of new memory, `i64`. NAME is in all three the procedure that does it at run time |
+| `elsewhere` | | first operation of a procedure whose code stands in another object file. It gets no code here and only serves to be read in place of its calls |
 | `fence` | | loads behind it read memory again |
 | `vectors NAME` | | loops of this procedure can use AVX2 if the procedure `NAME` returns 2, see [optimiser](optimiser.md) |
 | `object k n` | address | the same address. It belongs to object k of this procedure, and n bytes exist behind it, 0: not known |

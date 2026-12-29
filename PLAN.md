@@ -10,8 +10,8 @@ and nvfortran decide, and in each case of the painter of fortgfx the fastest of 
 
 | Comparison | The others | State, December 2026 |
 |---|---|---|
-| scalar code | `-O3` without vectors | 1.3 to 4.7 times slower |
-| vector code | `-O3` for the same processor | 1.5 to 4.1 times slower, ffc has no vectors yet |
+| scalar code | `-O3` without vectors | not measured since vectors exist |
+| vector code | `-O3` for the same processor | 1.0 to 1.8 times slower than gfortran, the others not measured since vectors exist |
 | time to compile, optimised | `-O0` | 0.14 s instead of 0.30 s, the fastest. Each step keeps this lead |
 
 The other compilers serve only as a comparison in measurements.
@@ -45,7 +45,7 @@ The other compilers serve only as a comparison in measurements.
   - [x] Calculations moved out of loops, loops of up to 8 rounds written out, small temporaries in the frame.
   - [ ] **B5 Loops:** addresses by addition, checks of bounds once before a counted loop.
   - [x] **B6 Inlining** of small procedures within a file, up to 400 operations in a loop.
-  - [ ] Inlining from other files.
+  - [x] Inlining from other files, operation `elsewhere`.
   - [x] **B7 Vectors:** independent loops of one block with AVX2, chosen by `cpuid`, in the narrowest lanes that keep the result.
   - [ ] Vectors for loops with branches, for indirect loads and for operations on narrow lanes beside wide ones.
   - [ ] **B8 Elementwise expressions** in one loop, together with ffc.

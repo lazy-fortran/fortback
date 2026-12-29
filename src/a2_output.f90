@@ -5,7 +5,7 @@ module a2_output
   use buffers, only: buffer, open_buffer, put_byte_to, put_text, put_hexadecimal, put_buffer
   use names, only: name_table, put_name
   use ir, only: operation, code_list, type_bytes, o_procedure, o_end_procedure, o_data, o_end_data, o_zeros, o_constant, &
-                o_address, o_procedure_address
+                o_address, o_procedure_address, o_elsewhere
   use a2_lines, only: a2_text, makes_object, labels, label_base, line, empty_place, foreign_name, foreign_count, foreign_rows, &
                       foreign_uses, is_empty, foreign_number
   use values, only: open_inlining, close_inlining
@@ -138,7 +138,7 @@ contains
       else if (list%op(i)%code == o_procedure) then
         start = i
       else if (list%op(i)%code == o_end_procedure) then
-        call write_procedure(list, start, i, table)
+        if (list%op(start + 1)%code /= o_elsewhere) call write_procedure(list, start, i, table)
       end if
       if (list%op(i)%code == o_end_data) in_data = .false.
     end do
