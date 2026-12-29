@@ -9,7 +9,7 @@ module values
                 o_store, o_assign, o_duplicate, o_discard, o_add, o_multiply, o_and, o_or, o_xor, o_shift_left, o_shift_right, &
                 o_negate, o_equal, o_not_equal, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, &
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
-                o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere
+                o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere, o_shared
   implicit none
   private
   public :: m_mark, m_complete_mark, m_take, m_release, add_variable
@@ -20,11 +20,13 @@ module values
   public :: operand, operand_from, operands
   public :: block_count, first_of, last_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
             case_to, case_total
+  public :: variable_is_shared
   public :: returns_twice, order, order_count, is_reached, variables, variable_offset, variable_bytes, own_bytes, &
             frame_bytes
   public :: open_inlining, close_inlining, read_procedure, make_value, link_last, link_first, link_before, unlink, &
             final_value, new_block, grow, grow_long, only_variable_at
-  public :: fact_of, fact_scope, fact_object, fact_outside, fact_base, fact_bytes, scope_start, joined_to, final_block, s_all, s_own
+  public :: fact_of, fact_scope, fact_object, fact_outside, fact_base, fact_bytes, scope_start, joined_to, final_block
+  public :: s_all, s_own, s_nothing
   public :: is_pure, has_effect, has_list, resolve, new_operands, class_of, is_commutative, is_constant, is_short
 
   integer, parameter :: c_phi = 60, c_bits = 61, c_select = 62       ! besides those of the IR
@@ -56,10 +58,17 @@ module values
   ! read in place of its call, the next fact tells the same for the procedure around it
   integer, allocatable :: fact_of(:)                 ! of each value
   integer :: facts
+  logical, allocatable :: fact_waited(:)             ! see s_waiting
+  logical :: has_waiting                             ! facts, see s_waiting
   integer, allocatable :: fact_scope(:), fact_outside(:)
   integer, allocatable :: fact_object(:)
   integer, allocatable :: fact_base(:), fact_bytes(:)          ! behind this address so many bytes exist
   integer, parameter :: s_all = 1, s_own = 2         ! parts of an object that have memory of their own. The procedure itself
+
+  ! An address that a local variable keeps has the fact of what was stored there. This is only known when all stores are read, so a
+  ! load gets a fact that waits, with the variable as its object
+  integer, parameter :: s_waiting = -1, s_nothing = 0
+  integer, allocatable :: kept_fact(:), waiting_fact(:)        ! of each variable. kept_fact: 0 no store so far, -1 different ones
   integer :: scopes
   integer, allocatable :: scope_start(:)             ! a block
   integer, allocatable :: joined_to(:)               ! the block that has taken what stood in this one, or 0
@@ -81,6 +90,7 @@ module values
   ! Local memory. Behind a new variable, local n means it if n lies within
   integer :: variables
   integer(int64), allocatable :: variable_offset(:), variable_bytes(:)
+  logical, allocatable :: variable_is_shared(:)      ! procedures inside reach it through the address of the whole local memory
   integer, allocatable :: known(:)                   ! variables that have not ended, by rising offset
   integer :: known_count
   integer(int64) :: own_bytes                        ! of the frame without the procedures that are read in place of their calls
@@ -406,6 +416,12 @@ contains
 
   function pop() result(v)
     integer :: v
+    v = pop_place()
+    call note_other_use(v)
+  end function pop
+
+  function pop_place() result(v)                     ! for a load or store there, or to push it again
+    integer :: v
     v = 0
     popped = 0
     if (depth == 0) then
@@ -415,7 +431,7 @@ contains
     v = stack(depth)
     popped = stack_fact(depth)
     depth = depth - 1
-  end function pop
+  end function pop_place
 
   function add_value(code, type, x, y, n) result(v)
     integer, intent(in) :: code, type, x, y
@@ -454,6 +470,7 @@ contains
     order_count = 0
     case_total = 0
     variables = 0
+    has_waiting = .false.
     known_count = 0
     returns_twice = .false.
     wide_name = 0
@@ -492,6 +509,7 @@ contains
     end do
     if (end_kind(here) == e_none) call end_block(e_return, 0, 0, 0)
     correct = is_correct .and. nested == 0
+    if (has_waiting) call settle_facts()
   end subroutine read_procedure
 
   recursive subroutine read_operation(list, i)
@@ -503,8 +521,9 @@ contains
     type = list%op(i)%type
     n = list%op(i)%n
     select case (code)
-    case (o_variable)
+    case (o_variable, o_shared)
       call add_variable(local_base + n, int(list%op(i)%a, int64))
+      variable_is_shared(variables) = code == o_shared
     case (o_constant)
       call push(add_value(code, type, 0, 0, n))
     case (o_address, o_procedure_address)
@@ -525,23 +544,25 @@ contains
       a_of(v) = int(n)
       call push(v)
     case (o_load)
-      x = pop()
+      x = pop_place()
       fact = popped
       x = fitted(x, t_u64)
       v = add_value(code, type, x, 0, 0_int64)
       fact_of(v) = fact
-      call push(v)
+      call push_address(v, fact_in(kept_in(x, type)))
     case (o_store, o_assign)
       y = pop()
-      x = pop()
+      second = popped
+      x = pop_place()
       fact = popped
       x = fitted(x, t_u64)
       y = fitted(y, type)
+      call keep_fact(x, type, second)
       v = add_value(o_store, type, x, y, 0_int64)
       fact_of(v) = fact
       if (code == o_assign) call push(y)
     case (o_duplicate)
-      v = pop()
+      v = pop_place()
       fact = popped
       call push_address(v, fact)
       call push_address(v, fact)
@@ -576,6 +597,7 @@ contains
       x = new_operands(count)
       do k = 1, count
         operand(x + k - 1) = stack(depth - count + k)
+        call note_other_use((stack(depth - count + k)))
       end do
       depth = depth - count
       v = add_value(code, type, x, count, 0_int64)
@@ -626,7 +648,7 @@ contains
         second = popped
         x = pop()
         fact = 0
-        if (code == o_add) fact = max(popped, second)          ! only one of them is an address
+        if (code == o_add) fact = better_fact(popped, second)  ! only one of them is an address
         x = fitted(x, type)
         y = fitted(y, type)
         call push_address(add_value(code, type, x, y, 0_int64), fact)
@@ -674,12 +696,135 @@ contains
     call grow(fact_outside, facts)
     call grow(fact_base, facts)
     call grow(fact_bytes, facts)
+    if (.not. allocated(fact_waited)) allocate (fact_waited(1000))
+    if (size(fact_waited) < facts) call grow_logical(fact_waited)
+    fact_waited(fact) = .false.
     fact_scope(fact) = in_scope
     fact_object(fact) = object
     fact_outside(fact) = outside
-    fact_base(fact) = stack(depth)
+    fact_base(fact) = 0                              ! what waits gets it later
+    if (depth > 0) fact_base(fact) = stack(depth)
     fact_bytes(fact) = bytes
   end subroutine add_fact
+
+  function kept_in(x, type) result(k)                ! the variable for one address whose place x is, otherwise 0
+    integer, intent(in) :: x, type
+    integer :: k
+    k = 0
+    if (code_of(x) /= o_local .or. type /= t_u64) return
+    k = a_of(x)
+    if (k == 0) return
+    if (variable_offset(k) /= n_of(x) .or. variable_bytes(k) /= 8) k = 0
+  end function kept_in
+
+  function fact_in(k) result(fact)
+    integer, intent(in) :: k
+    integer :: fact
+    fact = 0
+    if (k == 0) return
+    if (kept_fact(k) == -1) return
+    if (waiting_fact(k) == 0) then
+      call add_fact(s_waiting, k, 0, 0, fact)
+      waiting_fact(k) = fact
+      fact_waited(fact) = .true.
+      has_waiting = .true.
+    end if
+    fact = waiting_fact(k)
+  end function fact_in
+
+  subroutine keep_fact(x, type, fact)                ! fact: of the address that is stored at x
+    integer, intent(in) :: x, type, fact
+    integer :: k
+    if (code_of(x) /= o_local) return
+    k = a_of(x)
+    if (k == 0) return
+    if (kept_in(x, type) == 0 .or. fact == 0) then
+      kept_fact(k) = -1
+    else if (fact == waiting_fact(k)) then           ! the variable moves within the same object
+      return
+    else if (kept_fact(k) == 0) then
+      kept_fact(k) = fact
+    else if (kept_fact(k) > 0) then
+      if (.not. are_same_facts((kept_fact(k)), fact)) kept_fact(k) = -1
+    end if
+  end subroutine keep_fact
+
+  function are_same_facts(f, g) result(answer)
+    integer, intent(in) :: f, g
+    logical :: answer
+    answer = fact_scope(f) == fact_scope(g) .and. fact_object(f) == fact_object(g) .and. fact_outside(f) == fact_outside(g)
+  end function are_same_facts
+
+  subroutine note_other_use(v)                       ! of an address, so that others can store there
+    integer, intent(in) :: v
+    if (v == 0) return
+    if (code_of(v) /= o_local) return
+    if (a_of(v) > 0) kept_fact(a_of(v)) = -1
+  end subroutine note_other_use
+
+  function better_fact(f, g) result(fact)
+    integer, intent(in) :: f, g
+    integer :: fact
+    fact = max(f, g)
+    if (f == 0 .or. g == 0) return
+    if (fact_scope(fact) == s_waiting) fact = min(f, g)
+  end function better_fact
+
+  subroutine settle_facts()
+    integer :: f, k, round, source, in_scope
+    logical :: is_changed
+    do round = 1, 10                                 ! what is stored can wait for another variable
+      is_changed = .false.
+      do f = 1, facts
+        if (fact_scope(f) /= s_waiting) cycle
+        k = fact_object(f)
+        source = kept_fact(k)
+        if (variable_is_shared(k)) source = -1
+        if (source > 0) then
+          if (fact_scope(source) == s_waiting) cycle
+          fact_base(f) = fact_base(source)
+          fact_bytes(f) = fact_bytes(source)
+          fact_outside(f) = fact_outside(source)
+          fact_object(f) = fact_object(source)
+          fact_scope(f) = fact_scope(source)
+        else
+          fact_scope(f) = s_nothing
+          fact_object(f) = 0
+        end if
+        is_changed = .true.
+      end do
+      if (.not. is_changed) exit
+    end do
+    do f = 1, facts
+      if (fact_scope(f) == s_waiting) then
+        fact_scope(f) = s_nothing
+        fact_object(f) = 0
+      end if
+    end do
+    do f = 1, facts                                  ! only the last thing said in a scope counts, as in note_object
+      k = fact_outside(f)
+      if (k == 0) cycle
+      if (.not. fact_waited(k)) cycle
+      in_scope = fact_scope(f)
+      if (in_scope == s_all) in_scope = fact_scope(f + 1)
+      do while (k > 0)
+        if (fact_scope(k) /= in_scope .and. fact_scope(k) /= s_all .and. fact_scope(k) /= s_nothing) exit
+        k = fact_outside(k)
+      end do
+      fact_outside(f) = k
+    end do
+  end subroutine settle_facts
+
+  subroutine grow_logical(list)
+    logical, allocatable, intent(inout) :: list(:)
+    logical, allocatable :: larger(:)
+    integer :: i
+    allocate (larger(2*size(list)))
+    do i = 1, size(list)
+      larger(i) = list(i)
+    end do
+    call move_alloc(larger, list)
+  end subroutine grow_logical
 
   function final_block(b) result(c)                  ! where the values of the block stand now
     integer, intent(in) :: b
@@ -1115,6 +1260,13 @@ contains
     call grow_long(variable_bytes, variables)
     variable_offset(variables) = offset
     variable_bytes(variables) = bytes
+    call grow(kept_fact, variables)
+    call grow(waiting_fact, variables)
+    kept_fact(variables) = 0
+    waiting_fact(variables) = 0
+    if (.not. allocated(variable_is_shared)) allocate (variable_is_shared(1000))
+    if (size(variable_is_shared) < variables) call grow_logical(variable_is_shared)
+    variable_is_shared(variables) = .false.
     known_count = known_count + 1
     call grow(known, known_count)
     known(known_count) = variables

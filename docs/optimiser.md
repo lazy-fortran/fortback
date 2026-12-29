@@ -73,9 +73,13 @@ run time move by one element.
 registers, otherwise 1, and changes no other register. Without the operation no instruction beyond SSE2 is used.
 
 
-`variable n bytes` begins the life of local memory from byte n on. Behind it, `local n` means this variable. An address that belongs
-to no variable keeps the whole local memory out of registers, so inner procedures get the address of byte 0, where no variable
-stands. If such a procedure is read in place of its call, its accesses find the variables of the host again. A procedure that calls `save_place` (setjmp) keeps all its variables in memory.
+`variable n bytes` begins the life of local memory from byte n on. Behind it, `local n` means this variable. `shared n bytes` does the
+same for a variable that inner procedures use. They get the address of byte 0 of the local memory, where no variable stands, and
+while this address is used the shared variables stay in memory. All others can be in registers. If an inner procedure is read in place
+of its call, its accesses find the variables of the host again. A procedure that calls `save_place` (setjmp) keeps all its variables
+in memory.
+
+What `object` says about an address stays known when the address is stored in a local variable, if all stores there say the same.
 
 `fence` stands in front of each access to a `volatile` variable. Without it, a load from the same place gives the value of an earlier
 load or store if no call and no store that could reach this place stands between them.

@@ -12,7 +12,7 @@ module ir
             o_less_equal, o_greater, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, o_if, &
             o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
             o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, &
-            o_elsewhere, plain_calls
+            o_elsewhere, o_shared, plain_calls
 
   integer, parameter :: t_none = 0, t_i8 = 1, t_i16 = 2, t_i32 = 3, t_i64 = 4, t_u8 = 5, t_u16 = 6, t_u32 = 7, t_u64 = 8, &
                         t_f32 = 9, t_f64 = 10
@@ -46,8 +46,8 @@ module ir
   integer, parameter :: o_label = 44, o_jump = 45, o_switch = 46, o_case = 47, o_copy_memory = 48, o_clear_memory = 49
   integer, parameter :: o_square_root = 50, o_variable = 51
   integer, parameter :: o_mark = 52, o_take = 53, o_release = 54, o_fence = 55, o_object = 56, o_vectors = 57
-  integer, parameter :: o_elsewhere = 58
-  integer, parameter :: operation_count = 58
+  integer, parameter :: o_elsewhere = 58, o_shared = 59
+  integer, parameter :: operation_count = 59
 
   character(len=17), parameter :: operation_name(operation_count) = [ &
     'procedure        ', 'end_procedure    ', 'data             ', 'end_data         ', 'zeros            ', &
@@ -62,7 +62,7 @@ module ir
     'switch           ', 'case             ', 'copy_memory      ', 'clear_memory     ', 'square_root      ', &
     'variable         ', 'mark             ', 'take             ', 'release          ', &
     'fence            ', 'object           ', 'vectors          ', &
-    'elsewhere        ']
+    'elsewhere        ', 'shared           ']
 
   ! What stands behind the name, in this order: m name, l label, f second type, n number, t type, r type or nothing
   character(len=3), parameter :: operation_form(operation_count) = [ &
@@ -71,7 +71,7 @@ module ir
     't  ', 't  ', 't  ', 't  ', 't  ', 't  ', 't  ', 't  ', 't  ', 't  ', &
     't  ', 't  ', 'ft ', 'mnr', 'nr ', 'r  ', '   ', '   ', 'r  ', '   ', &
     '   ', 'n  ', 'n  ', 'l  ', 'l  ', 'n  ', 'nl ', '   ', '   ', 't  ', &
-    'nl ', 'mn ', 'm  ', 'm  ', '   ', 'nl ', 'm  ', '   ']
+    'nl ', 'mn ', 'm  ', 'm  ', '   ', 'nl ', 'm  ', '   ', 'nl ']
 
 contains
 
