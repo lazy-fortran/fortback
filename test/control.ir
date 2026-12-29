@@ -45,6 +45,21 @@ label 6
 constant i32 33
 return i32
 end_procedure
+procedure load_twice 0        ! equal loads happen once, behind a fence again
+parameter 0
+load u64
+load i32
+parameter 0
+load u64
+load i32
+add i32
+fence
+parameter 0
+load u64
+load i32
+multiply i32
+return i32
+end_procedure
 procedure start 24
 address places 0              ! writes bc through both addresses
 load u64

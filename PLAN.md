@@ -5,9 +5,16 @@ This plan owns the back end alone. Each step is first made to work, then made fa
 
 ## Destination
 
-One optimiser and one emitter for every compiler of the chain, working on the IR. In every case of the painter of fortgfx
-its programs are at least as fast as the fastest one of gfortran, flang, ifx and nvfortran, each with `-O3` for the same
-processor. The other compilers serve only as a comparison in measurements.
+One optimiser and one emitter for every compiler of the chain, working on the IR. Three comparisons with gfortran, flang, ifx
+and nvfortran decide, and in each case of the painter of fortgfx the fastest of the four is the measure:
+
+| Comparison | The others | State, December 2026 |
+|---|---|---|
+| scalar code | `-O3` without vectors | 1.3 to 4.7 times slower |
+| vector code | `-O3` for the same processor | 1.5 to 4.1 times slower, ffc has no vectors yet |
+| time to compile, optimised | `-O0` | 0.14 s instead of 0.30 s, the fastest. Each step keeps this lead |
+
+The other compilers serve only as a comparison in measurements.
 
 ## Steps
 
@@ -18,6 +25,11 @@ processor. The other compilers serve only as a comparison in measurements.
 - [x] **B1 Values.** All procedures become values in SSA form, [docs/optimiser.md](docs/optimiser.md).
 - [ ] **B2 Machine code** written directly from the IR into memory, without A2 text in between.
       A2 remains for the chain and as a second judge. (Was ffc PLAN step 3.)
+- [ ] **What only Fortran knows** reaches the optimiser as facts in the IR, so nothing has to be proved or tested at run time:
+      written dummy arguments share no memory with others, `intent(in)` and `pure` leave memory unchanged, a variable without
+      `target` has no address that outlives a call, the rounds of a `do` loop are fixed at its start and its counter does not
+      overflow, elements of array expressions and rounds of `do concurrent` are independent, `contiguous` and explicit shapes
+      fix the distance of elements.
 - [ ] The IR learns what is missing: memory that does not overlap, independent iterations,
       alignment, local variables without an address, counted loops, properties of functions,
       places in the source, `volatile` and atomic access. For C also bit-fields, variable
@@ -26,9 +38,12 @@ processor. The other compilers serve only as a comparison in measurements.
   - [x] **B3 Registers** over the whole procedure, whole numbers and real ones, by use for the time they are needed.
   - [ ] Values that live across calls: more registers that calls keep, parameters and results in registers.
   - [x] **B4 Simplification:** constants, equal expressions once, unused values gone.
-  - [ ] Division by constants as multiplication, equal loads once.
-  - [ ] **B5 Loops:** calculations moved out, addresses by addition, checks of bounds once before a counted loop.
-  - [ ] **B6 Inlining** of small procedures, also from other modules.
+  - [ ] Division by constants as multiplication.
+  - [x] Equal loads once, with `fence` for `volatile`.
+  - [x] Calculations moved out of loops, loops of up to 8 rounds written out, small temporaries in the frame.
+  - [ ] **B5 Loops:** loads moved out, addresses by addition, checks of bounds once before a counted loop.
+  - [x] **B6 Inlining** of small procedures within a file, up to 400 operations in a loop.
+  - [ ] Inlining from other files.
   - [ ] **B7 Vectors:** independent loops with SSE2, and AVX2 as a second version chosen once by `cpuid`. Bytes widened to
         16 bits and back, multiplication of 16-bit lanes, minimum, maximum and choice by mask, as painting needs them.
   - [ ] **B8 Elementwise expressions** in one loop, together with ffc.

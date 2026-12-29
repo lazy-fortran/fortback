@@ -9,7 +9,7 @@ module values
                 o_store, o_assign, o_duplicate, o_discard, o_add, o_multiply, o_and, o_or, o_xor, o_shift_left, o_shift_right, &
                 o_negate, o_equal, o_not_equal, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, &
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
-                o_square_root, o_variable, o_mark, o_take, o_release
+                o_square_root, o_variable, o_mark, o_take, o_release, o_fence
   implicit none
   private
   public :: m_mark, m_complete_mark, m_take, m_release, add_variable
@@ -259,7 +259,7 @@ contains
     integer, intent(in) :: code
     logical :: answer
     answer = code == o_store .or. code == o_call .or. code == o_call_address .or. code == o_copy_memory .or. &
-             code == o_clear_memory
+             code == o_clear_memory .or. code == o_fence
   end function has_effect
 
   function has_list(code) result(answer)             ! its operands stand in operand
@@ -522,6 +522,8 @@ contains
       z_of(v) = z
       a_of(v) = list%op(i)%a
       if (type /= t_none) call push(v)
+    case (o_fence)
+      v = add_value(code, t_none, 0, 0, 0_int64)
     case (o_mark, o_take, o_release)
       count = 1
       if (code == o_mark) count = 0

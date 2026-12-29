@@ -3,15 +3,17 @@
 Every procedure takes the same way from the [operations](ir.md) to machine code. There is no second path without optimisation.
 
 ```text
-operations ── values ── edges ── promotion ⇄ simplify ── registers ── machine_code ── A2
+operations ── values ── edges ── promotion ⇄ simplify, temporaries ── loops ── registers ── machine_code ── A2
 ```
 
 | File in `src` | Task |
 | --- | --- |
-| `values.f90` | operations of a stack become numbered values in blocks (SSA form). A loop that begins with its test gets the test again at its end |
+| `values.f90` | operations of a stack become numbered values in blocks (SSA form). Small procedures are read in place of their calls. A loop that begins with its test gets the test again at its end |
 | `edges.f90` | reached blocks, blocks before each one, dominators, loops, fewer blocks |
 | `promotion.f90` | local variables, their components and parameters become values if their address only serves to load and store |
-| `simplify.f90` | constants, sums with the number at the end, equal values once, unused values gone |
+| `simplify.f90` | constants, sums with the number at the end, equal values and loads once, unused values gone |
+| `temporaries.f90` | small memory for the length of a statement becomes a local variable |
+| `loops.f90` | loops of up to 8 rounds are written out, equal calculations stand in front of the loop, counters have the width of addresses |
 | `registers.f90` | time in which each value is alive, one place for the values that a phi joins, registers by use for the time they are needed |
 | `machine_code.f90` | instructions of x86-64 as bytes |
 | `a2_lines.f90` | labels and addresses in the language of A2 |
@@ -41,10 +43,16 @@ Parameters and results of calls have 64 bits, each with the sign of its type.
 | `rsi rdi r8` to `r13`, `xmm2` to `xmm15` | values. A call changes them |
 | `r14`, `r15` | distance to the data in memory, frame |
 
+A value that finds no free register takes that of others if together they are used less often than itself. How often a block runs
+follows from its place: a loop eight times, each way of a branch equally often.
+
 ## What a front end has to give
 
 `variable n bytes` begins the life of local memory from byte n on. Behind it, `local n` means this variable. An address that belongs
 to no variable keeps the whole local memory out of registers, so inner procedures get the address of byte 0, where no variable
-stands. A procedure that calls `save_place` (setjmp) keeps all its variables in memory.
+stands. If such a procedure is read in place of its call, its accesses find the variables of the host again. A procedure that calls `save_place` (setjmp) keeps all its variables in memory.
+
+`fence` stands in front of each access to a `volatile` variable. Without it, a load from the same place gives the value of an earlier
+load or store if no call and no store that could reach this place stands between them.
 
 The sum of a 32-bit integer with sign and a small number does not leave its range, as in Fortran and C.

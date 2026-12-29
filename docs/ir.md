@@ -38,8 +38,11 @@ Operations take their operands from a stack of values and put the result there. 
 | `convert T U` | value of type T | the same as type U |
 | `call NAME n T`, `call_address n T` | n values, then the address | value of type T, none without T |
 | `return T` | value, none without T | |
-| `copy_memory` | to, from, number of bytes | |
+| `copy_memory` | to, from, number of bytes | lowest byte first, in pieces of up to 32 bytes |
 | `clear_memory` | address, number of bytes | |
+| `mark NAME n`, `release NAME` | none, the value of `mark` | place in the memory for temporaries, everything taken since then is free. n = 1: only `take` takes memory in between |
+| `take NAME` | number of bytes | address of new memory, `i64`. NAME is in all three the procedure that does it at run time |
+| `fence` | | loads behind it read memory again |
 
 **Parameters:** each takes 8 bytes, one behind the other. The first parameter is the last value before the call, so a procedure with a variable
 number of them finds them all.

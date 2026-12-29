@@ -70,11 +70,24 @@ b8 21 00 00 00
 stack_from t7
 pop t7
 return
+:load_twice
+push t7
+stack_to t7
+:18
+49 8b 7f 10 
+8b 37 
+03 f6 
+8b 3f 
+0f af f7 
+4c 63 c6 
+stack_from t7
+pop t7
+return
 :start
 push t7
 stack_to t7
 48 83 ec 18 
-:18
+:20
 48 8d 35 >places
 4a 8d b4 36 00 00 00 00
 48 8b 36 
@@ -145,9 +158,9 @@ call write_byte
 call write_byte
 48 83 c4 08 
 41 c7 47 e8 00 00 00 00 
-:21
-41 c7 47 ec 00 00 00 00 
 :23
+41 c7 47 ec 00 00 00 00 
+:25
 41 8b 77 ec 
 83 c6 30 
 48 63 c6 
@@ -155,25 +168,23 @@ call write_byte
 call write_byte
 48 83 c4 08 
 41 8b 77 ec 
-83 c6 01 
-41 89 77 ec 
+8d 7e 01 
+41 89 7f ec 
 41 8b 77 e8 
 83 fe 04 
-0f 84 >20
-:25
-41 8b 7f ec 
-41 8b 77 e8 
+0f 84 >22
+:27
 3b fe 
-0f 8e >23
-:24
+0f 8e >25
+:26
 6a 20 
 call write_byte
 48 83 c4 08 
 41 8b 77 e8 
 83 c6 01 
 41 89 77 e8 
-jump 21
-:20
+jump 23
+:22
 6a 0a 
 call write_byte
 48 83 c4 08 
@@ -203,28 +214,26 @@ call write_byte
 48 8d 35 >places
 4a 8d b4 36 10 00 00 00
 c7 06 2d 00 00 00 
-8b 36 
-48 63 c6 
-50 
+6a 2d 
 call write_byte
 48 83 c4 08 
 6a 0a 
 call write_byte
 48 83 c4 08 
 41 c7 47 e8 03 00 00 00 
-:29
+:31
 41 8b 7f e8 
 8d 77 ff 
 41 89 77 e8 
-8d 77 2f 
-48 63 c6 
+83 c7 2f 
+48 63 c7 
 50 
 call write_byte
 48 83 c4 08 
 41 8b 77 e8 
 85 f6 
-0f 85 >29
-:31
+0f 85 >31
+:33
 6a 0a 
 call write_byte
 48 83 c4 08 
