@@ -4,13 +4,14 @@ module optimiser
   use names, only: name_table, put_name
   use ir, only: code_list, o_call
   use values, only: read_procedure
-  use edges, only: tidy_blocks, find_dominators, find_loops, split_edges
+  use edges, only: tidy_blocks, find_blocks_before, find_dominators, find_loops, split_edges
   use promotion, only: promote_variables
   use simplify, only: simplify_values, remove_unused
   use temporaries, only: place_temporaries
   use memory, only: remove_overwritten
   use branches, only: simplify_branches
   use loops, only: unroll_short_loops, open_loops, move_out_of_loops, widen_counters
+  use vectors, only: make_vectors
   use registers, only: choose_addresses, assign_registers
   use machine_code, only: write_machine_code
   use a2_lines, only: a2_text, makes_object
@@ -78,6 +79,13 @@ contains
     call move_out_of_loops()
     call simplify_values(is_changed)
     call move_out_of_loops()                         ! what has become simpler
+    call remove_unused()
+    call make_vectors(is_changed)
+    if (is_changed) then
+      call find_blocks_before()
+      call find_dominators()
+      call simplify_values(is_changed)
+    end if
     call tidy_blocks()
     call find_dominators()
     call remove_unused()

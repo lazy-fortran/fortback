@@ -10,7 +10,8 @@ module registers
                 o_greater_equal, o_address, o_procedure_address
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, operand, &
                     same_as, unlink, operand_from, block_count, first_of, end_kind, end_value, order, order_count, is_reached, &
-                    grow, grow_long, has_list, is_constant, is_short, is_commutative, returns_twice, c_phi, c_select, e_branch
+                    grow, grow_long, lanes_of, wide_used, has_list, is_constant, is_short, is_commutative, returns_twice, c_phi, &
+                    c_select, c_quiet, e_branch
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_depth, loop_head, loop_before, successors, &
                    successor
   implicit none
@@ -134,7 +135,7 @@ contains
         if (code_of(v) == o_convert) then
           x = x_of(v)
           from = a_of(v)
-          if (code_of(x) == o_load .and. (type_of(v) == t_i64 .or. type_of(v) == t_u64) .and. &
+          if (code_of(x) == o_load .and. lanes_of(x) == 0 .and. (type_of(v) == t_i64 .or. type_of(v) == t_u64) .and. &
               (from == t_i32 .or. from == t_u32)) then
             if (uses(x) == 1 .and. a_of(x) == 0 .and. type_bytes(type_of(x)) == 4) then
               a_of(x) = from
@@ -242,7 +243,7 @@ contains
     integer, intent(in) :: v
     logical :: answer
     answer = .false.
-    if (type_of(v) == t_none .or. code_of(v) == o_store) return
+    if (type_of(v) == t_none .or. code_of(v) == o_store .or. code_of(v) == c_quiet) return
     if (folded(v)) return
     answer = .not. is_made_again(v)
   end function needs_place
@@ -351,7 +352,7 @@ contains
     do i = 1, order_count
       v = first_of(order(i))
       do while (v > 0)
-        if (code_of(v) == c_select) call fold_condition((z_of(v)), (block_of(v)))
+        if (code_of(v) == c_select .and. lanes_of(v) == 0) call fold_condition((z_of(v)), (block_of(v)))
         v = next_of(v)
       end do
     end do
@@ -854,12 +855,18 @@ contains
     end do
   end subroutine move_others
 
+  function is_in_xmm(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = type_is_real(type_of(v)) .or. lanes_of(v) > 0
+  end function is_in_xmm
+
   function candidate(w, k) result(r)                 ! the register to try as number k, -1: no more
     integer, intent(in) :: w, k
     integer :: r
     r = -1
-    if (type_is_real(type_of(w))) then
-      r = 17 + k
+    if (is_in_xmm(w)) then
+      if (k < 14 .or. .not. wide_used) r = 17 + k               ! the last one serves operations with several lanes
     else if (k <= size(whole_choice)) then
       r = whole_choice(k)
     end if
@@ -871,7 +878,7 @@ contains
     logical :: answer
     answer = .false.
     if (r < 0) return
-    if (type_is_real(type_of(w)) .neqv. r >= 16) return
+    if (is_in_xmm(w) .neqv. r >= 16) return
     if (has_call .and. r /= 3 .and. r /= 5) return
     if (returns_twice .and. (r == 3 .or. r == 5)) return
     if (has_copy .and. (r == 6 .or. r == 7)) return
@@ -995,6 +1002,15 @@ contains
       gap = gap/2
     end do
     do i = 1, count
+      if (lanes_of(near(list(i))) > 0) then          ! always new ones, the last has the lowest address
+        call grow(free_at, slots + 4)
+        do k = 1, 4
+          free_at(slots + k) = last_place(list(i))
+        end do
+        slots = slots + 4
+        web_slot(near(list(i))) = slots
+        cycle
+      end if
       p = 0
       do k = 1, slots
         if (free_at(k) <= first_place(list(i)) .and. .not. returns_twice) then
@@ -1005,6 +1021,7 @@ contains
       if (p == 0) then
         slots = slots + 1
         p = slots
+        call grow(free_at, slots)
       end if
       free_at(p) = last_place(list(i))
       web_slot(near(list(i))) = p

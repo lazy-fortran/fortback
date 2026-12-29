@@ -5,7 +5,7 @@ module edges
                     is_reached, joined_to, new_block, new_operands, unlink, grow, c_phi, e_jump, e_branch, e_switch
   implicit none
   private
-  public :: comes_before, add_from, add_edge
+  public :: comes_before, add_from, add_edge, add_operand
   public :: replace_successor, tidy_blocks, find_blocks_before, find_dominators, find_loops, split_edges, dominates, &
             successors, successor
   public :: before_first, before_count, before, sequence, reached_count, above, loop_head, loop_depth, position, loop_before

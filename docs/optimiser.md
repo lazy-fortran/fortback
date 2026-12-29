@@ -3,7 +3,7 @@
 Every procedure takes the same way from the [operations](ir.md) to machine code. There is no second path without optimisation.
 
 ```text
-operations ── values ── edges ── promotion ⇄ simplify, temporaries, branches ── loops ── registers ── machine_code ── A2
+operations ── values ── edges ── promotion ⇄ simplify, temporaries, branches ── loops ── vectors ── registers ── machine_code ── A2
 ```
 
 | File in `src` | Task |
@@ -16,8 +16,10 @@ operations ── values ── edges ── promotion ⇄ simplify, temporaries
 | `branches.f90` | a jump over a known condition leads directly to its target, a choice between two whole numbers needs no jump |
 | `temporaries.f90` | small memory for the length of a statement becomes a local variable |
 | `loops.f90` | loops of up to 8 rounds are written out, equal calculations and loads stand in front of the loop, counters have the width of addresses |
+| `vectors.f90` | several rounds of a loop at once with AVX2, see below |
 | `registers.f90` | time in which each value is alive, one place for the values that a phi joins, registers by use for the time they are needed |
 | `machine_code.f90` | instructions of x86-64 as bytes |
+| `instructions.f90`, `wide_code.f90` | the bytes of single instructions, those of AVX2 for `vectors.f90` |
 | `a2_lines.f90` | labels and addresses in the language of A2 |
 | `optimiser.f90` | the order of the passes |
 
@@ -42,13 +44,32 @@ Parameters and results of calls have 64 bits, each with the sign of its type.
 | --- | --- |
 | `rax rcx rdx xmm0 xmm1` | within one operation |
 | `rbx rbp` | values that live across calls. A procedure that uses them saves them, and calls to assembly do so |
-| `rsi rdi r8` to `r13`, `xmm2` to `xmm15` | values. A call changes them |
+| `rsi rdi r8` to `r13`, `xmm2` to `xmm15` | values. A call changes them. In a procedure with vectors, `xmm15` serves within one operation |
 | `r14`, `r15` | distance to the data in memory, frame |
 
 A value that finds no free register takes that of others if together they are used less often than itself. How often a block runs
 follows from its place: a loop eight times, each way of a branch equally often.
 
+## Vectors
+
+A loop of one block that counts its rounds gets a second one in front, which handles as many elements at once as fit into 32 bytes.
+The loop as it was does the rest, and all rounds if one of the questions in front is answered with no: does the processor have AVX2,
+does no store meet memory that another access reads or writes in the same step, and does an address with a distance known only at
+run time move by one element.
+
+- **Dependences:** `object`, equal bases with known distances and named variables answer most questions. Up to 6 pairs of accesses
+  are compared at run time.
+- **Lanes:** from the results back to the loads, each value gets as few bytes as its users need. Either only its low bits count, or
+  its range fits. `iand(x, 255)*77/256` needs lanes of 16 bits, although the program calculates with 32.
+- **Signs:** a narrow value widens by its own type up to the width of this type, and beyond it as the operation reads it.
+- **Operations:** loads, stores, sums, products, shifts by constants, logic, comparisons, `c_select`, conversions, square roots.
+  Sums over the rounds only with whole numbers, because the order changes the result of real ones.
+
 ## What a front end has to give
+
+`vectors NAME` allows vectors in its procedure. `NAME` returns 2 in `rax` if the processor has AVX2 and the system keeps its
+registers, otherwise 1, and changes no other register. Without the operation no instruction beyond SSE2 is used.
+
 
 `variable n bytes` begins the life of local memory from byte n on. Behind it, `local n` means this variable. An address that belongs
 to no variable keeps the whole local memory out of registers, so inner procedures get the address of byte 0, where no variable

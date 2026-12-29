@@ -43,6 +43,7 @@ Operations take their operands from a stack of values and put the result there. 
 | `mark NAME n`, `release NAME` | none, the value of `mark` | place in the memory for temporaries, everything taken since then is free. n = 1: only `take` takes memory in between |
 | `take NAME` | number of bytes | address of new memory, `i64`. NAME is in all three the procedure that does it at run time |
 | `fence` | | loads behind it read memory again |
+| `vectors NAME` | | loops of this procedure can use AVX2 if the procedure `NAME` returns 2, see [optimiser](optimiser.md) |
 | `object k n` | address | the same address. It belongs to object k of this procedure, and n bytes exist behind it, 0: not known |
 
 **Objects:** as long as a procedure runs, memory that changes belongs to one object only, which Fortran guarantees for variables,
