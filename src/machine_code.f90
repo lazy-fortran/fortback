@@ -1,0 +1,1272 @@
+! Writes the machine code for x86-64 of a procedure whose values have their registers. Each instruction is a line of bytes for A2.
+module machine_code
+  use, intrinsic :: iso_fortran_env, only: int64
+  use buffers, only: put_byte_to, put_text, put_hexadecimal
+  use names, only: name_table, put_name
+  use ir, only: type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_f32, &
+                t_f64, o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, o_subtract, &
+                o_multiply, o_divide, o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, &
+                o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert, o_call, o_call_address, &
+                o_copy_memory, o_clear_memory, o_square_root
+  use values, only: code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, operand_from, &
+                    block_count, first_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
+                    case_to, order, order_count, frame_bytes, class_of, is_constant, is_short, grow, c_phi, c_bits, e_jump, &
+                    e_branch, e_switch, e_return
+  use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, uses_rbx, uses_rbp
+  use a2_lines, only: a2_text, line, put_label, labels, write_address
+  implicit none
+  private
+  public :: write_machine_code
+
+  integer, parameter :: rax = 0, rcx = 1, rdx = 2, rbx = 3, rsp = 4, rbp = 5, rsi = 6, rdi = 7, r8 = 8, r15 = 15
+  integer, parameter :: xmm0 = 16, xmm1 = 17
+  integer(int64) :: frame                            ! bytes below r15 for variables, behind them the slots
+  integer :: block_labels                            ! label of block b: block_labels + b
+  integer :: m_base, m_index, m_scale                ! the present place in memory, m_index = -1: none
+  integer(int64) :: m_distance
+  integer, allocatable :: goal(:)                    ! where a jump to a block leads, behind blocks without any instruction
+  integer :: move_count
+  integer, allocatable :: move_to(:), move_from(:), move_value(:), move_class(:)     ! places: register, or 32 + slot
+
+contains
+
+  subroutine write_machine_code(table)
+    type(name_table), intent(in) :: table
+    integer(int64) :: bytes
+    integer :: i, b, v
+    frame = 0                                        ! no memory if all variables have become values
+    if (needs_frame()) frame = iand(frame_bytes + 7, -8_int64)
+    bytes = frame + 8*slots
+    if (uses_rbx) bytes = bytes + 8
+    if (uses_rbp) bytes = bytes + 8
+    call line('push t7')
+    call line('stack_to t7')
+    if (bytes > 0) call with_number(0, 1, 5, rsp, bytes)
+    if (uses_rbx) call with_memory(0, 1, 137, rbx, r15, -(frame + 8*slots + 8))
+    if (uses_rbp) call with_memory(0, 1, 137, rbp, r15, -bytes)
+    block_labels = labels
+    labels = labels + block_count
+    call find_goals()
+    do i = 1, order_count
+      b = order(i)
+      if (goal(b) /= b .and. i > 1) cycle
+      call put_label(':', block_labels + b)
+      v = first_of(b)
+      do while (v > 0)
+        if (code_of(v) /= c_phi) call write_value(v, table)
+        v = next_of(v)
+      end do
+      call write_end(b, following(i), table)
+    end do
+  end subroutine write_machine_code
+
+  function needs_frame() result(answer)
+    logical :: answer
+    integer :: i, v
+    answer = .true.
+    do i = 1, order_count
+      v = first_of(order(i))
+      do while (v > 0)
+        if (code_of(v) == o_local) return
+        v = next_of(v)
+      end do
+    end do
+    answer = .false.
+  end function needs_frame
+
+  function following(i) result(b)                    ! the next block that is written, 0: none
+    integer, intent(in) :: i
+    integer :: b, k
+    b = 0
+    do k = i + 1, order_count
+      if (goal(order(k)) == order(k)) then
+        b = order(k)
+        return
+      end if
+    end do
+  end function following
+
+  subroutine find_goals()
+    integer :: i, b, steps
+    call grow(goal, block_count + 1)
+    do i = 1, block_count
+      goal(i) = i
+    end do
+    do i = 1, order_count
+      b = order(i)
+      if (end_kind(b) /= e_jump .or. first_of(b) /= 0) cycle
+      call list_moves(b, to_1(b))
+      if (move_count == 0) goal(b) = to_1(b)
+    end do
+    do i = 1, order_count
+      b = order(i)
+      do steps = 1, order_count
+        if (goal(goal(b)) == goal(b) .or. goal(goal(b)) == b) exit
+        goal(b) = goal(goal(b))
+      end do
+    end do
+    do i = 1, order_count                            ! a loop of empty blocks
+      b = order(i)
+      if (goal(goal(b)) /= goal(b)) goal(b) = b
+    end do
+  end subroutine find_goals
+
+  ! ------ Bytes of instructions
+
+  subroutine byte(n)
+    integer, intent(in) :: n
+    call put_hexadecimal(a2_text, int(n, int64), 2)
+    call put_byte_to(a2_text, 32)
+  end subroutine byte
+
+  subroutine number_bytes(n, count)                  ! lowest first
+    integer(int64), intent(in) :: n
+    integer, intent(in) :: count
+    integer :: i
+    do i = 1, count
+      call put_hexadecimal(a2_text, ishft(n, 8 - 8*i), 2)
+      call put_byte_to(a2_text, 32)
+    end do
+  end subroutine number_bytes
+
+  subroutine end_line()
+    call put_byte_to(a2_text, 10)
+  end subroutine end_line
+
+  ! prefix: 0 or a byte in front. wide: 1 for 64 bits. code: one byte, or 3840 = 0f00 + the second one
+  subroutine begin_code(prefix, wide, code, r, x, b, is_byte)
+    integer, intent(in) :: prefix, wide, code, r, x, b
+    logical, intent(in) :: is_byte                   ! sil, dil and bpl need the byte 40 in front
+    integer :: rex
+    if (prefix > 0) call byte(prefix)
+    rex = 8*wide
+    if (iand(r, 8) /= 0) rex = rex + 4
+    if (x >= 0) then
+      if (iand(x, 8) /= 0) rex = rex + 2
+    end if
+    if (iand(b, 8) /= 0) rex = rex + 1
+    if (rex > 0 .or. is_byte) call byte(64 + rex)
+    if (code >= 256) call byte(code/256)
+    call byte(iand(code, 255))
+  end subroutine begin_code
+
+  subroutine two(prefix, wide, code, r, m)           ! two registers
+    integer, intent(in) :: prefix, wide, code, r, m
+    logical :: is_byte
+    is_byte = .false.
+    if (code == 4022 .or. code == 4030) is_byte = m >= 4 .and. m < 8           ! movzx and movsx of a byte
+    call begin_code(prefix, wide, code, r, -1, m, is_byte)
+    call byte(192 + 8*iand(r, 7) + iand(m, 7))
+    call end_line()
+  end subroutine two
+
+  subroutine with_number(prefix, wide, extension, r, n)        ! add 0, or 1, and 4, sub 5, xor 6, cmp 7
+    integer, intent(in) :: prefix, wide, extension, r
+    integer(int64), intent(in) :: n
+    if (n >= -128 .and. n <= 127) then
+      call begin_code(prefix, wide, 131, 0, -1, r, .false.)
+      call byte(192 + 8*extension + iand(r, 7))
+      call number_bytes(n, 1)
+    else
+      call begin_code(prefix, wide, 129, 0, -1, r, .false.)
+      call byte(192 + 8*extension + iand(r, 7))
+      call number_bytes(n, 4)
+    end if
+    call end_line()
+  end subroutine with_number
+
+  subroutine place_bytes(r)                          ! of the present place in memory
+    integer, intent(in) :: r
+    integer :: mode, low, shift
+    low = iand(m_base, 7)
+    mode = 128
+    if (m_distance >= -128 .and. m_distance <= 127) mode = 64
+    if (m_distance == 0 .and. low /= 5) mode = 0
+    if (m_index >= 0) then
+      shift = 0
+      if (m_scale == 2) shift = 64
+      if (m_scale == 4) shift = 128
+      if (m_scale == 8) shift = 192
+      call byte(mode + 8*iand(r, 7) + 4)
+      call byte(shift + 8*iand(m_index, 7) + low)
+    else
+      call byte(mode + 8*iand(r, 7) + low)
+      if (low == 4) call byte(36)
+    end if
+    if (mode == 64) call number_bytes(m_distance, 1)
+    if (mode == 128) call number_bytes(m_distance, 4)
+  end subroutine place_bytes
+
+  subroutine at_place(prefix, wide, code, r)         ! register r and the present place
+    integer, intent(in) :: prefix, wide, code, r
+    logical :: is_byte
+    is_byte = code == 136 .and. r >= 4 .and. r < 8
+    call begin_code(prefix, wide, code, r, m_index, m_base, is_byte)
+    call place_bytes(r)
+    call end_line()
+  end subroutine at_place
+
+  subroutine with_memory(prefix, wide, code, r, base, distance)
+    integer, intent(in) :: prefix, wide, code, r, base
+    integer(int64), intent(in) :: distance
+    m_base = base
+    m_index = -1
+    m_scale = 1
+    m_distance = distance
+    call at_place(prefix, wide, code, r)
+  end subroutine with_memory
+
+  ! ------ Values in registers
+
+  function slot_place(s) result(distance)
+    integer, intent(in) :: s
+    integer(int64) :: distance
+    distance = -(frame + 8*s)
+  end function slot_place
+
+  subroutine copy(to, from, class)
+    integer, intent(in) :: to, from, class
+    if (to == from) return
+    if (to >= 16 .and. from >= 16) then
+      call two(0, 0, 3880, to, from)                 ! movaps
+    else if (to >= 16) then
+      call two(102, wide_of(class), 3950, to, from)  ! movd, movq
+    else if (from >= 16) then
+      call two(102, wide_of(class), 3966, from, to)
+    else
+      call two(0, wide_of(class), 139, to, from)
+    end if
+  end subroutine copy
+
+  function wide_of(class) result(wide)
+    integer, intent(in) :: class
+    integer :: wide
+    wide = 0
+    if (class == 2 .or. class == 4) wide = 1
+  end function wide_of
+
+  function wide_type(type) result(wide)
+    integer, intent(in) :: type
+    integer :: wide
+    wide = 0
+    if (type_bytes(type) == 8) wide = 1
+  end function wide_type
+
+  function letter(type) result(prefix)               ! of operations with one real number
+    integer, intent(in) :: type
+    integer :: prefix
+    prefix = 242
+    if (type == t_f32) prefix = 243
+  end function letter
+
+  subroutine set_number(r, n, wide)
+    integer, intent(in) :: r, wide
+    integer(int64), intent(in) :: n
+    if (n == 0) then
+      call two(0, 0, 49, r, r)
+    else if (wide == 1 .and. n < 0 .and. n >= -2147483647) then
+      call begin_code(0, 1, 199, 0, -1, r, .false.)
+      call byte(192 + iand(r, 7))
+      call number_bytes(n, 4)
+      call end_line()
+    else if (wide == 1 .and. (n < 0 .or. n > 4294967295_int64)) then
+      call begin_code(0, 1, 184 + iand(r, 7), 0, -1, r, .false.)
+      call number_bytes(n, 8)
+      call end_line()
+    else
+      call begin_code(0, 0, 184 + iand(r, 7), 0, -1, r, .false.)
+      call number_bytes(n, 4)
+      call end_line()
+    end if
+  end subroutine set_number
+
+  function frame_place(v) result(distance)           ! of the address of a variable or parameter, from r15
+    integer, intent(in) :: v
+    integer(int64) :: distance
+    distance = n_of(v) - frame
+    if (code_of(v) == o_parameter) distance = 16 + 8*a_of(v) + n_of(v)
+  end function frame_place
+
+  ! Writes a constant or an address into a register. A real one changes rax
+  subroutine make_again(v, r, table)
+    integer, intent(in) :: v, r
+    type(name_table), intent(in) :: table
+    if (code_of(v) == o_constant) then
+      if (r < 16) then
+        call set_number(r, n_of(v), wide_type(type_of(v)))
+      else if (n_of(v) == 0) then
+        call two(0, 0, 3927, r, r)                   ! xorps
+      else
+        call set_number(rax, n_of(v), wide_type(type_of(v)))
+        call copy(r, rax, class_of(type_of(v)))
+      end if
+    else if (code_of(v) == o_address .or. code_of(v) == o_procedure_address) then
+      call write_address(r, code_of(v), (a_of(v)), (n_of(v)), table)
+    else
+      call with_memory(0, 1, 141, r, r15, frame_place(v))
+    end if
+  end subroutine make_again
+
+  function fetch(v, spare, table) result(r)          ! the register of v. Without one it comes into the spare one
+    integer, intent(in) :: v, spare
+    type(name_table), intent(in) :: table
+    integer :: r
+    r = spare
+    if (is_made_again(v)) then
+      call make_again(v, r, table)
+      return
+    end if
+    r = register_of(v)
+    if (r >= 0) return
+    r = spare
+    if (slot_of(v) == 0) then
+      call make_again(v, r, table)
+    else
+      call load_slot(r, slot_of(v))
+    end if
+  end function fetch
+
+  subroutine load_slot(r, s)
+    integer, intent(in) :: r, s
+    if (r >= 16) call with_memory(243, 0, 3966, r, r15, slot_place(s))         ! movq
+    if (r < 16) call with_memory(0, 1, 139, r, r15, slot_place(s))
+  end subroutine load_slot
+
+  subroutine store_slot(r, s)
+    integer, intent(in) :: r, s
+    if (r >= 16) call with_memory(102, 0, 4054, r, r15, slot_place(s))
+    if (r < 16) call with_memory(0, 1, 137, r, r15, slot_place(s))
+  end subroutine store_slot
+
+  function home(v) result(r)                         ! where the result v comes, a spare one if it stands in memory
+    integer, intent(in) :: v
+    integer :: r
+    r = register_of(v)
+    if (r >= 0) return
+    r = rax
+    if (type_is_real(type_of(v))) r = xmm0
+  end function home
+
+  subroutine settle(v)
+    integer, intent(in) :: v
+    if (register_of(v) >= 0) return
+    if (slot_of(v) > 0) call store_slot(home(v), slot_of(v))
+  end subroutine settle
+
+  subroutine wrap(type, r)                           ! 8 and 16 bits stand with their sign in 32
+    integer, intent(in) :: type, r
+    if (type == t_i8) call two(0, 0, 4030, r, r)
+    if (type == t_i16) call two(0, 0, 4031, r, r)
+    if (type == t_u8) call two(0, 0, 4022, r, r)
+    if (type == t_u16) call two(0, 0, 4023, r, r)
+  end subroutine wrap
+
+  subroutine widen(type, to, from)                   ! to 64 bits, as parameters and results are given
+    integer, intent(in) :: type, to, from
+    if (type_bytes(type) == 8) then
+      call copy(to, from, 2)
+    else if (type_is_signed(type)) then
+      call two(0, 1, 99, to, from)
+    else
+      call two(0, 0, 139, to, from)
+    end if
+  end subroutine widen
+
+  ! ------ Operations
+
+  subroutine write_value(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: code, r
+    code = code_of(v)
+    if (is_folded(v)) return
+    select case (code)
+    case (o_store)
+      call write_store(v, table)
+      return
+    case (o_call, o_call_address)
+      call write_call(v, table)
+      return
+    case (o_copy_memory)
+      call write_copy(v, table)
+      return
+    case (o_clear_memory)
+      call write_clear(v, table)
+      return
+    end select
+    if (.not. needs_place(v)) return
+    if (register_of(v) < 0 .and. slot_of(v) == 0) return       ! made at each use
+    select case (code)
+    case (o_constant, o_address, o_procedure_address)
+      call make_again(v, register_of(v), table)
+    case (o_load)
+      call write_load(v, table)
+    case (o_convert)
+      call write_convert(v, table)
+    case (c_bits)
+      r = spare_of((x_of(v)))
+      r = fetch((x_of(v)), r, table)
+      call copy(home(v), r, class_of(type_of(v)))
+    case (o_negate, o_square_root)
+      call write_single(v, table)
+    case default
+      if (code >= o_equal .and. code <= o_greater_equal) then
+        call write_comparison(v, table)
+      else if (type_is_real(type_of(v))) then
+        call write_real(v, table)
+      else
+        call write_whole(v, table)
+      end if
+    end select
+    call settle(v)
+  end subroutine write_value
+
+  function spare_of(v) result(r)
+    integer, intent(in) :: v
+    integer :: r
+    r = rax
+    if (type_is_real(type_of(v))) r = xmm0
+  end function spare_of
+
+  subroutine find_memory(v, table)                   ! of a load or store. Spare: rcx and rdx
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: x, base, second
+    integer(int64) :: distance
+    x = x_of(v)
+    distance = n_of(v)
+    if (code_of(x) == o_local .or. code_of(x) == o_parameter) then
+      base = r15
+      distance = distance + frame_place(x)
+    else
+      base = fetch(x, rcx, table)
+    end if
+    second = -1
+    if (index_of(v) > 0) second = fetch((index_of(v)), rdx, table)
+    m_base = base
+    m_index = second
+    m_scale = scale_of(v)
+    m_distance = distance
+  end subroutine find_memory
+
+  subroutine load_from(type, r)                      ! the present place
+    integer, intent(in) :: type, r
+    select case (type)
+    case (t_i8)
+      call at_place(0, 0, 4030, r)
+    case (t_u8)
+      call at_place(0, 0, 4022, r)
+    case (t_i16)
+      call at_place(0, 0, 4031, r)
+    case (t_u16)
+      call at_place(0, 0, 4023, r)
+    case (t_i32, t_u32)
+      call at_place(0, 0, 139, r)
+    case (t_f32)
+      call at_place(243, 0, 3856, r)
+    case (t_f64)
+      call at_place(242, 0, 3856, r)
+    case default
+      call at_place(0, 1, 139, r)
+    end select
+  end subroutine load_from
+
+  subroutine store_to(type, r)
+    integer, intent(in) :: type, r
+    select case (type)
+    case (t_i8, t_u8)
+      call at_place(0, 0, 136, r)
+    case (t_i16, t_u16)
+      call at_place(102, 0, 137, r)
+    case (t_i32, t_u32)
+      call at_place(0, 0, 137, r)
+    case (t_f32)
+      call at_place(243, 0, 3857, r)
+    case (t_f64)
+      call at_place(242, 0, 3857, r)
+    case default
+      call at_place(0, 1, 137, r)
+    end select
+  end subroutine store_to
+
+  subroutine store_number(type, n)
+    integer, intent(in) :: type
+    integer(int64), intent(in) :: n
+    integer :: prefix, code, bytes
+    prefix = 0
+    code = 199
+    bytes = min(type_bytes(type), 4)
+    if (bytes == 1) code = 198
+    if (bytes == 2) prefix = 102
+    call begin_code(prefix, wide_type(type), code, 0, m_index, m_base, .false.)
+    call place_bytes(0)
+    call number_bytes(n, bytes)
+    call end_line()
+  end subroutine store_number
+
+  subroutine write_load(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    call find_memory(v, table)
+    call load_from((type_of(v)), home(v))
+  end subroutine write_load
+
+  subroutine write_store(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: y, r
+    y = y_of(v)
+    if (code_of(y) == o_constant .and. is_short(n_of(y)) .and. &
+        (type_bytes(type_of(v)) < 8 .or. .not. type_is_real(type_of(v)) .or. n_of(y) == 0)) then
+      call find_memory(v, table)
+      call store_number((type_of(v)), (n_of(y)))
+      return
+    end if
+    r = fetch(y, spare_of(y), table)
+    call find_memory(v, table)
+    call store_to((type_of(v)), r)
+  end subroutine write_store
+
+  subroutine write_whole(v, table)                   ! an operation with two integers
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: code, type, wide, d, x, y
+    logical :: has_number
+    integer(int64) :: n
+    code = code_of(v)
+    type = type_of(v)
+    wide = wide_type(type)
+    d = home(v)
+    y = y_of(v)
+    has_number = .false.
+    n = 0
+    if (is_constant(y)) then
+      n = n_of(y)
+      has_number = is_short(n)
+    end if
+    select case (code)
+    case (o_divide, o_remainder)
+      call write_division(v, d, wide, table)
+    case (o_shift_left, o_shift_right)
+      if (has_number .and. (n < 0 .or. n >= 8*type_bytes(type))) has_number = .false.
+      x = fetch((x_of(v)), rax, table)
+      if (has_number) then
+        call copy(d, x, 1 + wide)
+        call shift(wide, shift_kind(code, type), d, n)
+      else
+        if (wide == 1 .or. code == o_shift_left) call copy(rax, x, 1 + wide)
+        if (wide == 0 .and. code == o_shift_right) call widen(type, rax, x)
+        x = fetch(y, rcx, table)
+        call copy(rcx, x, 1)
+        call two(0, 1, 211, shift_kind(code, type), rax)
+        call copy(d, rax, 1 + wide)
+      end if
+      if (code == o_shift_left) call wrap(type, d)
+    case default
+      x = fetch((x_of(v)), rax, table)
+      if (has_number) then
+        call with_constant(code, wide, d, x, n)
+      else
+        y = fetch(y, rcx, table)
+        call with_register(code, wide, d, x, y)
+      end if
+      if (code == o_add .or. code == o_subtract .or. code == o_multiply) call wrap(type, d)
+    end select
+  end subroutine write_whole
+
+  function shift_kind(code, type) result(extension)
+    integer, intent(in) :: code, type
+    integer :: extension
+    extension = 4
+    if (code == o_shift_right) extension = 5
+    if (code == o_shift_right .and. type_is_signed(type)) extension = 7
+  end function shift_kind
+
+  subroutine shift(wide, extension, r, n)
+    integer, intent(in) :: wide, extension, r
+    integer(int64), intent(in) :: n
+    if (n == 0) return
+    call begin_code(0, wide, 193, 0, -1, r, .false.)
+    call byte(192 + 8*extension + iand(r, 7))
+    call number_bytes(n, 1)
+    call end_line()
+  end subroutine shift
+
+  function byte_of(code) result(b)                   ! of the instruction with two registers
+    integer, intent(in) :: code
+    integer :: b
+    b = 3
+    if (code == o_subtract) b = 43
+    if (code == o_and) b = 35
+    if (code == o_or) b = 11
+    if (code == o_xor) b = 51
+    if (code == o_multiply) b = 4015
+  end function byte_of
+
+  subroutine with_register(code, wide, d, x, y)
+    integer, intent(in) :: code, wide, d, x, y
+    if (d == x) then
+      call two(0, wide, byte_of(code), d, y)
+    else if (d == y .and. code == o_subtract) then
+      call two(0, wide, 247, 3, d)                   ! neg, add
+      call two(0, wide, 3, d, x)
+    else if (d == y) then
+      call two(0, wide, byte_of(code), d, x)
+    else if (code == o_add) then
+      m_base = x
+      m_index = y
+      m_scale = 1
+      m_distance = 0
+      call at_place(0, wide, 141, d)
+    else
+      call copy(d, x, 1 + wide)
+      call two(0, wide, byte_of(code), d, y)
+    end if
+  end subroutine with_register
+
+  subroutine with_constant(code, wide, d, x, n)
+    integer, intent(in) :: code, wide, d, x
+    integer(int64), intent(in) :: n
+    integer :: power
+    select case (code)
+    case (o_add)
+      if (d == x) call with_number(0, wide, 0, d, n)
+      if (d /= x) call with_memory(0, wide, 141, d, x, n)
+    case (o_subtract)
+      call copy(d, x, 1 + wide)
+      call with_number(0, wide, 5, d, n)
+    case (o_multiply)
+      power = power_of(n)
+      if (n == 3 .or. n == 5 .or. n == 9) then
+        m_base = x
+        m_index = x
+        m_scale = int(n - 1)
+        m_distance = 0
+        call at_place(0, wide, 141, d)
+      else if (power >= 0) then
+        call copy(d, x, 1 + wide)
+        call shift(wide, 4, d, int(power, int64))
+      else
+        call begin_code(0, wide, 105, d, -1, x, .false.)
+        call byte(192 + 8*iand(d, 7) + iand(x, 7))
+        call number_bytes(n, 4)
+        call end_line()
+      end if
+    case (o_and)
+      call copy(d, x, 1 + wide)
+      if (n >= 0) call with_number(0, 0, 4, d, n)
+      if (n < 0) call with_number(0, wide, 4, d, n)
+    case (o_or)
+      call copy(d, x, 1 + wide)
+      call with_number(0, wide, 1, d, n)
+    case default
+      call copy(d, x, 1 + wide)
+      call with_number(0, wide, 6, d, n)
+    end select
+  end subroutine with_constant
+
+  function power_of(n) result(p)                     ! n = 2**p, or -1
+    integer(int64), intent(in) :: n
+    integer :: p
+    do p = 0, 30
+      if (ishft(1_int64, p) == n) return
+    end do
+    p = -1
+  end function power_of
+
+  subroutine write_division(v, d, wide, table)
+    integer, intent(in) :: v, d, wide
+    type(name_table), intent(in) :: table
+    integer :: x, y, extension
+    y = fetch((y_of(v)), rcx, table)
+    x = fetch((x_of(v)), rax, table)
+    call copy(rax, x, 1 + wide)
+    extension = 6
+    if (type_is_signed(type_of(v))) then
+      extension = 7
+      if (wide == 1) call line('48 99')              ! the sign into rdx
+      if (wide == 0) call line('99')
+    else
+      call two(0, 0, 49, rdx, rdx)
+    end if
+    call two(0, wide, 247, extension, y)
+    if (code_of(v) == o_divide) call copy(d, rax, 1 + wide)
+    if (code_of(v) == o_remainder) call copy(d, rdx, 1 + wide)
+    call wrap((type_of(v)), d)
+  end subroutine write_division
+
+  subroutine write_single(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: type, d, x
+    type = type_of(v)
+    d = home(v)
+    x = fetch((x_of(v)), spare_of((x_of(v))), table)
+    if (code_of(v) == o_square_root) then
+      call two(letter(type), 0, 3921, d, x)
+    else if (type_is_real(type)) then                ! the sign bit changes
+      if (type == t_f32) call set_number(rax, 2147483648_int64, 0)
+      if (type /= t_f32) call set_number(rax, ishft(1_int64, 63), 1)
+      call copy(xmm1, rax, class_of(type))
+      call copy(d, x, class_of(type))
+      call two(0, 0, 3927, d, xmm1)
+    else
+      call copy(d, x, class_of(type))
+      call two(0, wide_type(type), 247, 3, d)
+      call wrap(type, d)
+    end if
+  end subroutine write_single
+
+  subroutine write_real(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: code, prefix, d, x, y
+    prefix = letter((type_of(v)))
+    code = 3928                                      ! 0f 58: add
+    if (code_of(v) == o_multiply) code = 3929
+    if (code_of(v) == o_subtract) code = 3932
+    if (code_of(v) == o_divide) code = 3934
+    d = home(v)
+    x = fetch((x_of(v)), xmm0, table)
+    y = fetch((y_of(v)), xmm1, table)
+    if (d == y .and. d /= x) then
+      if (code_of(v) == o_add .or. code_of(v) == o_multiply) then
+        call two(prefix, 0, code, d, x)
+      else
+        call copy(xmm0, x, 3)
+        call two(prefix, 0, code, xmm0, y)
+        call copy(d, xmm0, 3)
+      end if
+    else
+      call copy(d, x, 3)
+      call two(prefix, 0, code, d, y)
+    end if
+  end subroutine write_real
+
+  ! ------ Comparisons
+
+  subroutine write_flags(v, condition, table)        ! condition: as in the instructions that depend on it
+    integer, intent(in) :: v
+    integer, intent(out) :: condition
+    type(name_table), intent(in) :: table
+    integer :: code, type, x, y
+    integer(int64) :: n
+    logical :: has_number
+    code = code_of(v)
+    type = a_of(v)
+    x = x_of(v)
+    y = y_of(v)
+    if (type_is_real(type)) then
+      x = fetch(x, xmm0, table)
+      y = fetch(y, xmm1, table)
+      if (code == o_less .or. code == o_less_equal) call compare_reals(type, 3887, y, x)
+      if (code == o_greater .or. code == o_greater_equal) call compare_reals(type, 3887, x, y)
+      if (code == o_equal .or. code == o_not_equal) call compare_reals(type, 3886, x, y)
+      condition = 7
+      if (code == o_less_equal .or. code == o_greater_equal) condition = 3
+      if (code == o_equal) condition = 4
+      if (code == o_not_equal) condition = 5
+      return
+    end if
+    n = 0
+    has_number = .false.
+    if (is_constant(y)) then
+      n = n_of(y)
+      has_number = is_short(n)
+    end if
+    x = fetch(x, rax, table)
+    if (has_number .and. n == 0) then
+      call two(0, wide_type(type), 133, x, x)
+    else if (has_number) then
+      call with_number(0, wide_type(type), 7, x, n)
+    else
+      y = fetch(y, rcx, table)
+      call two(0, wide_type(type), 59, x, y)
+    end if
+    select case (code)
+    case (o_equal)
+      condition = 4
+    case (o_not_equal)
+      condition = 5
+    case (o_less)
+      condition = 12
+    case (o_less_equal)
+      condition = 14
+    case (o_greater)
+      condition = 15
+    case default
+      condition = 13
+    end select
+    if (type == t_u32 .or. type == t_u64) then
+      if (code == o_less) condition = 2
+      if (code == o_less_equal) condition = 6
+      if (code == o_greater) condition = 7
+      if (code == o_greater_equal) condition = 3
+    end if
+  end subroutine write_flags
+
+  subroutine compare_reals(type, code, x, y)         ! comiss reports every NaN as invalid, ucomiss does not
+    integer, intent(in) :: type, code, x, y
+    if (type == t_f32) call two(0, 0, code, x, y)
+    if (type /= t_f32) call two(102, 0, code, x, y)
+  end subroutine compare_reals
+
+  subroutine write_comparison(v, table)              ! 1 or 0
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: condition, d
+    call write_flags(v, condition, table)
+    d = home(v)
+    call byte(15)                                    ! setcc al
+    call byte(144 + condition)
+    call byte(192)
+    call end_line()
+    if (type_is_real((a_of(v))) .and. code_of(v) == o_equal) call line('0f 9b c1 20 c8')           ! setnp cl. and al, cl
+    if (type_is_real((a_of(v))) .and. code_of(v) == o_not_equal) call line('0f 9a c1 08 c8')       ! setp cl. or al, cl
+    call two(0, 0, 4022, d, rax)
+  end subroutine write_comparison
+
+  ! ------ Conversions
+
+  subroutine write_convert(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: from, to, d, x
+    from = a_of(v)
+    to = type_of(v)
+    d = home(v)
+    x = fetch((x_of(v)), spare_of((x_of(v))), table)
+    if (type_is_real(from) .and. type_is_real(to)) then
+      call two(letter(from), 0, 3930, d, x)
+    else if (type_is_real(to)) then
+      call whole_to_real(from, to, d, x)
+    else if (type_is_real(from)) then
+      call real_to_whole(from, to, d, x)
+    else if (type_bytes(to) == 8) then
+      call widen(from, d, x)
+    else
+      call copy(d, x, 1)
+      call wrap(to, d)
+    end if
+  end subroutine write_convert
+
+  subroutine whole_to_real(from, to, d, x)
+    integer, intent(in) :: from, to, d, x
+    integer :: over
+    if (from == t_u64) then                          ! halves of numbers from 2**63, rounded to odd
+      labels = labels + 2
+      over = labels
+      call copy(rax, x, 2)
+      call two(0, 0, 3927, d, d)
+      call line('48 85 c0')                          ! test rax, rax. jns
+      call put_label('0f 89 >', over - 1)
+      call line('48 89 c1 83 e1 01 48 d1 e8 48 09 c8')         ! mov rcx, rax. and ecx, 1. shr rax, 1. or rax, rcx
+      call two(letter(to), 1, 3882, d, rax)
+      call two(letter(to), 0, 3928, d, d)
+      call put_label('jump ', over)
+      call put_label(':', over - 1)
+      call two(letter(to), 1, 3882, d, rax)
+      call put_label(':', over)
+      return
+    end if
+    if (from == t_u32) call copy(rax, x, 1)
+    call two(0, 0, 3927, d, d)                       ! the instruction would wait for the old value
+    if (from == t_u32) then
+      call two(letter(to), 1, 3882, d, rax)
+    else
+      call two(letter(to), wide_type(from), 3882, d, x)
+    end if
+  end subroutine whole_to_real
+
+  subroutine real_to_whole(from, to, d, x)
+    integer, intent(in) :: from, to, d, x
+    integer :: over
+    call two(letter(from), 1, 3884, d, x)
+    if (to == t_u64) then
+      labels = labels + 1
+      over = labels
+      call two(0, 1, 133, d, d)                      ! the result is negative if the number was too large
+      call put_label('0f 89 >', over)
+      call set_number(rcx, 4890909195324358656_int64, 1)       ! 2.0**63
+      call copy(xmm1, rcx, 4)
+      if (from == t_f32) call two(242, 0, 3930, xmm1, xmm1)
+      call copy(xmm0, x, 4)
+      call two(letter(from), 0, 3932, xmm0, xmm1)
+      call two(letter(from), 1, 3884, d, xmm0)
+      call begin_code(0, 1, 4026, 0, -1, d, .false.)           ! btc d, 63
+      call byte(192 + 56 + iand(d, 7))
+      call byte(63)
+      call end_line()
+      call put_label(':', over)
+    end if
+    call wrap(to, d)
+  end subroutine real_to_whole
+
+  ! ------ Calls and memory
+
+  subroutine write_call(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: k, r, d
+    do k = x_of(v), x_of(v) + y_of(v) - 1
+      call push_argument((operand(k)), table)
+    end do
+    if (code_of(v) == o_call_address) then
+      r = fetch((z_of(v)), rcx, table)
+      call two(0, 0, 255, 2, r)
+    else
+      call put_text(a2_text, 'call ')
+      call put_name(a2_text, table, a_of(v))
+      call end_line()
+    end if
+    if (y_of(v) > 0) call with_number(0, 1, 0, rsp, 8_int64*y_of(v))
+    if (type_of(v) == t_none) return
+    d = register_of(v)
+    if (d >= 0) call copy(d, r8, class_of(type_of(v)))
+    if (slot_of(v) > 0) call store_slot(r8, slot_of(v))
+  end subroutine write_call
+
+  subroutine push_argument(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: r, type
+    type = type_of(v)
+    if (code_of(v) == o_constant .and. n_of(v) >= -128 .and. n_of(v) <= 127 .and. (type /= t_u32 .or. n_of(v) >= 0)) then
+      call byte(106)
+      call number_bytes(n_of(v), 1)
+      call end_line()
+      return
+    end if
+    if (code_of(v) == o_constant .and. is_short(n_of(v)) .and. (type /= t_u32 .or. n_of(v) >= 0)) then
+      call byte(104)
+      call number_bytes(n_of(v), 4)
+      call end_line()
+      return
+    end if
+    r = fetch(v, spare_of(v), table)
+    if (type_is_real(type)) then
+      call copy(rax, r, class_of(type))
+      r = rax
+    else if (type_bytes(type) < 8) then
+      call widen(type, rax, r)
+      r = rax
+    end if
+    call begin_code(0, 0, 80 + iand(r, 7), 0, -1, r, .false.)
+    call end_line()
+  end subroutine push_argument
+
+  subroutine write_copy(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: to, from, count
+    if (is_constant(z_of(v))) then
+      if (n_of(z_of(v)) <= 128) then
+        call copy_short(v, table)
+        return
+      end if
+    end if
+    count = fetch((z_of(v)), rcx, table)
+    call copy(rcx, count, 2)
+    to = fetch((x_of(v)), rax, table)
+    from = fetch((y_of(v)), rdx, table)
+    if (from == rdi) then
+      call copy(rdx, from, 2)
+      from = rdx
+    end if
+    call copy(rdi, to, 2)
+    call copy(rsi, from, 2)
+    call line('f3 a4')
+  end subroutine write_copy
+
+  subroutine copy_short(v, table)                    ! 16 bytes with one instruction, then the rest
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: to, from, step
+    integer(int64) :: at, bytes
+    bytes = n_of(z_of(v))
+    if (bytes <= 0) return
+    to = fetch((x_of(v)), rax, table)
+    from = fetch((y_of(v)), rcx, table)
+    at = 0
+    do while (at < bytes)
+      step = 1
+      if (bytes - at >= 2) step = 2
+      if (bytes - at >= 4) step = 4
+      if (bytes - at >= 8) step = 8
+      if (bytes - at >= 16) step = 16
+      select case (step)
+      case (16)
+        call with_memory(0, 0, 3856, xmm0, from, at)
+        call with_memory(0, 0, 3857, xmm0, to, at)
+      case (8)
+        call with_memory(0, 1, 139, rdx, from, at)
+        call with_memory(0, 1, 137, rdx, to, at)
+      case (4)
+        call with_memory(0, 0, 139, rdx, from, at)
+        call with_memory(0, 0, 137, rdx, to, at)
+      case (2)
+        call with_memory(0, 0, 4023, rdx, from, at)
+        call with_memory(102, 0, 137, rdx, to, at)
+      case default
+        call with_memory(0, 0, 4022, rdx, from, at)
+        call with_memory(0, 0, 136, rdx, to, at)
+      end select
+      at = at + step
+    end do
+  end subroutine copy_short
+
+  subroutine write_clear(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: to, count
+    integer(int64) :: at, bytes
+    if (is_constant(y_of(v))) then
+      if (n_of(y_of(v)) <= 128) then
+        bytes = n_of(y_of(v))
+        if (bytes <= 0) return
+        to = fetch((x_of(v)), rax, table)
+        m_base = to
+        m_index = -1
+        m_scale = 1
+        at = 0
+        if (bytes >= 16) call two(0, 0, 3927, xmm0, xmm0)
+        do while (at < bytes)
+          m_distance = at
+          if (bytes - at >= 16) then
+            call at_place(0, 0, 3857, xmm0)
+            at = at + 16
+          else if (bytes - at >= 8) then
+            call store_number(t_i64, 0_int64)
+            at = at + 8
+          else if (bytes - at >= 4) then
+            call store_number(t_i32, 0_int64)
+            at = at + 4
+          else
+            call store_number(t_i8, 0_int64)
+            at = at + 1
+          end if
+        end do
+        return
+      end if
+    end if
+    count = fetch((y_of(v)), rcx, table)
+    call copy(rcx, count, 2)
+    to = fetch((x_of(v)), rax, table)
+    call copy(rdi, to, 2)
+    call line('31 c0 f3 aa')
+  end subroutine write_clear
+
+  ! ------ Ends of blocks
+
+  subroutine jump_to(b)
+    integer, intent(in) :: b
+    call put_label('jump ', block_labels + goal(b))
+  end subroutine jump_to
+
+  subroutine jump_on(condition, b)
+    integer, intent(in) :: condition, b
+    call byte(15)
+    call byte(128 + condition)
+    call put_label('>', block_labels + goal(b))
+  end subroutine jump_on
+
+  subroutine write_end(b, next, table)
+    integer, intent(in) :: b, next
+    type(name_table), intent(in) :: table
+    integer :: v, r, condition, first, second
+    logical :: is_ordered
+    v = end_value(b)
+    select case (end_kind(b))
+    case (e_jump)
+      call list_moves(b, (to_1(b)))
+      call write_moves(table)
+      if (goal(to_1(b)) /= next) call jump_to((to_1(b)))
+    case (e_return)
+      if (v > 0) then
+        r = fetch(v, spare_of(v), table)
+        if (type_is_real(end_type(b))) then
+          call copy(r8, r, class_of(end_type(b)))
+        else
+          call widen((end_type(b)), r8, r)
+        end if
+      end if
+      if (uses_rbx) call with_memory(0, 1, 139, rbx, r15, -(frame + 8*slots + 8))
+      if (uses_rbp .and. uses_rbx) call with_memory(0, 1, 139, rbp, r15, -(frame + 8*slots + 16))
+      if (uses_rbp .and. .not. uses_rbx) call with_memory(0, 1, 139, rbp, r15, -(frame + 8*slots + 8))
+      call line('stack_from t7')
+      call line('pop t7')
+      call line('return')
+    case (e_branch)
+      first = to_1(b)
+      second = to_2(b)
+      is_ordered = .true.
+      if (is_folded(v)) then
+        call write_flags(v, condition, table)
+        if (type_is_real((a_of(v)))) is_ordered = code_of(v) /= o_equal .and. code_of(v) /= o_not_equal
+      else
+        r = fetch(v, rax, table)
+        call two(0, 0, 133, r, r)
+        condition = 5
+      end if
+      if (.not. is_ordered) then                     ! numbers that cannot be compared are not equal
+        if (code_of(v) == o_equal) call jump_on(10, second)
+        if (code_of(v) /= o_equal) call jump_on(10, first)
+      end if
+      if (goal(first) == next) then
+        call jump_on(ieor(condition, 1), second)
+      else
+        call jump_on(condition, first)
+        if (goal(second) /= next) call jump_to(second)
+      end if
+    case (e_switch)
+      r = fetch(v, rax, table)
+      if (class_of(type_of(v)) == 1) call widen((type_of(v)), rax, r)
+      if (class_of(type_of(v)) == 1) r = rax
+      call search_case((case_first(b)), case_first(b) + case_count(b) - 1, r, (to_1(b)))
+    end select
+  end subroutine write_end
+
+  recursive subroutine search_case(first, last, r, none)       ! the cases stand in the order of their numbers
+    integer, intent(in) :: first, last, r, none
+    integer :: i, middle, lower
+    if (last - first < 4) then
+      do i = first, last
+        call compare_case((case_number(i)), r)
+        call jump_on(4, (case_to(i)))
+      end do
+      call jump_to(none)
+    else
+      middle = (first + last)/2
+      labels = labels + 1
+      lower = labels
+      call compare_case((case_number(middle)), r)
+      call put_label('0f 8c >', lower)
+      call search_case(middle, last, r, none)
+      call put_label(':', lower)
+      call search_case(first, middle - 1, r, none)
+    end if
+  end subroutine search_case
+
+  subroutine compare_case(n, r)
+    integer(int64), intent(in) :: n
+    integer, intent(in) :: r
+    if (is_short(n)) then
+      call with_number(0, 1, 7, r, n)
+    else
+      call set_number(rcx, n, 1)
+      call two(0, 1, 59, r, rcx)
+    end if
+  end subroutine compare_case
+
+  ! ------ Phis: at the end of a block their operands go to the places of the results, all at the same time
+
+  function place_of(v) result(p)
+    integer, intent(in) :: v
+    integer :: p
+    p = register_of(v)
+    if (p < 0) p = 32 + slot_of(v)
+  end function place_of
+
+  subroutine list_moves(b, s)                        ! from block b to s
+    integer, intent(in) :: b, s
+    integer :: v, k, x
+    move_count = 0
+    v = first_of(s)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) return
+      x = 0
+      do k = x_of(v), x_of(v) + y_of(v) - 1
+        if (operand_from(k) == b) x = operand(k)
+      end do
+      if (x > 0) call add_move(v, x)
+      v = next_of(v)
+    end do
+  end subroutine list_moves
+
+  subroutine add_move(v, x)
+    integer, intent(in) :: v, x
+    integer :: from
+    from = -1                                        ! made at this place
+    if (.not. is_made_again(x)) then
+      from = place_of(x)
+      if (from == 32) from = -1
+    end if
+    if (from == place_of(v)) return
+    move_count = move_count + 1
+    call grow(move_to, move_count)
+    call grow(move_from, move_count)
+    call grow(move_value, move_count)
+    call grow(move_class, move_count)
+    move_to(move_count) = place_of(v)
+    move_from(move_count) = from
+    move_value(move_count) = x
+    move_class(move_count) = class_of(type_of(v))
+  end subroutine add_move
+
+  function is_needed(p) result(answer)               ! another move still reads the place
+    integer, intent(in) :: p
+    logical :: answer
+    integer :: k
+    answer = .false.
+    do k = 1, move_count
+      if (move_from(k) == p) answer = .true.
+    end do
+  end function is_needed
+
+  subroutine write_moves(table)
+    type(name_table), intent(in) :: table
+    integer :: k, chosen, spare, r
+    do while (move_count > 0)
+      chosen = 0
+      do k = 1, move_count
+        if (move_from(k) < 0) cycle
+        if (.not. is_needed((move_to(k)))) then
+          chosen = k
+          exit
+        end if
+      end do
+      if (chosen == 0) then
+        do k = 1, move_count
+          if (move_from(k) >= 0) chosen = k
+        end do
+        if (chosen > 0) then                         ! a ring: one value waits in a spare register
+          spare = xmm0
+          if (move_from(chosen) < 16) spare = rax
+          call move((spare), (move_from(chosen)), (move_class(chosen)))
+          move_from(chosen) = spare
+          cycle
+        end if
+        chosen = 1                                   ! only constants and addresses are left
+        r = move_to(1)
+        if (r >= 32) then
+          r = rcx
+          if (move_class(1) > 2) r = xmm0
+        end if
+        call make_again((move_value(1)), r, table)
+        if (move_to(1) >= 32) call store_slot(r, move_to(1) - 32)
+      else
+        call move((move_to(chosen)), (move_from(chosen)), (move_class(chosen)))
+      end if
+      move_to(chosen) = move_to(move_count)
+      move_from(chosen) = move_from(move_count)
+      move_value(chosen) = move_value(move_count)
+      move_class(chosen) = move_class(move_count)
+      move_count = move_count - 1
+    end do
+  end subroutine write_moves
+
+  subroutine move(to, from, class)
+    integer, intent(in) :: to, from, class
+    if (to < 32 .and. from < 32) then
+      call copy(to, from, class)
+    else if (to < 32) then
+      call load_slot(to, from - 32)
+    else if (from < 32) then
+      call store_slot(from, to - 32)
+    else
+      call load_slot(rcx, from - 32)
+      call store_slot(rcx, to - 32)
+    end if
+  end subroutine move
+
+end module machine_code

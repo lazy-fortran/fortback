@@ -8,7 +8,7 @@ vpath %.f90 src
 .DELETE_ON_ERROR:
 
 SHARED := $(FORTFRONT)/buffers.f90 $(FORTFRONT)/names.f90
-IR := ir.f90 ir_text.f90 a2_output.f90
+IR := ir.f90 ir_text.f90 values.f90 edges.f90 promotion.f90 simplify.f90 registers.f90 a2_lines.f90 machine_code.f90 optimiser.f90 a2_output.f90
 
 all: $(B)/host-ir_to_a2 $(B)/host-object_file
 
@@ -34,10 +34,10 @@ $(B)/host-%: $(B)/%.f90 $(FORTOS)/tests/host/bytes.f90
 	@mkdir -p $@-files
 	gfortran -std=f2018 -Wall -Werror -O1 -g -fcheck=all -fsanitize=undefined -fno-sanitize-recover -J $@-files -o $@ $^
 
-# Regression golden: written by host-ir_to_a2 built from ffc main e94f4cc on
-# 2026-12-29, whose test-ir passes. It changes only with a stated reason.
+# Regression golden: written with the first optimiser, for which test-ir of ffc ran the same program with the expected
+# output. It changes only with a stated reason.
 test: $(B)/host-ir_to_a2
 	$(B)/host-ir_to_a2 < test/control.ir > $(B)/control.a2
-	cmp $(B)/control.a2 test/control.a2.golden && echo "ir_to_a2 writes the golden A2 of ffc main e94f4cc"
+	cmp $(B)/control.a2 test/control.a2.golden && echo "ir_to_a2 writes the golden A2"
 
 .PHONY: all test

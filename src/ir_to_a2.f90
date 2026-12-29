@@ -3,7 +3,8 @@ program ir_to_a2
   use names, only: name_table, open_names
   use ir, only: code_list, open_code
   use ir_text, only: read_ir
-  use a2_output, only: open_a2, write_a2, close_a2, a2_text
+  use a2_lines, only: a2_text
+  use a2_output, only: open_a2, write_a2, close_a2
   implicit none
   external :: put_byte
   type(name_table) :: table

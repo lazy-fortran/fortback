@@ -1,0 +1,785 @@
+! A procedure as numbered values, blocks and edges (SSA form). The passes of the optimiser change it, see docs/optimiser.md.
+!
+! Everything known about value v stands in arrays at place v, the same for block b. Nothing is an address, and the arrays are used
+! again for the next procedure.
+module values
+  use, intrinsic :: iso_fortran_env, only: int64
+  use ir, only: code_list, type_bytes, type_is_real, type_is_signed, t_none, t_i32, t_i64, t_u64, t_u8, t_u16, t_u32, &
+                o_procedure, o_end_procedure, o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, &
+                o_store, o_assign, o_duplicate, o_discard, o_add, o_multiply, o_and, o_or, o_xor, o_shift_left, o_shift_right, &
+                o_negate, o_equal, o_not_equal, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, &
+                o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
+                o_square_root, o_variable
+  implicit none
+  private
+  public :: c_phi, c_bits, e_none, e_jump, e_branch, e_switch, e_return
+  public :: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, before_of, &
+            same_as
+  public :: operand, operand_from, operands
+  public :: block_count, first_of, last_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
+            case_to, case_total
+  public :: returns_twice, order, order_count, is_reached, variables, variable_offset, variable_bytes, whole_frame, &
+            frame_bytes
+  public :: read_procedure, make_value, link_last, link_first, link_before, unlink, final_value, new_block, grow, grow_long
+  public :: is_pure, has_effect, has_list, resolve, new_operands, class_of, is_commutative, is_constant, is_short
+
+  integer, parameter :: c_phi = 60, c_bits = 61      ! besides those of the IR. c_bits: the same bits as another type of this size
+
+  ! x, y, z are the operands. Load and store: x + index*scale + n is the address, y the value. Convert and c_bits: a is the type
+  ! before. Calls and c_phi: x is the first of y places in operand, z the address for call_address. Copy: x to, y from, z bytes
+  integer :: values_count
+  integer, allocatable :: code_of(:), type_of(:), x_of(:), y_of(:), z_of(:), index_of(:), scale_of(:), a_of(:)
+  integer(int64), allocatable :: n_of(:)
+  integer, allocatable :: block_of(:), next_of(:), before_of(:)        ! 0: in no block
+  integer, allocatable :: same_as(:)                 ! the value that has taken the place of this one, or 0
+  integer, allocatable :: operand(:), operand_from(:)                  ! operand_from: the block before, for c_phi
+  integer :: operands
+
+  integer, parameter :: e_none = 0, e_jump = 1, e_branch = 2, e_switch = 3, e_return = 4
+  integer :: block_count
+  integer, allocatable :: first_of(:), last_of(:)    ! values of the block
+  integer, allocatable :: end_kind(:), end_value(:)  ! how it ends, the condition or result
+  integer, allocatable :: end_type(:)                ! of the result
+  integer, allocatable :: to_1(:), to_2(:)           ! next blocks: if the condition holds, else. Switch: to_1 without a case
+  integer, allocatable :: case_first(:), case_count(:)
+  integer(int64), allocatable :: case_number(:)
+  integer, allocatable :: case_to(:)
+  integer :: case_total
+  integer, allocatable :: order(:)                   ! the blocks as they stand in the program
+  integer :: order_count
+  logical, allocatable :: is_reached(:)
+
+  ! Local memory. Behind a new variable, local n means it if n lies within
+  integer :: variables
+  integer(int64), allocatable :: variable_offset(:), variable_bytes(:)
+  integer, allocatable :: known(:)                   ! variables that have not ended, by rising offset
+  integer :: known_count
+  logical :: whole_frame                             ! some address belongs to no variable
+  integer(int64) :: frame_bytes
+  logical :: returns_twice                           ! it calls the procedure that works as setjmp: all variables stay in memory
+
+  ! State of the reader
+  integer :: here                                    ! the block that is written
+  integer, allocatable :: stack(:)
+  integer :: depth
+  integer :: nested
+  integer, allocatable :: nest_code(:), nest_start(:), nest_end(:), nest_depth(:), nest_type(:), nest_body(:), nest_test(:), &
+                          nest_last(:), nest_value(:), nest_from(:)
+  integer, allocatable :: label_block(:)
+  logical :: is_correct
+  integer, parameter :: longest_test = 30            ! operations of a loop's test that are written twice
+
+contains
+
+  ! ------ Room
+
+  subroutine grow(a, count)                          ! room for count elements, the old ones stay
+    integer, allocatable, intent(inout) :: a(:)
+    integer, intent(in) :: count
+    integer, allocatable :: larger(:)
+    integer :: i
+    if (.not. allocated(a)) then
+      allocate (a(max(count, 256)))
+      return
+    end if
+    if (size(a) >= count) return
+    allocate (larger(2*count))
+    do i = 1, size(a)
+      larger(i) = a(i)
+    end do
+    call move_alloc(larger, a)
+  end subroutine grow
+
+  subroutine grow_long(a, count)
+    integer(int64), allocatable, intent(inout) :: a(:)
+    integer, intent(in) :: count
+    integer(int64), allocatable :: larger(:)
+    integer :: i
+    if (.not. allocated(a)) then
+      allocate (a(max(count, 256)))
+      return
+    end if
+    if (size(a) >= count) return
+    allocate (larger(2*count))
+    do i = 1, size(a)
+      larger(i) = a(i)
+    end do
+    call move_alloc(larger, a)
+  end subroutine grow_long
+
+  subroutine need_value_room(count)
+    integer, intent(in) :: count
+    if (allocated(code_of)) then
+      if (size(code_of) >= count) return
+    end if
+    call grow(code_of, count)
+    call grow(type_of, count)
+    call grow(x_of, count)
+    call grow(y_of, count)
+    call grow(z_of, count)
+    call grow(index_of, count)
+    call grow(scale_of, count)
+    call grow(a_of, count)
+    call grow_long(n_of, count)
+    call grow(block_of, count)
+    call grow(next_of, count)
+    call grow(before_of, count)
+    call grow(same_as, count)
+  end subroutine need_value_room
+
+  ! ------ Values
+
+  function make_value(code, type, x, y, n) result(v) ! in no block yet
+    integer, intent(in) :: code, type, x, y
+    integer(int64), intent(in) :: n
+    integer :: v, new_code, new_type, new_x, new_y
+    integer(int64) :: new_n
+    new_code = code                                  ! the arguments can be elements of the arrays, which now can move
+    new_type = type
+    new_x = x
+    new_y = y
+    new_n = n
+    values_count = values_count + 1
+    v = values_count
+    if (v > size(code_of)) call need_value_room(v)
+    code_of(v) = new_code
+    type_of(v) = new_type
+    x_of(v) = new_x
+    y_of(v) = new_y
+    z_of(v) = 0
+    index_of(v) = 0
+    scale_of(v) = 1
+    a_of(v) = 0
+    n_of(v) = new_n
+    block_of(v) = 0
+    next_of(v) = 0
+    before_of(v) = 0
+    same_as(v) = 0
+  end function make_value
+
+  subroutine link_last(b, v)
+    integer, intent(in) :: b, v
+    block_of(v) = b
+    before_of(v) = last_of(b)
+    next_of(v) = 0
+    if (last_of(b) > 0) next_of(last_of(b)) = v
+    if (last_of(b) == 0) first_of(b) = v
+    last_of(b) = v
+  end subroutine link_last
+
+  subroutine link_first(b, v)
+    integer, intent(in) :: b, v
+    block_of(v) = b
+    next_of(v) = first_of(b)
+    before_of(v) = 0
+    if (first_of(b) > 0) before_of(first_of(b)) = v
+    if (first_of(b) == 0) last_of(b) = v
+    first_of(b) = v
+  end subroutine link_first
+
+  subroutine link_before(v, place)                   ! place: another value
+    integer, intent(in) :: v, place
+    integer :: b
+    b = block_of(place)
+    if (before_of(place) == 0) then
+      call link_first(b, v)
+      return
+    end if
+    block_of(v) = b
+    next_of(v) = place
+    before_of(v) = before_of(place)
+    next_of(before_of(place)) = v
+    before_of(place) = v
+  end subroutine link_before
+
+  subroutine unlink(v)
+    integer, intent(in) :: v
+    integer :: b
+    b = block_of(v)
+    if (b == 0) return
+    if (before_of(v) > 0) next_of(before_of(v)) = next_of(v)
+    if (before_of(v) == 0) first_of(b) = next_of(v)
+    if (next_of(v) > 0) before_of(next_of(v)) = before_of(v)
+    if (next_of(v) == 0) last_of(b) = before_of(v)
+    block_of(v) = 0
+  end subroutine unlink
+
+  function final_value(v) result(w)                  ! behind all replacements
+    integer, intent(in) :: v
+    integer :: w, k, next
+    w = v
+    if (v == 0) return
+    do while (same_as(w) > 0)
+      w = same_as(w)
+    end do
+    k = v
+    do while (same_as(k) > 0)                        ! the way becomes short
+      next = same_as(k)
+      if (next /= w) same_as(k) = w
+      k = next
+    end do
+  end function final_value
+
+  function new_operands(count) result(first)
+    integer, intent(in) :: count
+    integer :: first
+    first = operands + 1
+    operands = operands + count
+    call grow(operand, operands)
+    call grow(operand_from, operands)
+  end function new_operands
+
+  function is_pure(code) result(answer)              ! only a function of its operands
+    integer, intent(in) :: code
+    logical :: answer
+    answer = code == o_constant .or. (code >= o_address .and. code <= o_parameter) .or. &
+             (code >= o_add .and. code <= o_convert) .or. code == o_square_root .or. code == c_bits
+  end function is_pure
+
+  function has_effect(code) result(answer)
+    integer, intent(in) :: code
+    logical :: answer
+    answer = code == o_store .or. code == o_call .or. code == o_call_address .or. code == o_copy_memory .or. &
+             code == o_clear_memory
+  end function has_effect
+
+  function has_list(code) result(answer)             ! its operands stand in operand
+    integer, intent(in) :: code
+    logical :: answer
+    answer = code == c_phi .or. code == o_call .or. code == o_call_address
+  end function has_list
+
+  subroutine resolve(v)                              ! operands behind all replacements
+    integer, intent(in) :: v
+    integer :: k
+    if (has_list(code_of(v))) then
+      do k = x_of(v), x_of(v) + y_of(v) - 1
+        operand(k) = final_value(operand(k))
+      end do
+    else
+      x_of(v) = final_value(x_of(v))
+      y_of(v) = final_value(y_of(v))
+    end if
+    z_of(v) = final_value(z_of(v))
+    index_of(v) = final_value(index_of(v))
+  end subroutine resolve
+
+  function is_commutative(code) result(answer)
+    integer, intent(in) :: code
+    logical :: answer
+    answer = code == o_add .or. code == o_multiply .or. code == o_and .or. code == o_or .or. code == o_xor .or. &
+             code == o_equal .or. code == o_not_equal
+  end function is_commutative
+
+  function is_constant(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = .false.
+    if (v > 0) answer = code_of(v) == o_constant
+  end function is_constant
+
+  function is_short(n) result(answer)                ! 32 bits with sign are enough
+    integer(int64), intent(in) :: n
+    logical :: answer
+    answer = n >= -2147483647 .and. n <= 2147483647
+  end function is_short
+
+  function class_of(type) result(class)              ! 1: number in 32 bits, 2: in 64, 3 and 4: real
+    integer, intent(in) :: type
+    integer :: class
+    class = 1
+    if (type_bytes(type) == 8) class = 2
+    if (type_is_real(type)) class = class + 2
+  end function class_of
+
+  ! ------ Blocks
+
+  function new_block() result(b)
+    integer :: b
+    block_count = block_count + 1
+    b = block_count
+    call grow(first_of, b)
+    call grow(last_of, b)
+    call grow(end_kind, b)
+    call grow(end_value, b)
+    call grow(end_type, b)
+    call grow(to_1, b)
+    call grow(to_2, b)
+    call grow(case_first, b)
+    call grow(case_count, b)
+    first_of(b) = 0
+    last_of(b) = 0
+    end_kind(b) = e_none
+    end_value(b) = 0
+    end_type(b) = t_none
+    to_1(b) = 0
+    to_2(b) = 0
+    case_first(b) = 0
+    case_count(b) = 0
+  end function new_block
+
+  subroutine start_block(b)
+    integer, intent(in) :: b
+    here = b
+    order_count = order_count + 1
+    call grow(order, order_count)
+    order(order_count) = b
+  end subroutine start_block
+
+  subroutine end_block(kind, value, first, second)
+    integer, intent(in) :: kind, value, first, second
+    end_kind(here) = kind
+    end_value(here) = value
+    to_1(here) = first
+    to_2(here) = second
+  end subroutine end_block
+
+  ! ------ Reading
+
+  subroutine push(v)
+    integer, intent(in) :: v
+    depth = depth + 1
+    call grow(stack, depth)
+    stack(depth) = v
+  end subroutine push
+
+  function pop() result(v)
+    integer :: v
+    v = 0
+    if (depth == 0) then
+      is_correct = .false.
+      return
+    end if
+    v = stack(depth)
+    depth = depth - 1
+  end function pop
+
+  function add_value(code, type, x, y, n) result(v)
+    integer, intent(in) :: code, type, x, y
+    integer(int64), intent(in) :: n
+    integer :: v
+    v = make_value(code, type, x, y, n)
+    call link_last(here, v)
+  end function add_value
+
+  function fitted(v, type) result(w)                 ! an operand with the width of the operation. Integers can have another one
+    integer, intent(in) :: v, type
+    integer :: w
+    w = v
+    if (v == 0) then
+      is_correct = .false.
+    else if (class_of(type_of(v)) /= class_of(type)) then
+      if (type_of(v) == t_none .or. type_is_real(type_of(v)) .or. type_is_real(type)) then
+        is_correct = .false.
+        return
+      end if
+      w = add_value(o_convert, type, v, 0, 0_int64)
+      a_of(w) = type_of(v)
+    end if
+  end function fitted
+
+  ! correct: .false. if the procedure contains something that the optimiser does not know
+  subroutine read_procedure(list, first, last, save_name, correct)
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: first, last, save_name    ! save_name: of the procedure that works as setjmp
+    logical, intent(out) :: correct
+    integer :: i, highest, code
+    call need_value_room(2*(last - first) + 100)
+    values_count = 0
+    operands = 0
+    block_count = 0
+    order_count = 0
+    case_total = 0
+    variables = 0
+    known_count = 0
+    whole_frame = .false.
+    returns_twice = .false.
+    frame_bytes = list%op(first)%n
+    depth = 0
+    nested = 0
+    is_correct = .true.
+    highest = 0
+    do i = first, last
+      code = list%op(i)%code
+      if (code == o_label .or. code == o_jump .or. code == o_case) highest = max(highest, list%op(i)%a)
+      if (code == o_call .and. list%op(i)%a == save_name) returns_twice = .true.
+    end do
+    call grow(label_block, highest + 1)
+    do i = first, last
+      code = list%op(i)%code
+      if (code == o_label .or. code == o_jump .or. code == o_case) label_block(list%op(i)%a) = 0
+    end do
+    call start_block(new_block())
+    i = first + 1
+    do while (i < last)
+      call read_operation(list, i)
+      if (.not. is_correct) exit
+      i = i + 1
+    end do
+    if (end_kind(here) == e_none) call end_block(e_return, 0, 0, 0)
+    correct = is_correct .and. nested == 0
+  end subroutine read_procedure
+
+  recursive subroutine read_operation(list, i)
+    type(code_list), intent(in) :: list
+    integer, intent(inout) :: i                      ! behind a test or cases that are read with it: the last of them
+    integer :: code, type, v, x, y, z, k, count
+    integer(int64) :: n
+    code = list%op(i)%code
+    type = list%op(i)%type
+    n = list%op(i)%n
+    select case (code)
+    case (o_variable)
+      call add_variable(n, int(list%op(i)%a, int64))
+    case (o_constant)
+      call push(add_value(code, type, 0, 0, n))
+    case (o_address, o_procedure_address)
+      v = add_value(code, t_u64, 0, 0, n)
+      a_of(v) = list%op(i)%a
+      call push(v)
+    case (o_local)
+      v = add_value(code, t_u64, 0, 0, n)
+      a_of(v) = variable_at(n)
+      call push(v)
+    case (o_parameter)
+      v = add_value(code, t_u64, 0, 0, 0_int64)
+      a_of(v) = int(n)
+      call push(v)
+    case (o_load)
+      x = pop()
+      x = fitted(x, t_u64)
+      call push(add_value(code, type, x, 0, 0_int64))
+    case (o_store, o_assign)
+      y = pop()
+      x = pop()
+      x = fitted(x, t_u64)
+      y = fitted(y, type)
+      v = add_value(o_store, type, x, y, 0_int64)
+      if (code == o_assign) call push(y)
+    case (o_duplicate)
+      v = pop()
+      call push(v)
+      call push(v)
+    case (o_discard)
+      v = pop()
+    case (o_negate, o_square_root)
+      x = pop()
+      x = fitted(x, type)
+      call push(add_value(code, type, x, 0, 0_int64))
+    case (o_convert)
+      x = pop()
+      x = fitted(x, list%op(i)%a)
+      v = add_value(code, type, x, 0, 0_int64)
+      a_of(v) = list%op(i)%a
+      call push(v)
+    case (o_call, o_call_address)
+      z = 0
+      if (code == o_call_address) z = pop()
+      count = int(n)
+      if (depth < count) then
+        is_correct = .false.
+        return
+      end if
+      x = new_operands(count)
+      do k = 1, count
+        operand(x + k - 1) = stack(depth - count + k)
+      end do
+      depth = depth - count
+      v = add_value(code, type, x, count, 0_int64)
+      z_of(v) = z
+      a_of(v) = list%op(i)%a
+      if (type /= t_none) call push(v)
+    case (o_copy_memory)
+      z = fitted(pop(), t_i64)
+      y = pop()
+      x = pop()
+      v = add_value(code, t_none, x, y, 0_int64)
+      z_of(v) = z
+    case (o_clear_memory)
+      y = fitted(pop(), t_i64)
+      x = pop()
+      v = add_value(code, t_none, x, y, 0_int64)
+    case default
+      if (code >= o_add .and. code <= o_shift_right) then
+        y = pop()
+        x = pop()
+        x = fitted(x, type)
+        y = fitted(y, type)
+        call push(add_value(code, type, x, y, 0_int64))
+      else if (code >= o_equal .and. code <= o_greater_equal) then
+        y = pop()                                    ! a_of: the type of the operands
+        x = pop()
+        x = fitted(x, type)
+        y = fitted(y, type)
+        v = add_value(code, t_i32, x, y, 0_int64)
+        a_of(v) = type
+        call push(v)
+      else
+        call read_control(list, i)
+      end if
+    end select
+  end subroutine read_operation
+
+  recursive subroutine read_control(list, i)
+    type(code_list), intent(in) :: list
+    integer, intent(inout) :: i
+    integer :: code, b, c, v, k
+    code = list%op(i)%code
+    select case (code)
+    case (o_return)
+      v = 0
+      if (list%op(i)%type /= t_none) v = pop()
+      call end_block(e_return, v, 0, 0)
+      end_type(here) = list%op(i)%type
+      call start_block(new_block())
+    case (o_block, o_loop, o_if)
+      call open_nest(list, i)
+    case (o_else)
+      call close_arm()
+      call start_block(nest_start(nested))
+      nest_code(nested) = o_else
+    case (o_end)
+      call close_nest()
+    case (o_branch, o_branch_if)
+      k = nested - int(list%op(i)%n)
+      if (k < 1) then
+        is_correct = .false.
+        return
+      end if
+      if (code == o_branch) then
+        call jump_to_nest(list, k)
+        call start_block(new_block())
+      else
+        v = pop()
+        c = new_block()
+        if (nest_code(k) == o_loop) then
+          b = new_block()
+          call end_block(e_branch, v, b, c)
+          call start_block(b)
+          call jump_to_nest(list, k)
+        else
+          call end_block(e_branch, v, nest_end(k), c)
+        end if
+        call start_block(c)
+      end if
+    case (o_label)
+      b = block_of_label(list%op(i)%a)
+      call end_block(e_jump, 0, b, 0)
+      call start_block(b)
+    case (o_jump)
+      call end_block(e_jump, 0, block_of_label(list%op(i)%a), 0)
+      call start_block(new_block())
+    case (o_switch)
+      v = pop()
+      b = here
+      c = new_block()
+      call end_block(e_switch, v, c, 0)
+      case_first(b) = case_total + 1
+      case_count(b) = int(list%op(i)%n)
+      do k = 1, case_count(b)
+        case_total = case_total + 1
+        call grow_long(case_number, case_total)
+        call grow(case_to, case_total)
+        case_number(case_total) = list%op(i + k)%n
+        case_to(case_total) = block_of_label(list%op(i + k)%a)
+      end do
+      i = i + case_count(b)
+      call start_block(c)
+    case default
+      is_correct = .false.
+    end select
+  end subroutine read_control
+
+  function block_of_label(label) result(b)
+    integer, intent(in) :: label
+    integer :: b
+    if (label_block(label) == 0) then
+      b = new_block()                                ! grows arrays, so not directly
+      label_block(label) = b
+    end if
+    b = label_block(label)
+  end function block_of_label
+
+  ! A loop that begins with its test gets the test a second time at its end, where it starts again. Each round then has one jump,
+  ! and what stands behind the first test is done at least once
+  recursive subroutine open_nest(list, i)
+    type(code_list), intent(in) :: list
+    integer, intent(inout) :: i
+    integer :: code, b, c, k, v
+    code = list%op(i)%code
+    v = 0
+    if (code == o_if) v = pop()
+    nested = nested + 1
+    k = nested
+    call grow(nest_code, k)
+    call grow(nest_start, k)
+    call grow(nest_end, k)
+    call grow(nest_depth, k)
+    call grow(nest_type, k)
+    call grow(nest_body, k)
+    call grow(nest_test, k)
+    call grow(nest_last, k)
+    call grow(nest_value, k)
+    call grow(nest_from, k)
+    nest_code(k) = code
+    nest_depth(k) = depth
+    nest_type(k) = list%op(i)%type
+    nest_body(k) = 0
+    nest_test(k) = 0
+    nest_last(k) = 0
+    nest_value(k) = 0
+    nest_from(k) = 0
+    b = new_block()
+    nest_start(k) = b
+    c = new_block()
+    nest_end(k) = c
+    if (code == o_if) then
+      c = new_block()
+      call end_block(e_branch, v, c, b)
+      call start_block(c)
+    else if (code == o_loop) then
+      call find_test(list, k, i + 1, nest_test(k), nest_last(k))
+      if (nest_test(k) == 0) then
+        call end_block(e_jump, 0, b, 0)
+      else
+        c = i + 1
+        do while (c <= nest_last(k))
+          call read_operation(list, c)
+          c = c + 1
+        end do
+        call leave_by_test(list, k, b)
+        i = nest_last(k) + 1
+      end if
+      call start_block(b)
+    end if
+  end subroutine open_nest
+
+  ! first = 0: the loop does not begin with a test. Otherwise branch_if stands behind last
+  subroutine find_test(list, k, start, first, last)
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: k, start                  ! k: place of the loop
+    integer, intent(out) :: first, last
+    integer :: i, code
+    first = 0
+    last = 0
+    do i = start, min(start + longest_test, list%count)
+      code = list%op(i)%code
+      if (code == o_branch_if) then
+        if (list%op(i)%n < 1 .or. list%op(i)%n >= k .or. i == start) return
+        if (nest_code(k - int(list%op(i)%n)) == o_loop) return
+        first = start
+        last = i - 1
+        return
+      end if
+      if (code /= o_load .and. .not. is_pure(code)) return
+    end do
+  end subroutine find_test
+
+  subroutine leave_by_test(list, k, body)            ! the condition is on the stack
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: k, body
+    integer :: v, target
+    v = pop()
+    target = k - int(list%op(nest_last(k) + 1)%n)
+    call end_block(e_branch, v, nest_end(target), body)
+  end subroutine leave_by_test
+
+  recursive subroutine jump_to_nest(list, k)
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: k
+    integer :: i, before
+    if (nest_code(k) /= o_loop) then
+      call end_block(e_jump, 0, nest_end(k), 0)
+    else if (nest_test(k) == 0) then
+      call end_block(e_jump, 0, nest_start(k), 0)
+    else
+      before = depth
+      i = nest_test(k)
+      do while (i <= nest_last(k))
+        call read_operation(list, i)
+        i = i + 1
+      end do
+      call leave_by_test(list, k, nest_start(k))
+      depth = before
+    end if
+  end subroutine jump_to_nest
+
+  subroutine close_arm()                             ! of an if. A result waits for the other arm
+    integer :: x, v, k
+    k = nested
+    if (nest_type(k) /= t_none .and. depth > nest_depth(k)) then
+      v = pop()
+      x = nest_value(k)
+      if (x == 0) then
+        x = make_value(c_phi, nest_type(k), new_operands(2), 0, 0_int64)
+        nest_value(k) = x
+      end if
+      y_of(x) = y_of(x) + 1
+      operand(x_of(x) + y_of(x) - 1) = v
+      operand_from(x_of(x) + y_of(x) - 1) = here
+    end if
+    depth = nest_depth(k)
+    call end_block(e_jump, 0, nest_end(k), 0)
+  end subroutine close_arm
+
+  subroutine close_nest()
+    integer :: k, v
+    k = nested
+    if (nest_code(k) == o_if .or. nest_code(k) == o_else) then
+      call close_arm()
+      if (nest_code(k) == o_if) then
+        call start_block(nest_start(k))
+        call end_block(e_jump, 0, nest_end(k), 0)
+      end if
+    else
+      call end_block(e_jump, 0, nest_end(k), 0)
+    end if
+    call start_block(nest_end(k))
+    v = nest_value(k)
+    if (v > 0) then
+      call link_last(here, v)
+      call push(v)
+    end if
+    nested = nested - 1
+  end subroutine close_nest
+
+  ! ------ Local variables
+
+  subroutine add_variable(offset, bytes)
+    integer(int64), intent(in) :: offset, bytes
+    do while (known_count > 0)                       ! older ones that this memory belonged to have ended
+      if (variable_offset(known(known_count)) + variable_bytes(known(known_count)) <= offset) exit
+      known_count = known_count - 1
+    end do
+    variables = variables + 1
+    call grow_long(variable_offset, variables)
+    call grow_long(variable_bytes, variables)
+    variable_offset(variables) = offset
+    variable_bytes(variables) = bytes
+    known_count = known_count + 1
+    call grow(known, known_count)
+    known(known_count) = variables
+  end subroutine add_variable
+
+  function variable_at(n) result(k)                  ! 0: none
+    integer(int64), intent(in) :: n
+    integer :: k, low, high, middle
+    k = 0
+    low = 1
+    high = known_count
+    do while (low <= high)
+      middle = (low + high)/2
+      if (variable_offset(known(middle)) <= n) then
+        k = known(middle)
+        low = middle + 1
+      else
+        high = middle - 1
+      end if
+    end do
+    if (k > 0) then
+      if (n >= variable_offset(k) + max(variable_bytes(k), 1_int64)) k = 0
+    end if
+    if (k == 0) whole_frame = .true.
+  end function variable_at
+
+end module values

@@ -1,265 +1,233 @@
 :show
 push t7
 stack_to t7
-load32 t0 t7 10
-push t0
+:1
+41 8b 77 10 
+48 63 c6 
+50 
 call write_byte
-drop 8
+48 83 c4 08 
 stack_from t7
 pop t7
 return
 :name_of
 push t7
 stack_to t7
-load32 t0 t7 10
-49 81 f8
-00 00 00 00 
-0f 8c >2
-49 81 f8
-00 00 00 00 
-0f 84 >l2
-49 81 f8
-05 00 00 00 
-0f 84 >l3
-49 81 f8
-06 00 00 00 
-0f 84 >l3
-49 81 f8
-e8 03 00 00 
-0f 84 >l4
-jump 1
 :2
-set t1 fffffffed5fa0e00
-4d 39 c8
-0f 84 >l6
-49 81 f8
-fd ff ff ff 
-0f 84 >l1
-jump 1
-:1
-jump l5
-:l1
-set t0 6d
+41 8b 77 10 
+48 63 c6 
+48 83 f8 00 
+0f 8c >17
+48 83 f8 00 
+0f 84 >6
+48 83 f8 05 
+0f 84 >7
+48 83 f8 06 
+0f 84 >7
+48 81 f8 e8 03 00 00 
+0f 84 >8
+jump 9
+:17
+48 b9 00 0e fa d5 fe ff ff ff 
+48 3b c1 
+0f 84 >4
+48 83 f8 fd 
+0f 84 >5
+jump 9
+:5
+b8 6d 00 00 00 
+4c 63 c0 
 stack_from t7
 pop t7
 return
-:l2
-set t0 7a
+:6
+b8 7a 00 00 00 
+4c 63 c0 
 stack_from t7
 pop t7
 return
-:l3
-set t0 66
+:7
+b8 66 00 00 00 
+4c 63 c0 
 stack_from t7
 pop t7
 return
-:l4
-set t0 74
+:8
+b8 74 00 00 00 
+4c 63 c0 
 stack_from t7
 pop t7
 return
-:l5
-set t0 3f
+:9
+b8 3f 00 00 00 
+4c 63 c0 
 stack_from t7
 pop t7
 return
-:l6
-set t0 21
+:4
+b8 21 00 00 00 
+4c 63 c0 
 stack_from t7
 pop t7
 return
 :start
 push t7
 stack_to t7
-reserve 18
-address t0 places
-add t0 t6
-load64 t0 t0 0
-load8 t0 t0 0
-address t1 places
-add t1 t6
-load64 t1 t1 8
-push t0
-call_address t1
-drop 8
-address t0 letters
-add t0 t6
-load8 t0 t0 2
-push t0
+48 83 ec 18 
+:18
+48 8d 35 >places
+4a 8d b4 36 00 00 00 00
+48 8b 36 
+0f b6 3e 
+48 8d 35 >places
+4a 8d b4 36 08 00 00 00
+48 8b 36 
+8b c7 
+50 
+ff d6 
+48 83 c4 08 
+48 8d 35 >letters
+4a 8d b4 36 02 00 00 00
+0f b6 36 
+8b c6 
+50 
 call write_byte
-drop 8
-set t0 fffffffffffffffd
-push t0
+48 83 c4 08 
+6a fd 
 call name_of
-drop 8
-push t0
+48 83 c4 08 
+41 8b f0 
+48 63 c6 
+50 
 call write_byte
-drop 8
-set t0 0
-push t0
+48 83 c4 08 
+6a 00 
 call name_of
-drop 8
-push t0
+48 83 c4 08 
+41 8b f0 
+48 63 c6 
+50 
 call write_byte
-drop 8
-set t0 5
-push t0
+48 83 c4 08 
+6a 05 
 call name_of
-drop 8
-push t0
+48 83 c4 08 
+41 8b f0 
+48 63 c6 
+50 
 call write_byte
-drop 8
-set t0 6
-push t0
+48 83 c4 08 
+6a 06 
 call name_of
-drop 8
-push t0
+48 83 c4 08 
+41 8b f0 
+48 63 c6 
+50 
 call write_byte
-drop 8
-set t0 7
-push t0
+48 83 c4 08 
+6a 07 
 call name_of
-drop 8
-push t0
+48 83 c4 08 
+41 8b f0 
+48 63 c6 
+50 
 call write_byte
-drop 8
-set t0 3e8
-push t0
+48 83 c4 08 
+68 e8 03 00 00 
 call name_of
-drop 8
-push t0
+48 83 c4 08 
+41 8b f0 
+48 63 c6 
+50 
 call write_byte
-drop 8
-set t0 a
-push t0
+48 83 c4 08 
+6a 0a 
 call write_byte
-drop 8
-set t1 0
-store32 t1 t7 ffffffe8
-copy t5 t1
-extend32 t5
-:5
-set t1 0
-store32 t1 t7 ffffffec
-copy t4 t1
-extend32 t4
-:7
-copy t0 t4
-set t1 30
-add t0 t1
-extend32 t0
-push t0
+48 83 c4 08 
+41 c7 47 e8 00 00 00 00 
+:21
+41 c7 47 ec 00 00 00 00 
+:23
+41 8b 77 ec 
+83 c6 30 
+48 63 c6 
+50 
 call write_byte
-drop 8
-load32 t1 t7 ffffffec
-copy t4 t1
-set t2 1
-add t1 t2
-extend32 t1
-copy t4 t1
-extend32 t4
-store32 t1 t7 ffffffec
-load32 t0 t7 ffffffe8
-copy t5 t0
-49 81 f8
-04 00 00 00 
-0f 84 >4
-copy t0 t4
-copy t1 t5
-4d 39 c8
-0f 8e >7
-set t0 20
-push t0
+48 83 c4 08 
+41 8b 77 ec 
+83 c6 01 
+41 89 77 ec 
+41 8b 77 e8 
+83 fe 04 
+0f 84 >20
+:25
+41 8b 7f ec 
+41 8b 77 e8 
+3b fe 
+0f 8e >23
+:24
+6a 20 
 call write_byte
-drop 8
-load32 t1 t7 ffffffe8
-copy t5 t1
-set t2 1
-add t1 t2
-extend32 t1
-copy t5 t1
-extend32 t5
-store32 t1 t7 ffffffe8
-jump 5
-:4
-set t0 a
-push t0
+48 83 c4 08 
+41 8b 77 e8 
+83 c6 01 
+41 89 77 e8 
+jump 21
+:20
+6a 0a 
 call write_byte
-drop 8
-address t1 letters
-add t1 t6
-copy t0 t7
-add_number t0 fffffff0
-set t2 4
-4c 89 c7
-4c 89 ce
-4c 89 d1
-f3 a4
-copy t0 t7
-add_number t0 fffffff1
-set t1 1
-4c 89 c7
-4c 89 c9
-31 c0 f3 aa
-load8 t0 t7 fffffff0
-push t0
+48 83 c4 08 
+48 8d 35 >letters
+4a 8d b4 36 00 00 00 00
+49 8d 47 f0 
+8b 16 
+89 10 
+49 8d 47 f1 
+c6 00 00 
+41 0f b6 77 f0 
+8b c6 
+50 
 call write_byte
-drop 8
-load8 t0 t7 fffffff1
-set t1 30
-add t0 t1
-extend32 t0
-push t0
+48 83 c4 08 
+41 0f b6 77 f1 
+83 c6 30 
+48 63 c6 
+50 
 call write_byte
-drop 8
-load8 t0 t7 fffffff2
-push t0
+48 83 c4 08 
+41 0f b6 77 f2 
+8b c6 
+50 
 call write_byte
-drop 8
-address t0 places
-add t0 t6
-set t1 2d
-store32 t1 t0 10
-address t0 places
-add t0 t6
-load32 t0 t0 10
-push t0
+48 83 c4 08 
+48 8d 35 >places
+4a 8d b4 36 10 00 00 00
+c7 06 2d 00 00 00 
+8b 36 
+48 63 c6 
+50 
 call write_byte
-drop 8
-set t0 a
-push t0
+48 83 c4 08 
+6a 0a 
 call write_byte
-drop 8
-set t1 3
-store32 t1 t7 ffffffe8
-copy t5 t1
-extend32 t5
-:l7
-load32 t1 t7 ffffffe8
-copy t5 t1
-set t2 1
-subtract t1 t2
-extend32 t1
-copy t5 t1
-extend32 t5
-store32 t1 t7 ffffffe8
-copy t0 t1
-set t1 30
-add t0 t1
-extend32 t0
-push t0
+48 83 c4 08 
+41 c7 47 e8 03 00 00 00 
+:29
+41 8b 7f e8 
+8d 77 ff 
+41 89 77 e8 
+8d 77 2f 
+48 63 c6 
+50 
 call write_byte
-drop 8
-load32 t0 t7 ffffffe8
-copy t5 t0
-jump_is t0 0 9
-jump l7
-:9
-:10
-set t0 a
-push t0
+48 83 c4 08 
+41 8b 77 e8 
+85 f6 
+0f 85 >29
+:31
+6a 0a 
 call write_byte
-drop 8
+48 83 c4 08 
 stack_from t7
 pop t7
 return
