@@ -4,8 +4,8 @@ module promotion
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_bytes, type_is_real, t_u64, o_constant, o_local, o_parameter, o_load, o_store, o_convert
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, block_of, next_of, same_as, operand, &
-                    operand_from, first_of, end_value, order, block_count, variables, variable_offset, variable_bytes, &
-                    whole_frame, returns_twice, final_value, make_value, link_first, link_before, unlink, new_operands, grow, &
+                    operand_from, first_of, end_value, order, block_count, variables, variable_offset, variable_bytes, own_bytes, &
+                    only_variable_at, returns_twice, final_value, make_value, link_first, link_before, unlink, new_operands, grow, &
                     grow_long, has_list, resolve, c_phi, c_bits
   use edges, only: sequence, reached_count, above, before_first, before_count, before
   implicit none
@@ -15,6 +15,7 @@ module promotion
   integer :: owners                                  ! variables, and behind them parameters 0, 1, ...
   logical, allocatable :: is_shared(:)               ! the address of the owner is used otherwise
   logical :: whole_parameters
+  logical :: whole_own, whole_frame                  ! the address of all variables of the procedure itself, or of all, is used
 
   integer :: pieces
   integer, allocatable :: piece_first(:)             ! for each owner
@@ -91,9 +92,15 @@ contains
     if (code_of(v) == o_parameter) whole_parameters = .true.      ! the others follow it in memory
     if (code_of(v) /= o_local) return
     k = a_of(v)
-    if (k == 0) whole_frame = .true.
+    if (k == 0) call share_whole(n_of(v))
     if (k > 0) is_shared(k) = .true.
   end subroutine share
+
+  subroutine share_whole(n)                          ! n: a place in it
+    integer(int64), intent(in) :: n
+    if (n >= 0 .and. n < own_bytes) whole_own = .true.
+    if (n < 0 .or. n >= own_bytes) whole_frame = .true.
+  end subroutine share_whole
 
   subroutine find_shared()
     integer :: i, b, v, k, highest
@@ -110,7 +117,8 @@ contains
       is_shared(i) = .false.
     end do
     whole_parameters = returns_twice
-    if (returns_twice) whole_frame = .true.
+    whole_own = .false.
+    whole_frame = returns_twice
     do i = 1, reached_count
       b = sequence(i)
       v = first_of(b)
@@ -134,7 +142,7 @@ contains
       call share(end_value(b))
     end do
     do i = 1, variables
-      if (whole_frame) is_shared(i) = .true.
+      if (whole_frame .or. (whole_own .and. variable_offset(i) < own_bytes)) is_shared(i) = .true.
     end do
     do i = variables + 1, owners
       if (whole_parameters) is_shared(i) = .true.
@@ -148,7 +156,7 @@ contains
     if (code_of(x_of(v)) == o_local) then
       k = a_of(x_of(v))
       if (k == 0) then
-        whole_frame = .true.
+        call share_whole(n_of(x_of(v)) + n_of(v))
         return
       end if
       n = place_of(v)

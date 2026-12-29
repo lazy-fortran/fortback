@@ -7,6 +7,8 @@ module optimiser
   use edges, only: tidy_blocks, find_dominators, find_loops, split_edges
   use promotion, only: promote_variables
   use simplify, only: simplify_values, remove_unused
+  use temporaries, only: place_temporaries
+  use loops, only: unroll_short_loops, open_loops, move_out_of_loops, widen_counters
   use registers, only: choose_addresses, assign_registers
   use machine_code, only: write_machine_code
   use a2_lines, only: a2_text, makes_object
@@ -37,12 +39,19 @@ contains
     if (.not. is_correct) call reject(table, list%op(first)%a)
     call tidy_blocks()
     call find_dominators()
-    do round = 1, 6
+    do round = 1, 12
       call simplify_until_stable()
       call promote_variables(is_changed)
+      if (is_changed) cycle
+      call place_temporaries(is_changed)
+      if (is_changed) cycle
+      call unroll_short_loops(is_changed)            ! each element of a small array can then become a value
+      call tidy_blocks()
+      call find_dominators()
       if (.not. is_changed) exit
     end do
     call simplify_until_stable()
+    call improve_loops()
     call choose_addresses()
     call remove_unused()
     call split_edges()
@@ -51,6 +60,19 @@ contains
     call assign_registers()
     call write_machine_code(table)
   end subroutine write_procedure
+
+  subroutine improve_loops()
+    logical :: is_changed
+    call open_loops()
+    call widen_counters(is_changed)
+    if (is_changed) call simplify_values(is_changed)
+    call move_out_of_loops()
+    call simplify_values(is_changed)
+    call move_out_of_loops()                         ! what has become simpler
+    call tidy_blocks()
+    call find_dominators()
+    call remove_unused()
+  end subroutine improve_loops
 
   function is_named(table, name, text) result(answer)
     type(name_table), intent(in) :: table

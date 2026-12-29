@@ -6,8 +6,8 @@ module machine_code
   use ir, only: type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_f32, &
                 t_f64, o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, o_subtract, &
                 o_multiply, o_divide, o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, &
-                o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert, o_call, o_call_address, &
-                o_copy_memory, o_clear_memory, o_square_root
+                o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert, o_call, o_call_address, o_copy_memory, &
+                o_clear_memory, o_square_root
   use values, only: code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, operand_from, &
                     block_count, first_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
                     case_to, order, order_count, frame_bytes, class_of, is_constant, is_short, grow, c_phi, c_bits, e_jump, &
@@ -508,7 +508,13 @@ contains
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
     call find_memory(v, table)
-    call load_from((type_of(v)), home(v))
+    if (a_of(v) == 0) then
+      call load_from((type_of(v)), home(v))
+    else if (a_of(v) == t_i32) then                  ! with the widening behind it
+      call at_place(0, 1, 99, home(v))
+    else
+      call load_from((a_of(v)), home(v))
+    end if
   end subroutine write_load
 
   subroutine write_store(v, table)
@@ -567,12 +573,25 @@ contains
       if (has_number) then
         call with_constant(code, wide, d, x, n)
       else
-        y = fetch(y, rcx, table)
-        call with_register(code, wide, d, x, y)
+        if (stands_in_slot(y)) then
+          call copy(d, x, 1 + wide)
+          call with_memory(0, wide, byte_of(code), d, r15, slot_place(slot_of(y)))
+        else
+          y = fetch(y, rcx, table)
+          call with_register(code, wide, d, x, y)
+        end if
       end if
       if (code == o_add .or. code == o_subtract .or. code == o_multiply) call wrap(type, d)
     end select
   end subroutine write_whole
+
+  function stands_in_slot(v) result(answer)          ! an instruction can read it there
+    integer, intent(in) :: v
+    logical :: answer
+    answer = .false.
+    if (is_made_again(v)) return
+    if (register_of(v) < 0) answer = slot_of(v) > 0
+  end function stands_in_slot
 
   function shift_kind(code, type) result(extension)
     integer, intent(in) :: code, type
@@ -779,6 +798,8 @@ contains
       call two(0, wide_type(type), 133, x, x)
     else if (has_number) then
       call with_number(0, wide_type(type), 7, x, n)
+    else if (stands_in_slot(y)) then
+      call with_memory(0, wide_type(type), 59, x, r15, slot_place(slot_of(y)))
     else
       y = fetch(y, rcx, table)
       call two(0, wide_type(type), 59, x, y)
@@ -975,8 +996,52 @@ contains
     end if
     call copy(rdi, to, 2)
     call copy(rsi, from, 2)
-    call line('f3 a4')
+    call copy_loop(known_zeros((z_of(v))))
   end subroutine write_copy
+
+  function known_zeros(v) result(bits)               ! the last binary digits that are 0 in any case, up to 5
+    integer, intent(in) :: v
+    integer :: bits
+    integer(int64) :: n
+    bits = 0
+    if (code_of(v) == o_constant) then
+      n = n_of(v)
+    else if (code_of(v) == o_multiply) then
+      if (.not. is_constant(y_of(v))) return
+      n = n_of(y_of(v))
+    else
+      return
+    end if
+    do while (bits < 5 .and. iand(n, 1_int64) == 0)
+      n = n/2
+      bits = bits + 1
+    end do
+  end function known_zeros
+
+  ! rcx bytes from rsi to rdi, lowest first. rep movsb is many times slower on some processors, depending on the two addresses
+  subroutine copy_loop(zeros)
+    integer, intent(in) :: zeros                     ! the count is a multiple of 2**zeros
+    call line('48 83 e9 20 72 1c')                   ! sub rcx, 32. jb behind the loop
+    call line('0f 10 06 0f 10 4e 10 48 83 c6 20')    ! movups xmm0, [rsi]. movups xmm1, [rsi+16]. add rsi, 32
+    call line('0f 11 07 0f 11 4f 10 48 83 c7 20')    ! movups [rdi], xmm0. movups [rdi+16], xmm1. add rdi, 32
+    call line('48 83 e9 20 73 e4')                   ! sub rcx, 32. jae to the loop
+    if (zeros < 5) call line('f6 c1 10 74 0e 0f 10 06 48 83 c6 10 0f 11 07 48 83 c7 10')     ! test cl, 16. je. 16 bytes
+    if (zeros < 4) call line('f6 c1 08 74 0e 48 8b 16 48 83 c6 08 48 89 17 48 83 c7 08')
+    if (zeros < 3) call line('f6 c1 04 74 0c 8b 16 48 83 c6 04 89 17 48 83 c7 04')
+    if (zeros < 2) call line('f6 c1 02 74 0e 0f b7 16 48 83 c6 02 66 89 17 48 83 c7 02')
+    if (zeros < 1) call line('f6 c1 01 74 05 0f b6 16 88 17')
+  end subroutine copy_loop
+
+  subroutine clear_loop(zeros)                       ! rcx bytes from rdi on
+    integer, intent(in) :: zeros
+    call line('0f 57 c0 48 83 e9 20 72 11')          ! xorps xmm0, xmm0. sub rcx, 32. jb behind the loop
+    call line('0f 11 07 0f 11 47 10 48 83 c7 20 48 83 e9 20 73 ef')
+    if (zeros < 5) call line('f6 c1 10 74 07 0f 11 07 48 83 c7 10')
+    if (zeros < 4) call line('f6 c1 08 74 08 66 0f d6 07 48 83 c7 08')
+    if (zeros < 3) call line('f6 c1 04 74 08 66 0f 7e 07 48 83 c7 04')
+    if (zeros < 2) call line('f6 c1 02 74 09 66 c7 07 00 00 48 83 c7 02')
+    if (zeros < 1) call line('f6 c1 01 74 03 c6 07 00')
+  end subroutine clear_loop
 
   subroutine copy_short(v, table)                    ! 16 bytes with one instruction, then the rest
     integer, intent(in) :: v
@@ -1053,7 +1118,7 @@ contains
     call copy(rcx, count, 2)
     to = fetch((x_of(v)), rax, table)
     call copy(rdi, to, 2)
-    call line('31 c0 f3 aa')
+    call clear_loop(known_zeros((y_of(v))))
   end subroutine write_clear
 
   ! ------ Ends of blocks

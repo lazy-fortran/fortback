@@ -2,12 +2,12 @@
 module simplify
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_f32, &
-                o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, o_subtract, &
-                o_multiply, o_divide, o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, &
-                o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert
-  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, n_of, a_of, block_of, next_of, same_as, &
-                    operand, first_of, end_kind, end_value, to_1, to_2, final_value, make_value, link_before, unlink, grow, &
-                    has_list, has_effect, is_pure, is_commutative, is_constant, is_short, resolve, c_phi, c_bits, e_jump, &
+                o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, o_subtract, o_multiply, &
+                o_divide, o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, o_not_equal, o_less, &
+                o_less_equal, o_greater, o_greater_equal, o_convert
+  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, n_of, a_of, block_of, next_of, same_as, operand, &
+                    first_of, end_kind, end_value, to_1, to_2, final_value, make_value, link_before, unlink, grow, has_list, &
+                    has_effect, is_pure, is_commutative, is_constant, is_short, resolve, only_variable_at, c_phi, c_bits, e_jump, &
                     e_branch
   use edges, only: sequence, reached_count, dominates
   implicit none
@@ -164,9 +164,9 @@ contains
     call replace(v, w)
   end subroutine treat_phi
 
-  subroutine treat_access(v)                         ! numbers of the address go into the instruction
+  recursive subroutine treat_access(v)                         ! numbers of the address go into the instruction
     integer, intent(in) :: v
-    integer :: x
+    integer :: x, k
     x = x_of(v)
     do while (code_of(x) == o_add)
       if (.not. is_constant(y_of(x))) return
@@ -177,6 +177,13 @@ contains
       x_of(v) = x
       is_changed = .true.
     end do
+    if (code_of(x) /= o_local .or. a_of(x) > 0) return
+    k = only_variable_at(n_of(x) + n_of(v))          ! a variable of the host in an inner procedure read in its place
+    if (k == 0) return
+    k = build(o_local, type_of(x), 0, 0, n_of(x) + n_of(v), k, v)
+    x_of(v) = k
+    n_of(v) = 0
+    is_changed = .true.
   end subroutine treat_access
 
   function is_calm(n) result(answer)
@@ -283,7 +290,9 @@ contains
         w = build(o_add, type, x_of(x), build_constant(type, c + n_of(y_of(x)), v), 0_int64, 0, v)
       else if (code_of(x) == o_local .or. code_of(x) == o_address .or. code_of(x) == o_parameter) then
         if (abs(n_of(x) + c) > 1073741824_int64) return
-        w = build(code_of(x), type_of(x), 0, 0, n_of(x) + c, a_of(x), v)
+        w = a_of(x)
+        if (code_of(x) == o_local .and. w == 0) w = only_variable_at(n_of(x) + c)
+        w = build(code_of(x), type_of(x), 0, 0, n_of(x) + c, w, v)
       end if
     case (o_multiply)
       if (c == 1) then

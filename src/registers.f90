@@ -5,11 +5,12 @@
 ! operation, rsp, r14 and r15 have their fixed tasks. A call changes all but rbx and rbp.
 module registers
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_is_real, t_none, o_constant, o_local, o_parameter, o_load, o_store, o_add, o_multiply, o_call, &
-                o_call_address, o_copy_memory, o_clear_memory, o_equal, o_greater_equal, o_address, o_procedure_address
-  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, block_of, next_of, operand, &
-                    operand_from, block_count, first_of, end_kind, end_value, order, order_count, is_reached, grow, grow_long, &
-                    has_list, is_constant, is_short, returns_twice, c_phi, e_branch
+  use ir, only: type_is_real, type_bytes, t_none, t_i32, t_i64, t_u32, t_u64, o_convert, o_constant, o_local, o_parameter, o_load, &
+                o_store, o_add, o_multiply, o_call, o_call_address, o_copy_memory, o_clear_memory, o_equal, o_greater_equal, &
+                o_address, o_procedure_address
+  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, operand, &
+                    same_as, unlink, operand_from, block_count, first_of, end_kind, end_value, order, order_count, is_reached, &
+                    grow, grow_long, has_list, is_constant, is_short, returns_twice, c_phi, e_branch
   use edges, only: before_first, before_count, before, loop_depth
   implicit none
   private
@@ -31,6 +32,7 @@ module registers
 
   integer, allocatable :: web(:)                     ! a value that stands for all with the same place
   integer, allocatable :: near(:)                    ! another web whose register would save a copy
+  integer, allocatable :: heir(:)                    ! an operation that can work in the register of this first operand
   integer(int64), allocatable :: weight(:)
   integer, allocatable :: web_register(:), web_slot(:)
   integer, allocatable :: ranked(:)
@@ -73,8 +75,65 @@ contains
 
   ! ------ Before the registers: which operation takes over which other one
 
+  subroutine widen_loads()                           ! a number that is only needed with 64 bits is loaded so
+    integer :: i, v, x, next, from
+    call count_uses()
+    do i = 1, order_count
+      v = first_of(order(i))
+      do while (v > 0)
+        next = next_of(v)
+        if (code_of(v) == o_convert) then
+          x = x_of(v)
+          from = a_of(v)
+          if (code_of(x) == o_load .and. (type_of(v) == t_i64 .or. type_of(v) == t_u64) .and. &
+              (from == t_i32 .or. from == t_u32)) then
+            if (uses(x) == 1 .and. a_of(x) == 0 .and. type_bytes(type_of(x)) == 4) then
+              a_of(x) = from
+              type_of(x) = type_of(v)
+              same_as(v) = x
+              call unlink(v)
+            end if
+          end if
+        end if
+        v = next
+      end do
+    end do
+  end subroutine widen_loads
+
+  subroutine count_uses()
+    integer :: i, b, v, k
+    call grow(uses, values_count + 1)
+    do i = 1, values_count
+      uses(i) = 0
+    end do
+    do i = 1, order_count
+      b = order(i)
+      v = first_of(b)
+      do while (v > 0)
+        if (has_list(code_of(v))) then
+          do k = x_of(v), x_of(v) + y_of(v) - 1
+            call count_one((operand(k)))
+          end do
+        else
+          call count_one((x_of(v)))
+          call count_one((y_of(v)))
+        end if
+        call count_one((z_of(v)))
+        call count_one((index_of(v)))
+        v = next_of(v)
+      end do
+      call count_one((end_value(b)))
+    end do
+  end subroutine count_uses
+
+  subroutine count_one(v)
+    integer, intent(in) :: v
+    if (v > 0) uses(v) = uses(v) + 1
+  end subroutine count_one
+
   subroutine choose_addresses()                      ! base + index*scale in one load or store
     integer :: i, v, x, base, other
+    call widen_loads()
     do i = 1, order_count
       v = first_of(order(i))
       do while (v > 0)
@@ -244,6 +303,7 @@ contains
     call grow(part_last, values_count + 1)
     call grow(web, values_count + 1)
     call grow(near, values_count + 1)
+    call grow(heir, values_count + 1)
     call grow_long(weight, values_count + 1)
     call grow(web_register, values_count + 1)
     call grow(web_slot, values_count + 1)
@@ -260,6 +320,7 @@ contains
     do i = 1, values_count
       web(i) = i
       near(i) = 0
+      heir(i) = 0
       weight(i) = 0
       web_register(i) = -1
       web_slot(i) = 0
@@ -374,6 +435,7 @@ contains
           do k = 1, used_count
             call count_use((used(k)), (place(v)), b, (loop_depth(b)))
           end do
+          if (code_of(v) >= o_add .and. code_of(v) <= o_convert .and. needs_place(v)) heir(x_of(v)) = v
         end if
         v = next_of(v)
       end do
@@ -633,6 +695,13 @@ contains
           call take(w, r)
           return
         end if
+      end if
+    end if
+    if (heir(w) > 0) then                            ! the same from the other side
+      r = web_register(web_of((heir(w))))
+      if (may_have(w, r, has_call, has_copy)) then
+        call take(w, r)
+        return
       end if
     end if
     if (type_is_real(type_of(w))) then
