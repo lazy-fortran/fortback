@@ -50,7 +50,7 @@ contains
       call find_dominators()
       if (.not. is_changed) exit
     end do
-    call simplify_until_stable()
+    if (is_changed) call simplify_until_stable()     ! 12 rounds were not enough
     call improve_loops()
     call choose_addresses()
     call remove_unused()
