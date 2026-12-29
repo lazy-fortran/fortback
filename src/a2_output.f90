@@ -181,6 +181,7 @@ contains
     case (o_address, o_procedure_address)            ! the start of the program puts the address here: distance, number
       call put_text(data_text, '>')
       call put_name(data_text, table, op%a)
+      call put_byte_to(data_text, 10)                ! A2 takes nothing else in the line of a distance
       do i = 1, 4
         call put_byte_to(data_text, 32)
         call put_hexadecimal(data_text, ishft(op%n, 8 - 8*i), 2)
