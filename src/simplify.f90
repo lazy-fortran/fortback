@@ -6,9 +6,9 @@ module simplify
                 o_multiply, o_divide, o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, &
                 o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert
   use values, only: values_count, block_count, code_of, type_of, x_of, y_of, z_of, index_of, n_of, a_of, block_of, next_of, &
-                    same_as, operand, first_of, end_kind, end_value, to_1, to_2, final_value, make_value, link_before, unlink, &
-                    grow, has_list, has_effect, is_pure, is_commutative, is_constant, is_short, resolve, only_variable_at, c_phi, &
-                    c_bits, e_jump, e_branch
+                    same_as, operand, first_of, end_kind, end_value, to_1, to_2, final_value, make_value, link_before, link_first, &
+                    order, unlink, grow, has_list, has_effect, is_pure, is_commutative, is_constant, is_short, resolve, &
+                    only_variable_at, c_phi, c_bits, e_jump, e_branch
   use edges, only: sequence, reached_count, dominates, before_first, before_count, before
   implicit none
   private
@@ -143,20 +143,23 @@ contains
     integer, intent(in) :: v
     integer, intent(out) :: w
     integer :: place
-    logical :: is_near
+    logical :: is_near, is_free
     place = code_of(v) + 64*type_of(v)               ! below 2**24 after each step, so that nothing overflows
     place = iand(31*place + x_of(v), 16777215)
     place = iand(31*place + y_of(v), 16777215)
     place = iand(31*place + iand(a_of(v), 1048575), 16777215)
     place = iand(31*place + int(iand(n_of(v), 1048575_int64)), 16777215)
-    place = 1 + iand(place, buckets - 1)
     is_near = .false.                                ! a register for the way through the procedure costs more than a new value
     if (code_of(v) == o_constant) is_near = type_is_real(type_of(v)) .or. .not. is_short(n_of(v))
     if (code_of(v) == o_address .or. code_of(v) == o_procedure_address) is_near = .true.
+    if (is_near) place = iand(31*place + block_of(v), 16777215)
+    if (code_of(v) == o_load) place = iand(31*place + state_of(v), 16777215)
+    place = 1 + iand(place, buckets - 1)
+    is_free = code_of(v) == o_local .or. code_of(v) == o_parameter .or. (code_of(v) == o_constant .and. .not. is_near)
     w = bucket(place)
     do while (w > 0)
       if (is_equal(v, w)) then
-        if (block_of(w) == block_of(v)) return
+        if (is_free .or. block_of(w) == block_of(v)) return
         if (.not. is_near) then
           if (dominates(block_of(w), block_of(v))) return
         end if
@@ -166,6 +169,9 @@ contains
     bucket_next(v) = bucket(place)
     bucket(place) = v
     w = v
+    if (.not. is_free .or. block_of(v) == order(1)) return
+    call unlink(v)                                   ! it takes no register, so it can stand in front of everything
+    call link_first(order(1), v)
   end subroutine find_equal
 
   function is_equal(v, w) result(answer)
