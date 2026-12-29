@@ -61,6 +61,8 @@ run time move by one element.
   are compared at run time.
 - **Lanes:** from the results back to the loads, each value gets as few bytes as its users need. Either only its low bits count, or
   its range fits. `iand(x, 255)*77/256` needs lanes of 16 bits, although the program calculates with 32.
+- No lane is narrower than the widest one that the loop needs, because the number of rounds at once stays the same and each change of width costs an instruction.
+- A loop with at least 8 operations on whole numbers does its last rounds in one more round under a mask (`vpmaskmovd`). A masked store takes 12 cycles on Zen 3. The original loop then only runs if a question in front is answered with no.
 - **Signs:** a narrow value widens by its own type up to the width of this type, and beyond it as the operation reads it.
 - **Operations:** loads, stores, sums, products, shifts by constants, logic, comparisons, `c_select`, conversions, square roots.
   Sums over the rounds only with whole numbers, because the order changes the result of real ones.

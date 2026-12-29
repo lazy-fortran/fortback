@@ -17,7 +17,8 @@ module machine_code
   use instructions, only: m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
                           place_bytes, at_place, with_memory
   use wide_code, only: scratch, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, wide_shift, &
-                       wide_compare, wide_select, wide_convert, wide_multiply_long
+                       wide_compare, wide_select, wide_convert, wide_load_some, wide_store_some, wide_bits, &
+                       wide_multiply_long
   implicit none
   private
   public :: write_machine_code
@@ -367,14 +368,20 @@ contains
     bytes = type_bytes(type_of(v))
     if (code == o_store) then
       y = fetch((y_of(v)), xmm0, table)
+      if (z_of(v) > 0) z = fetch((z_of(v)), scratch, table)
       call find_memory(v, table)
-      call wide_store(y, lanes*bytes)
+      if (z_of(v) > 0) call wide_store_some(y, z, bytes, lanes)
+      if (z_of(v) == 0) call wide_store(y, lanes*bytes)
       return
     end if
     d = home(v)
     if (code == o_load) then
+      if (z_of(v) > 0) z = fetch((z_of(v)), scratch, table)
       call find_memory(v, table)
-      call wide_load(d, lanes*bytes)
+      if (z_of(v) > 0) call wide_load_some(d, z, bytes, lanes)
+      if (z_of(v) == 0) call wide_load(d, lanes*bytes)
+    else if (code == c_bits) then
+      call wide_bits(d, fetch((x_of(v)), rax, table))
     else if (code == c_splat) then
       x = fetch((x_of(v)), spare_of((x_of(v))), table)
       call wide_splat(d, x, bytes)

@@ -2,11 +2,11 @@
 module wide_code
   use ir, only: type_bytes, type_is_real, type_is_signed, t_f32, o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, &
                 o_shift_left, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_square_root
-  use instructions, only: vex_two, vex_number, vex_place
+  use instructions, only: vex_two, vex_number, vex_place, vex_masked
   implicit none
   private
   public :: scratch, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, wide_shift, wide_compare, &
-            wide_select, wide_convert, wide_multiply_long
+            wide_select, wide_convert, wide_multiply_long, wide_load_some, wide_store_some, wide_bits
 
   integer, parameter :: scratch = 31, none = 16
 
@@ -41,6 +41,22 @@ contains
     if (bytes == 8) call vex_place(1, 0, 214, x)
     if (bytes == 4) call vex_place(1, 0, 126, x)
   end subroutine wide_store
+
+  ! Only the lanes that the mask has, 4 or 8 bytes each. The others are 0 after a load, and their memory is not touched
+  subroutine wide_load_some(d, mask, bytes, lanes)
+    integer, intent(in) :: d, mask, bytes, lanes
+    call vex_masked(bytes/8, lanes*bytes/32, 140, d, mask)                ! vpmaskmovd, vpmaskmovq
+  end subroutine wide_load_some
+
+  subroutine wide_store_some(x, mask, bytes, lanes)
+    integer, intent(in) :: x, mask, bytes, lanes
+    call vex_masked(bytes/8, lanes*bytes/32, 142, x, mask)
+  end subroutine wide_store_some
+
+  subroutine wide_bits(d, x)                         ! the 64 bits of a whole register in the lowest lanes
+    integer, intent(in) :: d, x
+    call vex_two(1, 1, 1, 0, 110, d, none, x)        ! vmovq
+  end subroutine wide_bits
 
   subroutine wide_splat(d, x, bytes)                 ! x: any register
     integer, intent(in) :: d, x, bytes

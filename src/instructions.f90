@@ -5,6 +5,7 @@ module instructions
   use a2_lines, only: a2_text
   implicit none
   private
+  public :: vex_masked
   public :: m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, place_bytes, &
             at_place, with_memory, vex, vex_two, vex_number, vex_place
 
@@ -162,5 +163,12 @@ contains
     call place_bytes(r)
     call end_line()
   end subroutine vex_place
+
+  subroutine vex_masked(wide, size, code, r, mask)   ! as vex_place, for the lanes whose first bit the register mask has
+    integer, intent(in) :: wide, size, code, r, mask
+    call vex(2, 1, wide, size, code, r, mask, m_index, m_base)
+    call place_bytes(r)
+    call end_line()
+  end subroutine vex_masked
 
 end module instructions
