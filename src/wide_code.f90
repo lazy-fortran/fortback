@@ -262,9 +262,14 @@ contains
     if (size == 1) call vex_number(3, 1, 1, 1, 0, d, none, d, 216)        ! vpermq: both halves of the register
   end subroutine narrower
 
-  subroutine wide_reduce(d, x, code, bytes, lanes)   ! all lanes of x, 4 or 8 bytes each, to the register d
-    integer, intent(in) :: d, x, code, bytes, lanes
-    integer :: from, k, half
+  subroutine wide_reduce(d, x, code, type, lanes)    ! all lanes of x, 4 or 8 bytes each, to the register d
+    integer, intent(in) :: d, x, code, type, lanes
+    integer :: from, k, half, bytes
+    bytes = type_bytes(type)
+    if (type_is_real(type)) then
+      call add_all(d, x, bytes/8, lanes*bytes/32, lanes)
+      return
+    end if
     from = x
     k = whole_code(code, power_of(bytes))
     if (lanes*bytes == 32) then
@@ -282,5 +287,25 @@ contains
     end if
     call vex_two(1, 1, bytes/8, 0, 126, scratch, none, d)
   end subroutine wide_reduce
+
+  subroutine add_all(d, x, prefix, size, lanes)      ! real numbers. prefix: 1 for 8 bytes each
+    integer, intent(in) :: d, x, prefix, size, lanes
+    integer :: left
+    call wide_copy(scratch, x)
+    left = lanes
+    if (size == 1) then
+      call vex_number(3, 1, 0, 1, 25, scratch, none, 16, 1)               ! vextractf128
+      call vex_two(1, prefix, 0, 0, 88, scratch, scratch, 16)
+      left = left/2
+    end if
+    if (left == 4) then
+      call vex_number(1, 1, 0, 0, 112, 16, none, scratch, 78)             ! vpshufd: the upper half
+      call vex_two(1, prefix, 0, 0, 88, scratch, scratch, 16)
+      left = 2
+    end if
+    if (prefix == 1) call vex_number(1, 1, 0, 0, 112, 16, none, scratch, 78)
+    if (prefix == 0) call vex_number(1, 1, 0, 0, 112, 16, none, scratch, 225)
+    call vex_two(1, 2 + prefix, 0, 0, 88, d, scratch, 16)
+  end subroutine add_all
 
 end module wide_code

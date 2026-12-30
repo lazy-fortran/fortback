@@ -3,7 +3,7 @@
 module fused
   use ir, only: type_is_real, o_add, o_subtract, o_multiply, o_fence, o_call, o_call_address
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, block_of, first_of, next_of, lanes_of, end_value, &
-                    operand, operand_from, has_list, unlink, resolve, final_value, grow, c_fused
+                    operand, operand_from, has_list, unlink, resolve, final_value, grow, c_fused, c_phi
   use edges, only: sequence, reached_count
   use processor, only: has_fma
   implicit none
@@ -86,6 +86,8 @@ contains
     answer = .false.
     if (code_of(m) /= o_multiply .or. block_of(m) /= block_of(v) .or. lanes_of(m) /= lanes_of(v)) return
     if (x_of(v) == y_of(v)) return
+    w = x_of(v) + y_of(v) - m
+    if (is_waiting_for(w, v)) return
     w = next_of(m)                                   ! the way of rounding can change between them
     do while (w /= v .and. w > 0)
       if (code_of(w) == o_fence .or. code_of(w) == o_call .or. code_of(w) == o_call_address) return
@@ -93,6 +95,25 @@ contains
     end do
     answer = w == v
   end function fits
+
+  ! In a short loop that adds up products, each round waits for the sum of the last one, and a sum alone is there a cycle earlier
+  function is_waiting_for(z, v) result(answer)
+    integer, intent(in) :: z, v
+    logical :: answer
+    integer :: w, k, count
+    answer = .false.
+    if (code_of(z) /= c_phi .or. block_of(z) /= block_of(v)) return
+    do k = x_of(z), x_of(z) + y_of(z) - 1
+      if (final_value(operand(k)) == v) answer = .true.
+    end do
+    count = 0
+    w = first_of(block_of(v))
+    do while (w > 0)
+      count = count + 1
+      w = next_of(w)
+    end do
+    if (count > 20) answer = .false.
+  end function is_waiting_for
 
   subroutine fuse(v, m, other, is_second)
     integer, intent(in) :: v, m, other

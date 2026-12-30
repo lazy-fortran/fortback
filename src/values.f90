@@ -9,7 +9,8 @@ module values
                 o_store, o_assign, o_duplicate, o_discard, o_add, o_multiply, o_and, o_or, o_xor, o_shift_left, o_shift_right, &
                 o_negate, o_equal, o_not_equal, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, &
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
-                o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere, o_shared
+                o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere, o_shared, &
+                o_any_order
   implicit none
   private
   public :: m_mark, m_complete_mark, m_take, m_release, add_variable
@@ -609,7 +610,7 @@ contains
       if (type /= t_none) call push(v)
     case (o_object)
       call note_object(n, int(list%op(i)%a))
-    case (o_elsewhere)
+    case (o_elsewhere, o_any_order)
     case (o_vectors)
       if (level == 0) wide_name = list%op(i)%a
     case (o_fence)
@@ -654,7 +655,9 @@ contains
         if (code == o_add) fact = better_fact(popped, second)  ! only one of them is an address
         x = fitted(x, type)
         y = fitted(y, type)
-        call push_address(add_value(code, type, x, y, 0_int64), fact)
+        n = 0
+        if (code == o_add .and. type_is_real(type) .and. list%op(i - 1)%code == o_any_order) n = 1     ! see vectors.f90
+        call push_address(add_value(code, type, x, y, n), fact)
       else if (code >= o_equal .and. code <= o_greater_equal) then
         y = pop()                                    ! a_of: the type of the operands
         x = pop()

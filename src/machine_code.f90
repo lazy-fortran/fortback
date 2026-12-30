@@ -431,7 +431,7 @@ contains
       call put_byte_to(a2_text, 10)
       call copy(home(v), rax, 1)
     case (c_reduce)
-      call wide_reduce(home(v), fetch((x_of(v)), xmm0, table), int(n_of(v)), type_bytes(type_of(v)), lanes_of(x_of(v)))
+      call wide_reduce(home(v), fetch((x_of(v)), xmm0, table), int(n_of(v)), (type_of(v)), lanes_of(x_of(v)))
     case (c_fused)
       call write_fused_real(v, table)
     case (o_negate, o_square_root)
