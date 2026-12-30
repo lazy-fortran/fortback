@@ -5,7 +5,8 @@ module a2_output
   use buffers, only: buffer, open_buffer, put_byte_to, put_text, put_hexadecimal, put_buffer
   use names, only: name_table, put_name
   use ir, only: operation, code_list, type_bytes, o_procedure, o_end_procedure, o_data, o_end_data, o_zeros, o_constant, &
-                o_address, o_procedure_address, o_elsewhere
+                o_address, o_procedure_address, o_elsewhere, o_fixed
+  use fixed_data, only: note_fixed_data
   use a2_lines, only: a2_text, makes_object, labels, label_base, line, empty_place, foreign_name, foreign_count, foreign_rows, &
                       foreign_uses, is_empty, foreign_number
   use values, only: open_inlining, close_inlining
@@ -115,6 +116,7 @@ contains
   subroutine write_a2(list, table)
     type(code_list), intent(in) :: list
     type(name_table), intent(in) :: table
+    call note_fixed_data(list, table%count)
     call open_inlining(list, table%count)
     call write_unit(list, 1, list%count, table)
     call close_inlining()
@@ -164,6 +166,7 @@ contains
     type(operation), intent(in) :: op
     type(name_table), intent(in) :: table
     integer :: i
+    if (op%code == o_fixed) return
     select case (op%code)
     case (o_data)
       call align(op%n)
@@ -205,6 +208,7 @@ contains
     type(operation), intent(in) :: op
     type(name_table), intent(in) :: table
     integer :: i
+    if (op%code == o_fixed) return
     select case (op%code)
     case (o_data)
       call put_text(data_text, '.data ')

@@ -12,6 +12,7 @@ module loops
   use values, only: s_nothing, fact_of, fact_outside, fact_scope, scope_start, final_block, fact_base, fact_bytes, final_value
   use memory, only: is_named, state_block
   use simplify, only: state_of
+  use fixed_data, only: is_fixed
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_head, loop_before, dominates, successors, &
                    replace_successor, find_blocks_before, find_dominators, find_loops
   implicit none
@@ -23,7 +24,8 @@ module loops
   integer, allocatable :: wide_of(:)                 ! for a counter with 32 bits: the one with 64
   integer :: widened                                 ! values that wide_of knows
   integer, allocatable :: copy_of(:), later(:)       ! of the values of a loop in the present round and of its phis in the next one
-  integer, parameter :: most_rounds = 8, most_copies = 200
+  integer, allocatable :: is_number(:)               ! of the present loop once it is written out. 2: a number, 1: from tables
+  integer, parameter :: most_rounds = 16, most_copies = 300
 
 contains
 
@@ -160,16 +162,99 @@ contains
     end do
   end subroutine unroll_short_loops
 
-  function length_of(b) result(length)
-    integer, intent(in) :: b
-    integer :: length, v
-    length = 0
-    v = first_of(b)
+  ! The operations of a round that are left when the counter is a number: not those with it and with numbers alone. What follows
+  ! from entries of tables and what stands outside counts half, because tables hold the same few numbers again and again
+  function length_of(h) result(length)
+    integer, intent(in) :: h
+    integer :: length, v, halves
+    halves = 0
+    call grow(is_number, values_count + 1)
+    v = first_of(h)
     do while (v > 0)
-      if (code_of(v) /= o_constant .and. code_of(v) /= c_phi) length = length + 1
+      is_number(v) = 0
+      if (becomes_number(v, h)) then
+        is_number(v) = 2
+      else if (code_of(v) /= o_constant .and. code_of(v) /= c_phi) then
+        if ((is_pure(code_of(v)) .or. code_of(v) == o_load) .and. follows_from_tables(v, h)) is_number(v) = 1
+        if (.not. is_distance(v, h)) halves = halves + 2 - is_number(v)
+      end if
       v = next_of(v)
     end do
+    length = (halves + 1)/2
   end function length_of
+
+  function follows_from_tables(v, h) result(answer)
+    integer, intent(in) :: v, h
+    logical :: answer
+    answer = is_repeated(x_of(v), h) .and. is_repeated(y_of(v), h) .and. is_repeated(z_of(v), h)
+  end function follows_from_tables
+
+  function is_repeated(x, h) result(answer)
+    integer, intent(in) :: x, h
+    logical :: answer
+    answer = x == 0
+    if (answer) return
+    answer = is_constant(x) .or. block_of(x) /= h
+    if (.not. answer) answer = is_number(x) >= 1
+  end function is_repeated
+
+  function is_distance(v, h) result(answer)          ! an address + number, which a load or store takes into its own distance
+    integer, intent(in) :: v, h
+    logical :: answer
+    answer = code_of(v) == o_add .and. type_of(v) == t_u64
+    if (answer) answer = is_known(x_of(v), h) .or. is_known(y_of(v), h)
+  end function is_distance
+
+  function becomes_number(v, h) result(answer)       ! the values of the loop h in front of v are known
+    integer, intent(in) :: v, h
+    logical :: answer
+    integer :: i
+    answer = code_of(v) == o_constant .or. code_of(v) == o_address
+    if (answer) return
+    if (code_of(v) == c_phi) then
+      do i = x_of(v), x_of(v) + y_of(v) - 1
+        if (block_of(operand(i)) == h) then
+          answer = is_step(operand(i), v)
+          if (.not. answer) return
+        else if (.not. is_constant(operand(i))) then
+          answer = .false.
+          return
+        end if
+      end do
+    else if (code_of(v) == o_load) then
+      answer = is_known(x_of(v), h)
+      if (answer) answer = is_from_table(x_of(v))
+    else if (is_pure(code_of(v)) .and. x_of(v) > 0) then
+      answer = is_known(x_of(v), h) .and. is_known(y_of(v), h) .and. is_known(z_of(v), h)
+    end if
+  end function becomes_number
+
+  function is_step(next, i) result(answer)           ! next = i + number
+    integer, intent(in) :: next, i
+    logical :: answer
+    answer = code_of(next) == o_add
+    if (answer) answer = x_of(next) == i .and. is_constant(y_of(next))
+  end function is_step
+
+  function is_known(x, h) result(answer)             ! x = 0: there is no such operand
+    integer, intent(in) :: x, h
+    logical :: answer
+    answer = x == 0
+    if (answer) return
+    answer = is_constant(x) .or. code_of(x) == o_address
+    if (.not. answer .and. block_of(x) == h) answer = is_number(x) == 2
+  end function is_known
+
+  recursive function is_from_table(x) result(answer) ! an address in data that no program changes
+    integer, intent(in) :: x
+    logical :: answer
+    answer = .false.
+    if (code_of(x) == o_address) answer = is_fixed((a_of(x)))
+    if (code_of(x) == o_add) then
+      answer = is_from_table(x_of(x))
+      if (.not. answer) answer = is_from_table(y_of(x))
+    end if
+  end function is_from_table
 
   subroutine count_rounds(h, rounds)                 ! 0: not known or too many
     integer, intent(in) :: h

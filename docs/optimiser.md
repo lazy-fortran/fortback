@@ -16,11 +16,13 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `memory.f90` | which stores a load can see, by address and by `object`. Stores that a later one overwrites are gone |
 | `branches.f90` | a jump over a known condition leads directly to its target, a choice between two whole numbers needs no jump |
 | `temporaries.f90` | small memory for the length of a statement becomes a local variable |
-| `loops.f90` | loops of up to 8 rounds are written out, equal calculations and loads stand in front of the loop, counters have the width of addresses |
+| `loops.f90` | loops of up to 16 rounds are written out if what stays of them is short, equal calculations and loads stand in front of the loop, counters have the width of addresses |
 | `places.f90` | a variable whose address is known elsewhere is a value during a loop without calls, loaded in front and stored on each way out |
 | `addresses.f90` | the parts of an address that stay the same in a loop are added up in front of it |
 | `strides.f90` | counter times a distance known only at run time becomes a counter of its own |
 | `vectors.f90` | several rounds of a loop at once with AVX2, see below |
+| `fixed_data.f90` | loads from tables that no program changes are numbers |
+| `real_arithmetic.f90` | sums, products and quotients of real constants, rounded as the processor does |
 | `processor.f90` | what the processor of the program has, set by the front end |
 | `fused.f90` | a product that only a sum uses becomes one instruction with one rounding (FMA), if the processor has it |
 | `registers.f90` | time in which each value is alive, one place for the values that a phi joins, registers by use for the time they are needed |
@@ -108,7 +110,7 @@ in memory.
 
 What `object` says about an address stays known when the address is stored in a local variable, if all stores there say the same.
 
-`fence` stands in front of each access to a `volatile` variable. Without it, a load from the same place gives the value of an earlier
+`fence` stands in front of each access to a `volatile` variable. A `local` directly behind it stays in memory. Without `fence`, a load from the same place gives the value of an earlier
 load or store if no call and no store that could reach this place stands between them.
 
 The sum of a 32-bit integer with sign and a small number does not leave its range, as in Fortran and C.
