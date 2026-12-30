@@ -46,7 +46,7 @@ module values
   ! lane or none. c_splat: x in all lanes. c_reduce: operation n of all lanes of x. c_wide: 2 if the processor has the instructions.
   ! c_quiet: none of them follow
   !
-  ! c_wide_call: the procedure a for all lanes of x and y, that wide_form gives.
+  ! c_wide_call: the procedure a for all lanes of x and y, or for one number, that wide_form gives.
   ! c_fused, also with several lanes: x*y + z with one rounding. n = 1: -x*y + z, 2: x*y - z
   integer :: values_count
   integer :: pure_count = 0                          ! functions of this program with a form for several lanes
@@ -680,13 +680,18 @@ contains
     end select
   end subroutine read_operation
 
-  subroutine note_pure(list, i)                      ! the function of the call behind it, and the one for several lanes
+  subroutine note_pure(list, i)                      ! the function of the call behind it, and the forms with registers
     type(code_list), intent(in) :: list
     integer, intent(in) :: i
+    integer :: k
     if (list%op(i)%n == 0) return
-    if (wide_form(list%op(i + 1)%a, int(list%op(i)%n)) > 0 .or. pure_count == size(pure_name)) return
+    k = i + 1
+    do while (list%op(k)%code == o_pure)
+      k = k + 1
+    end do
+    if (wide_form(list%op(k)%a, int(list%op(i)%n)) > 0 .or. pure_count == size(pure_name)) return
     pure_count = pure_count + 1
-    pure_name(pure_count) = list%op(i + 1)%a
+    pure_name(pure_count) = list%op(k)%a
     pure_wide(pure_count) = list%op(i)%a
     pure_lanes(pure_count) = int(list%op(i)%n)
   end subroutine note_pure

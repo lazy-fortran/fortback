@@ -45,7 +45,7 @@ Operations take their operands from a stack of values and put the result there. 
 | `elsewhere` | | first operation of a procedure whose code stands in another object file. It gets no code here and only serves to be read in place of its calls |
 | `fence` | | loads behind it read memory again |
 | `any_order` | | the `add` of real numbers behind it belongs to a sum whose terms can be added in any order |
-| `pure NAME n` | | the function of the call behind it depends only on its operands and changes no memory. `NAME` does the same for `n` numbers at once, in `ymm0`, `ymm1` and `ymm0`. `n = 0`: there is none |
+| `pure NAME n` | | the function of the call behind it depends only on its operands and changes no memory. `NAME` does the same for `n` numbers at once, in `ymm0`, `ymm1` and `ymm0`, or for `n = 1` in the lowest lane of `xmm0`, `xmm1` and `xmm0`. Several lines can stand in front of one call. `n = 0`: there is none |
 | `vectors NAME` | | loops of this procedure can use AVX2 if the procedure `NAME` returns 2, see [optimiser](optimiser.md) |
 | `object k n` | address | the same address. It belongs to object k of this procedure, and n bytes exist behind it, 0: not known |
 

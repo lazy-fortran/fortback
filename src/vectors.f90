@@ -21,7 +21,7 @@ module vectors
   use processor, only: has_avx2, has_free_sums
   implicit none
   private
-  public :: make_vectors
+  public :: make_vectors, call_in_registers
 
   integer, parameter :: widest = 32                  ! bytes of a register
   integer, parameter :: r_other = 0, r_fixed = 1, r_linear = 2, r_vector = 3, r_mask = 4, r_control = 5, r_sum = 6
@@ -366,6 +366,27 @@ contains
       role(v) = r_vector
     end if
   end subroutine find_role_of
+
+  subroutine call_in_registers(is_changed)                     ! functions with a form for one number get it there and not on the stack
+    logical, intent(out) :: is_changed
+    integer :: v, x, y
+    is_changed = .false.
+    do v = 1, values_count
+      if (code_of(v) /= o_call .or. block_of(v) == 0) cycle
+      if (n_of(v) /= m_pure .or. y_of(v) > 2) cycle
+      if (wide_form((a_of(v)), 1) == 0) cycle
+      x = operand(x_of(v) + y_of(v) - 1)             ! the last operand is the first argument
+      y = 0
+      if (y_of(v) == 2) y = operand(x_of(v))
+      if (type_of(x) /= type_of(v) .or. .not. type_is_real(type_of(v))) cycle
+      code_of(v) = c_wide_call
+      is_changed = .true.
+      a_of(v) = wide_form((a_of(v)), 1)
+      n_of(v) = 0
+      x_of(v) = x
+      y_of(v) = y
+    end do
+  end subroutine call_in_registers
 
   subroutine find_role_of_call(v, h)                 ! there has to be a function for a whole register
     integer, intent(in) :: v, h
