@@ -1,0 +1,910 @@
+! Writes the machine code for ARM64 of a procedure whose values have their registers, as machine_code.f90 does for x86-64. Values
+! have the same registers by number, `register_bits` in arm64_instructions.f90 says which ones these are.
+module arm64_code
+  use, intrinsic :: iso_fortran_env, only: int64
+  use buffers, only: put_text, put_byte_to, put_hexadecimal
+  use names, only: name_table, put_name
+  use ir, only: type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_f32, &
+                o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, o_subtract, o_multiply, &
+                o_divide, o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, o_not_equal, o_less, &
+                o_less_equal, o_greater, o_greater_equal, o_convert, o_call, o_call_address, o_copy_memory, o_clear_memory, &
+                o_square_root
+  use values, only: code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, block_count, first_of, &
+                    end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, case_to, order, order_count, &
+                    frame_bytes, class_of, is_constant, c_fused, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return
+  use code_layout, only: goal, find_goals, following, needs_frame, known_zeros, power_of, list_moves, next_move, drop_move, &
+                         move_to, move_from, move_value, move_class, way_none, way_ring, way_made
+  use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, is_used
+  use edges, only: loop_depth
+  use a2_lines, only: a2_text, line, put_label, labels, is_empty, distance_behind_data
+  use arm64_instructions, only: word, three, two_reals, three_reals, add_number, set_number, copy, access, access_at, bit_field, &
+                                choose, set_from_condition, x_of_register, place_register, second_register, call_register, &
+                               real_spare
+  implicit none
+  private
+  public :: write_arm64_code
+
+  integer, parameter :: result_register = 19, data_register = 25, frame_register = 26, stack_register = 28     ! t0, t6, t7
+  integer, parameter :: first_kept = 3, second_kept = 5        ! by calls, as numbers of `registers`
+
+  ! Instructions with registers. The bits of the registers and that for 64 bits are added
+  integer(int64), parameter :: i_add = 184549376_int64, i_subtract = 1258291200_int64, i_and = 167772160_int64, &
+                               i_or = 704643072_int64, i_xor = 1241513984_int64
+  integer(int64), parameter :: i_multiply = 453016576_int64, i_multiply_subtract = 453017600_int64, i_divide = 448793600_int64, &
+                               i_divide_unsigned = 448792576_int64, i_left = 448798720_int64, i_right = 448799744_int64, &
+                               i_right_signed = 448800768_int64
+  integer(int64), parameter :: i_compare = 1795162143_int64, i_compare_number = 1895825439_int64, &
+                               i_compare_negative = 822083615_int64
+  integer(int64), parameter :: i_real_copy = 505430016_int64, i_real_negate = 505495552_int64, i_real_root = 505528320_int64, &
+                               i_real_add = 505423872_int64, &
+                               i_real_subtract = 505427968_int64, i_real_multiply = 505415680_int64, &
+                               i_real_divide = 505419776_int64, &
+                               i_real_compare = 505421824_int64, i_real_compare_order = 505421840_int64, &
+                               i_to_64 = 505593856_int64, i_to_32 = 509755392_int64
+  integer(int64), parameter :: i_product_and = 520093696_int64, i_minus_product = 520126464_int64, i_product_minus = 522223616_int64
+  integer(int64), parameter :: i_from_signed = 505544704_int64, i_from_unsigned = 505610240_int64, i_to_signed = 2654470144_int64, &
+                               i_to_unsigned = 2654535680_int64, i_real_zero = 788587520_int64
+  integer(int64), parameter :: i_bits_to_32 = 505872384_int64, i_bits_to_64 = 2657550336_int64, i_bits_from_32 = 505806848_int64, &
+                               i_bits_from_64 = 2657484800_int64
+  integer(int64), parameter :: i_push = 4162817920_int64, i_push_real = 4229926784_int64, i_jump_if = 1409286208_int64, &
+                               i_jump_register = 3592355840_int64, &
+                               i_address_here = 268435456_int64
+  ! Conditions. The last bit turns one round
+  integer, parameter :: if_equal = 0, if_not_equal = 1, if_above_or_same = 2, if_below = 3, if_negative = 4, if_above = 8, &
+                        if_below_or_same = 9, if_greater_or_equal = 10, if_less = 11, if_greater = 12, if_less_or_equal = 13
+
+  integer(int64) :: frame                            ! bytes below t7 for variables, behind them the slots
+  integer :: block_labels                            ! label of block b: block_labels + b
+  integer :: m_base, m_index, m_scale                ! the present place in memory, m_index = -1: none
+  integer(int64) :: m_distance
+  !$omp threadprivate(frame, block_labels, m_base, m_index, m_scale, m_distance)
+
+contains
+
+  subroutine write_arm64_code(table)
+    type(name_table), intent(in) :: table
+    integer(int64) :: bytes
+    integer :: i, b, v
+    frame = 0
+    if (needs_frame()) frame = iand(frame_bytes + 7, -8_int64)
+    bytes = frame + 8*slots
+    if (is_used(first_kept)) bytes = bytes + 8
+    if (is_used(second_kept)) bytes = bytes + 8
+    call line('push t7')
+    call line('stack_to t7')
+    if (bytes > 0) call add_number(stack_register, stack_register, -bytes, 1)
+    call move_kept(0)
+    block_labels = labels
+    labels = labels + block_count
+    call find_goals()
+    do i = 1, order_count
+      b = order(i)
+      if (goal(b) /= b .and. i > 1) cycle
+      call put_label(':', block_labels + b)
+      v = first_of(b)
+      do while (v > 0)
+        if (code_of(v) /= c_phi) call write_value(v, table)
+        v = next_of(v)
+      end do
+      call write_end(b, following(i), table)
+    end do
+  end subroutine write_arm64_code
+
+  subroutine move_kept(kind)                         ! 0: into the frame, 1: back
+    integer, intent(in) :: kind
+    integer(int64) :: place
+    place = -(frame + 8*slots + 8)
+    if (is_used(first_kept)) then
+      call access(8, kind, .false., x_of_register(first_kept), frame_register, place)
+      place = place - 8
+    end if
+    if (is_used(second_kept)) call access(8, kind, .false., x_of_register(second_kept), frame_register, place)
+  end subroutine move_kept
+
+  ! ------ Values in registers. All numbers of registers from here on are their bits in an instruction
+
+  function wide_type(type) result(wide)
+    integer, intent(in) :: type
+    integer :: wide
+    wide = 0
+    if (type_bytes(type) == 8) wide = 1
+  end function wide_type
+
+  function is_real(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = type_is_real(type_of(v))
+  end function is_real
+
+  subroutine move_place(to, from, class)             ! from register to register, 0 to 31 as `registers` counts them
+    integer, intent(in) :: to, from, class
+    integer :: d, n
+    d = x_of_register(to)
+    n = x_of_register(from)
+    if (to == from) return
+    if (to >= 16 .and. from >= 16) then
+      call two_reals(i_real_copy, 1, d, n)
+    else if (to >= 16) then
+      if (class == 1 .or. class == 3) call two_reals(i_bits_to_32, 0, d, n)
+      if (class == 2 .or. class == 4) call two_reals(i_bits_to_64, 0, d, n)
+    else if (from >= 16) then
+      if (class == 1 .or. class == 3) call two_reals(i_bits_from_32, 0, d, n)
+      if (class == 2 .or. class == 4) call two_reals(i_bits_from_64, 0, d, n)
+    else
+      call copy(d, n, 1)
+    end if
+  end subroutine move_place
+
+  subroutine copy_real(d, n)
+    integer, intent(in) :: d, n
+    if (d /= n) call two_reals(i_real_copy, 1, d, n)
+  end subroutine copy_real
+
+  function frame_place(v) result(distance)           ! of the address of a variable or parameter, from t7
+    integer, intent(in) :: v
+    integer(int64) :: distance
+    distance = n_of(v) - frame
+    if (code_of(v) == o_parameter) distance = 16 + 8*a_of(v) + n_of(v)
+  end function frame_place
+
+  subroutine make_again(v, r, table)                 ! writes a constant or an address into a register
+    integer, intent(in) :: v, r
+    type(name_table), intent(in) :: table
+    if (code_of(v) == o_constant) then
+      if (.not. is_real(v)) then
+        call set_number(r, n_of(v), wide_type(type_of(v)))
+      else if (n_of(v) == 0) then
+        call word(i_real_zero + r)
+      else
+        call set_number(second_register, n_of(v), wide_type(type_of(v)))
+        if (type_of(v) == t_f32) call two_reals(i_bits_to_32, 0, r, second_register)
+        if (type_of(v) /= t_f32) call two_reals(i_bits_to_64, 0, r, second_register)
+      end if
+    else if (code_of(v) == o_address .or. code_of(v) == o_procedure_address) then
+      call write_address(v, r, table)
+    else
+      call add_number(r, frame_register, frame_place(v), 1)
+    end if
+  end subroutine make_again
+
+  !> The distance to the name stands behind the instructions. They read it, add it to the address behind it and jump over it
+  subroutine write_address(v, r, table)
+    integer, intent(in) :: v, r
+    type(name_table), intent(in) :: table
+    integer(int64) :: more
+    more = n_of(v)
+    call word(i_address_here + 160 + r)              ! adr r, behind the distance
+    call access(4, 2, .false., second_register, r, -4_int64)
+    call three(i_add, 1, r, r, second_register)
+    call word(335544322_int64)                             ! b behind the distance
+    call put_byte_to(a2_text, 62)                    ! >
+    if (is_empty(a_of(v))) then
+      call put_text(a2_text, 'data_end')
+      more = more + distance_behind_data(a_of(v))
+    else
+      call put_name(a2_text, table, a_of(v))
+    end if
+    call put_byte_to(a2_text, 10)
+    if (code_of(v) == o_address) call three(i_add, 1, r, r, data_register)
+    call add_number(r, r, more, 1)
+  end subroutine write_address
+
+  function fetch(v, spare, table) result(r)          ! the register of v. Without one it comes into the spare one
+    integer, intent(in) :: v, spare
+    type(name_table), intent(in) :: table
+    integer :: r
+    r = spare
+    if (is_made_again(v)) then
+      call make_again(v, r, table)
+      return
+    end if
+    if (register_of(v) >= 0) then
+      r = x_of_register(register_of(v))
+      return
+    end if
+    if (slot_of(v) == 0) call make_again(v, r, table)
+    if (slot_of(v) > 0) call move_slot(1, is_real(v), r, slot_of(v))
+  end function fetch
+
+  function fetch_folded(v, spare, table) result(r)   ! also if the operation shall read it from memory, which none can here
+    integer, intent(in) :: v, spare
+    type(name_table), intent(in) :: table
+    integer :: r
+    if (is_folded(v)) then
+      call find_memory(v, table)
+      r = spare
+      call access_place((type_of(v)), 1, r)
+    else
+      r = fetch(v, spare, table)
+    end if
+  end function fetch_folded
+
+  subroutine move_slot(kind, on_real, r, s)          ! kind 0: store, 1: load
+    integer, intent(in) :: kind, r, s
+    logical, intent(in) :: on_real
+    call access(8, kind, on_real, r, frame_register, -(frame + 8*s))
+  end subroutine move_slot
+
+  function home(v) result(r)                         ! where the result v comes, a spare one if it stands in memory
+    integer, intent(in) :: v
+    integer :: r
+    r = 0
+    if (register_of(v) >= 0) r = x_of_register(register_of(v))
+  end function home
+
+  subroutine settle(v)
+    integer, intent(in) :: v
+    if (register_of(v) >= 0 .or. slot_of(v) == 0) return
+    call move_slot(0, is_real(v), home(v), slot_of(v))
+  end subroutine settle
+
+  subroutine wrap(type, r)                           ! 8 and 16 bits stand with their sign in 32
+    integer, intent(in) :: type, r
+    if (type_bytes(type) < 4) call bit_field(type_is_signed(type), 0, r, r, 0, 8*type_bytes(type) - 1)
+  end subroutine wrap
+
+  subroutine widen(type, to, from)                   ! to 64 bits, as parameters and results are given
+    integer, intent(in) :: type, to, from
+    if (type_bytes(type) == 8) then
+      call copy(to, from, 1)
+    else if (type_is_signed(type)) then
+      call bit_field(.true., 1, to, from, 0, 31)
+    else
+      call three(i_or, 0, to, 31, from)              ! clears the upper half, also if both are one register
+    end if
+  end subroutine widen
+
+  ! ------ Operations
+
+  subroutine write_value(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: code, x
+    code = code_of(v)
+    if (is_folded(v)) return
+    select case (code)
+    case (o_store)
+      x = fetch((y_of(v)), 0, table)
+      call find_memory(v, table)
+      call access_place((type_of(v)), 0, x)
+      return
+    case (o_call, o_call_address)
+      call write_call(v, table)
+      return
+    case (o_copy_memory)
+      call write_copy(v, table)
+      return
+    case (o_clear_memory)
+      call write_clear(v, table)
+      return
+    end select
+    if (.not. needs_place(v)) return
+    if (register_of(v) < 0 .and. slot_of(v) == 0) return       ! made at each use
+    select case (code)
+    case (o_constant, o_address, o_procedure_address)
+      call make_again(v, home(v), table)
+    case (o_load)
+      call write_load(v, table)
+    case (o_convert)
+      call write_convert(v, table)
+    case (c_bits)
+      call write_bits(v, table)
+    case (c_select)
+      call write_choice(v, table)
+    case (c_fused)
+      call write_fused(v, table)
+    case (o_negate, o_square_root)
+      call write_single(v, table)
+    case default
+      if (code >= o_equal .and. code <= o_greater_equal) then
+        call write_comparison(v, table)
+      else if (is_real(v)) then
+        call write_real(v, table)
+      else
+        call write_whole(v, table)
+      end if
+    end select
+    call settle(v)
+  end subroutine write_value
+
+  subroutine find_memory(v, table)                   ! of a load or store. Spare: x1 and x2
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: x
+    x = x_of(v)
+    m_distance = n_of(v)
+    if ((code_of(x) == o_local .or. code_of(x) == o_parameter)) then
+      m_base = frame_register
+      m_distance = m_distance + frame_place(x)
+    else
+      m_base = fetch(x, 1, table)
+    end if
+    m_index = -1
+    if (index_of(v) > 0) m_index = fetch((index_of(v)), 2, table)
+    m_scale = scale_of(v)
+  end subroutine find_memory
+
+  subroutine access_place(type, kind, r)             ! 0: store, 1: load
+    integer, intent(in) :: type, kind, r
+    integer :: bytes, way
+    logical :: on_real
+    bytes = type_bytes(type)
+    on_real = type_is_real(type)
+    way = kind
+    if (kind == 1 .and. bytes < 4 .and. type_is_signed(type)) way = 3
+    if (m_index < 0) then
+      call access(bytes, way, on_real, r, m_base, m_distance)
+    else if (m_distance == 0 .and. (m_scale == 1 .or. m_scale == bytes)) then
+      call access_at(bytes, way, on_real, r, m_base, m_index, m_scale > 1)
+    else
+      call three(i_add + 1024*power_of(int(m_scale, int64)), 1, place_register, m_base, m_index)
+      call access(bytes, way, on_real, r, place_register, m_distance)
+    end if
+  end subroutine access_place
+
+  subroutine write_load(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    call find_memory(v, table)
+    if (a_of(v) == 0) then
+      call access_place((type_of(v)), 1, home(v))
+    else                                             ! with the widening behind it
+      call access_place((a_of(v)), 1, home(v))
+      if (type_bytes(type_of(v)) == 8) call widen((a_of(v)), home(v), home(v))
+    end if
+  end subroutine write_load
+
+  subroutine write_whole(v, table)                   ! an operation with two integers
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: code, type, wide, d, x, y, bits
+    integer(int64) :: n
+    code = code_of(v)
+    type = type_of(v)
+    wide = wide_type(type)
+    bits = 32 + 32*wide
+    d = home(v)
+    y = y_of(v)
+    x = fetch((x_of(v)), 0, table)
+    if (is_constant(y)) then
+      n = n_of(y)
+      select case (code)
+      case (o_add)
+        call add_number(d, x, n, wide)
+        call wrap(type, d)
+        return
+      case (o_subtract)
+        if (n > -4611686018427387904_int64) then
+          call add_number(d, x, -n, wide)
+          call wrap(type, d)
+          return
+        end if
+      case (o_multiply)
+        if (power_of(n) >= 0) then
+          call shift_left(wide, d, x, power_of(n))
+          call wrap(type, d)
+          return
+        end if
+      case (o_and)
+        if (n < 9223372036854775807_int64) then
+          if (power_of(n + 1) > 0) then              ! the low bits
+            call bit_field(.false., wide, d, x, 0, power_of(n + 1) - 1)
+            return
+          end if
+        end if
+      case (o_shift_left)
+        if (n >= 0 .and. n < bits) then
+          call shift_left(wide, d, x, int(n))
+          call wrap(type, d)
+          return
+        end if
+      case (o_shift_right)
+        if (n >= 0 .and. n < bits) then
+          call bit_field(type_is_signed(type), wide, d, x, int(n), bits - 1)
+          return
+        end if
+      end select
+    end if
+    y = fetch_folded(y, 1, table)
+    select case (code)
+    case (o_add)
+      call three(i_add, wide, d, x, y)
+    case (o_subtract)
+      call three(i_subtract, wide, d, x, y)
+    case (o_multiply)
+      call three(i_multiply, wide, d, x, y)
+    case (o_and)
+      call three(i_and, wide, d, x, y)
+      return
+    case (o_or)
+      call three(i_or, wide, d, x, y)
+      return
+    case (o_xor)
+      call three(i_xor, wide, d, x, y)
+      return
+    case (o_divide, o_remainder)
+      if (type_is_signed(type)) call three(i_divide, wide, second_register, x, y)
+      if (.not. type_is_signed(type)) call three(i_divide_unsigned, wide, second_register, x, y)
+      if (code == o_divide) call copy(d, second_register, wide)
+      if (code == o_remainder) call three(i_multiply_subtract + 1024*x, wide, d, second_register, y)
+    case (o_shift_left)                              ! with 64 bits, so a shift by 32 gives 0
+      call three(i_left, 1, d, x, y)
+    case default
+      if (wide == 0) then
+        call widen(type, second_register, x)
+        x = second_register
+      end if
+      if (type_is_signed(type)) call three(i_right_signed, 1, d, x, y)
+      if (.not. type_is_signed(type)) call three(i_right, 1, d, x, y)
+      return
+    end select
+    call wrap(type, d)
+  end subroutine write_whole
+
+  subroutine shift_left(wide, d, x, n)
+    integer, intent(in) :: wide, d, x, n
+    integer :: bits
+    bits = 32 + 32*wide
+    call bit_field(.false., wide, d, x, mod(bits - n, bits), bits - 1 - n)
+  end subroutine shift_left
+
+  subroutine write_single(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: d, x, wide
+    d = home(v)
+    x = fetch((x_of(v)), 0, table)
+    wide = wide_type(type_of(v))
+    if (code_of(v) == o_square_root) then
+      call two_reals(i_real_root, wide, d, x)
+    else if (is_real(v)) then
+      call two_reals(i_real_negate, wide, d, x)
+    else
+      call three(i_subtract, wide, d, 31, x)
+      call wrap((type_of(v)), d)
+    end if
+  end subroutine write_single
+
+  subroutine write_real(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: x, y, d
+    integer(int64) :: code
+    code = i_real_add
+    if (code_of(v) == o_multiply) code = i_real_multiply
+    if (code_of(v) == o_subtract) code = i_real_subtract
+    if (code_of(v) == o_divide) code = i_real_divide
+    d = home(v)
+    x = fetch((x_of(v)), 0, table)
+    y = fetch_folded((y_of(v)), 1, table)
+    call three_reals(code, wide_type(type_of(v)), d, x, y)
+  end subroutine write_real
+
+  subroutine write_fused(v, table)                   ! n = 0: x*y + z, 1: z - x*y, 2: x*y - z, with one rounding
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: x, y, z
+    integer(int64) :: code
+    x = fetch((x_of(v)), 0, table)
+    y = fetch_folded((y_of(v)), 1, table)
+    z = fetch_folded((z_of(v)), real_spare, table)
+    code = i_product_and
+    if (n_of(v) == 1) code = i_minus_product
+    if (n_of(v) == 2) code = i_product_minus
+    call three_reals(code + 1024*z, wide_type(type_of(v)), home(v), x, y)
+  end subroutine write_fused
+
+  subroutine write_bits(v, table)                    ! the same bits as another type
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: x, d, wide
+    x = fetch((x_of(v)), 0, table)
+    d = home(v)
+    wide = wide_type(type_of(v))
+    if (is_real(v) .and. is_real(x_of(v))) then
+      call copy_real(d, x)
+    else if (is_real(v)) then
+      if (wide == 0) call two_reals(i_bits_to_32, 0, d, x)
+      if (wide == 1) call two_reals(i_bits_to_64, 0, d, x)
+    else if (is_real(x_of(v))) then
+      if (wide == 0) call two_reals(i_bits_from_32, 0, d, x)
+      if (wide == 1) call two_reals(i_bits_from_64, 0, d, x)
+    else
+      call copy(d, x, wide)
+    end if
+  end subroutine write_bits
+
+  ! ------ Comparisons
+
+  subroutine write_flags(v, condition, table)
+    integer, intent(in) :: v
+    integer, intent(out) :: condition
+    type(name_table), intent(in) :: table
+    integer :: code, type, x, y, wide
+    code = code_of(v)
+    type = a_of(v)
+    wide = wide_type(type)
+    x = fetch((x_of(v)), 0, table)
+    y = y_of(v)
+    if (type_is_real(type)) then                     ! numbers that cannot be compared are only not equal
+      y = fetch(y, 1, table)
+      if (code == o_equal .or. code == o_not_equal) call three_reals(i_real_compare, wide, 0, x, y)
+      if (code /= o_equal .and. code /= o_not_equal) call three_reals(i_real_compare_order, wide, 0, x, y)
+      condition = if_equal
+      if (code == o_not_equal) condition = if_not_equal
+      if (code == o_less) condition = if_negative
+      if (code == o_less_equal) condition = if_below_or_same
+      if (code == o_greater) condition = if_greater
+      if (code == o_greater_equal) condition = if_greater_or_equal
+      return
+    end if
+    call compare_whole(wide, x, y, table)
+    condition = if_equal
+    if (code == o_not_equal) condition = if_not_equal
+    if (type == t_u32 .or. type == t_u64) then
+      if (code == o_less) condition = if_below
+      if (code == o_less_equal) condition = if_below_or_same
+      if (code == o_greater) condition = if_above
+      if (code == o_greater_equal) condition = if_above_or_same
+    else
+      if (code == o_less) condition = if_less
+      if (code == o_less_equal) condition = if_less_or_equal
+      if (code == o_greater) condition = if_greater
+      if (code == o_greater_equal) condition = if_greater_or_equal
+    end if
+  end subroutine write_flags
+
+  subroutine compare_whole(wide, x, v, table)        ! register x and the value v
+    integer, intent(in) :: wide, x, v
+    type(name_table), intent(in) :: table
+    if (is_constant(v)) then
+      call compare_number(wide, x, n_of(v))
+    else
+      call three(i_compare, wide, 0, x, fetch(v, 1, table))
+    end if
+  end subroutine compare_whole
+
+  subroutine compare_number(wide, x, n)
+    integer, intent(in) :: wide, x
+    integer(int64), intent(in) :: n
+    if (n >= 0 .and. n < 4096) then
+      call three(i_compare_number + 1024*n, wide, 0, x, 0)
+    else if (n < 0 .and. n > -4096) then
+      call three(i_compare_negative - 1024*n, wide, 0, x, 0)
+    else
+      call set_number(second_register, n, wide)
+      call three(i_compare, wide, 0, x, second_register)
+    end if
+  end subroutine compare_number
+
+  subroutine write_comparison(v, table)              ! 1 or 0
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: condition
+    call write_flags(v, condition, table)
+    call set_from_condition(home(v), condition)
+  end subroutine write_comparison
+
+  subroutine write_choice(v, table)                  ! no load and no number changes the flags
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: condition, x, y, z
+    z = z_of(v)
+    if (is_folded(z)) then
+      call write_flags(z, condition, table)
+    else
+      call compare_number(0, fetch(z, 0, table), 0_int64)
+      condition = if_not_equal
+    end if
+    x = fetch((x_of(v)), 0, table)
+    y = fetch((y_of(v)), 1, table)
+    call choose(wide_type(type_of(v)), home(v), x, y, condition)
+  end subroutine write_choice
+
+  ! ------ Conversions
+
+  subroutine write_convert(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: from, to, d, x
+    from = a_of(v)
+    to = type_of(v)
+    d = home(v)
+    x = fetch((x_of(v)), 0, table)
+    if (type_is_real(from) .and. type_is_real(to)) then
+      if (from == to) call copy_real(d, x)
+      if (from == t_f32 .and. to /= t_f32) call two_reals(i_to_64, 0, d, x)
+      if (from /= t_f32 .and. to == t_f32) call two_reals(i_to_32, 0, d, x)
+    else if (type_is_real(to)) then
+      if (type_is_signed(from)) call three(i_from_signed + 4194304*wide_type(to), wide_type(from), d, x, 0)
+      if (.not. type_is_signed(from)) call three(i_from_unsigned + 4194304*wide_type(to), wide_type(from), d, x, 0)
+    else if (type_is_real(from)) then                ! with 64 bits, of which a shorter type takes the low ones
+      if (to == t_u64) call two_reals(i_to_unsigned, wide_type(from), d, x)
+      if (to /= t_u64) call two_reals(i_to_signed, wide_type(from), d, x)
+      call wrap(to, d)
+    else if (type_bytes(to) == 8) then
+      call widen(from, d, x)
+    else
+      call copy(d, x, 0)
+      call wrap(to, d)
+    end if
+  end subroutine write_convert
+
+  ! ------ Calls and memory
+
+  subroutine write_call(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: k
+    do k = x_of(v), x_of(v) + y_of(v) - 1
+      call push_argument((operand(k)), table)
+    end do
+    if (code_of(v) == o_call_address) then
+      k = fetch((z_of(v)), call_register, table)
+      call word(i_address_here + 96 + 9)             ! adr x9, behind the jump
+      call word(i_push + 9)
+      call word(i_jump_register + 32*k)
+    else
+      call put_text(a2_text, 'call ')
+      call put_name(a2_text, table, a_of(v))
+      call put_byte_to(a2_text, 10)
+    end if
+    if (y_of(v) > 0) call add_number(stack_register, stack_register, 8_int64*y_of(v), 1)
+    if (type_of(v) == t_none) return
+    if (register_of(v) >= 0) call move_place(register_of(v), 8, class_of(type_of(v)))
+    if (slot_of(v) > 0) call move_slot(0, .false., result_register, slot_of(v))
+  end subroutine write_call
+
+  subroutine push_argument(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: r
+    r = fetch(v, 0, table)
+    if (is_real(v)) then
+      call word(i_push_real + r)
+      return
+    end if
+    if (type_bytes(type_of(v)) < 8) then
+      call widen((type_of(v)), 0, r)
+      r = 0
+    end if
+    call word(i_push + r)
+  end subroutine push_argument
+
+  subroutine write_copy(v, table)                    ! lowest byte first
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: to, from, count, zeros
+    integer(int64) :: at, bytes
+    integer :: step
+    if (is_constant(z_of(v))) then
+      bytes = n_of(z_of(v))
+      if (bytes <= 128) then
+        if (bytes <= 0) return
+        to = fetch((x_of(v)), 0, table)
+        from = fetch((y_of(v)), 1, table)
+        at = 0
+        do while (at < bytes)
+          step = step_of(bytes - at)
+          call access(step, 1, .true., 0, from, at)
+          call access(step, 0, .true., 0, to, at)
+          at = at + step
+        end do
+        return
+      end if
+    end if
+    count = fetch((z_of(v)), 1, table)
+    to = fetch((x_of(v)), 0, table)
+    from = fetch((y_of(v)), 2, table)
+    call copy(1, count, 1)
+    call copy(0, to, 1)
+    call copy(2, from, 1)
+    call word(4043341857_int64)                             ! subs x1, x1, 32. b.lo behind the loop
+    call word(1409286307_int64)
+    call word(2898330688_int64)                             ! ldp q0, q1, [x2], 32. stp q0, q1, [x0], 32
+    call word(2894136320_int64)
+    call word(4043341857_int64)                             ! subs x1, x1, 32. b.hs to the loop
+    call word(1426063266_int64)
+    zeros = known_zeros((z_of(v)))
+    if (zeros < 5) call copy_rest(4, 1019282496_int64, 1015088128_int64)     ! ldr q0, [x2], 16. str q0, [x0], 16, and so on
+    if (zeros < 4) call copy_rest(3, 4232086592_int64, 4227892224_int64)
+    if (zeros < 3) call copy_rest(2, 3158328384_int64, 3154134016_int64)
+    if (zeros < 2) call copy_rest(1, 2084578368_int64, 2080384000_int64)
+    if (zeros < 1) call copy_rest(0, 1010832448_int64, 1006638080_int64)
+  end subroutine write_copy
+
+  subroutine copy_rest(bit, load, store)             ! if this bit of the count is set
+    integer, intent(in) :: bit
+    integer(int64), intent(in) :: load, store
+    call word(905969761_int64 + 524288_int64*bit)          ! tbz x1, bit, behind the two
+    call word(load)
+    call word(store)
+  end subroutine copy_rest
+
+  function step_of(bytes) result(step)               ! as many bytes as one instruction can move
+    integer(int64), intent(in) :: bytes
+    integer :: step
+    step = 1
+    if (bytes >= 2) step = 2
+    if (bytes >= 4) step = 4
+    if (bytes >= 8) step = 8
+    if (bytes >= 16) step = 16
+  end function step_of
+
+  subroutine write_clear(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: to, count, step, zeros
+    integer(int64) :: at, bytes
+    if (is_constant(y_of(v))) then
+      bytes = n_of(y_of(v))
+      if (bytes <= 128) then
+        if (bytes <= 0) return
+        to = fetch((x_of(v)), 0, table)
+        call word(1862329344_int64)                         ! movi v0.2d, 0
+        at = 0
+        do while (at < bytes)
+          step = step_of(bytes - at)
+          call access(step, 0, .true., 0, to, at)
+          at = at + step
+        end do
+        return
+      end if
+    end if
+    count = fetch((y_of(v)), 1, table)
+    to = fetch((x_of(v)), 0, table)
+    call copy(1, count, 1)
+    call copy(0, to, 1)
+    call word(1862329344_int64)
+    call word(4043341857_int64)                             ! subs x1, x1, 32. b.lo behind the loop
+    call word(1409286275_int64)
+    call word(2894135296_int64)                             ! stp q0, q0, [x0], 32
+    call word(4043341857_int64)
+    call word(1426063298_int64)                             ! b.hs to the loop
+    zeros = known_zeros((y_of(v)))
+    if (zeros < 5) call clear_rest(4, 1015088128_int64)
+    if (zeros < 4) call clear_rest(3, 4227892224_int64)
+    if (zeros < 3) call clear_rest(2, 3154134016_int64)
+    if (zeros < 2) call clear_rest(1, 2080384000_int64)
+    if (zeros < 1) call clear_rest(0, 1006638080_int64)
+  end subroutine write_clear
+
+  subroutine clear_rest(bit, store)
+    integer, intent(in) :: bit
+    integer(int64), intent(in) :: store
+    call word(905969729_int64 + 524288_int64*bit)          ! tbz x1, bit, behind the next
+    call word(store)
+  end subroutine clear_rest
+
+  ! ------ Ends of blocks
+
+  subroutine jump_to(b)
+    integer, intent(in) :: b
+    call put_label('jump ', block_labels + goal(b))
+  end subroutine jump_to
+
+  subroutine jump_on(condition, label)               ! the opposite condition jumps over the jump, which reaches farther
+    integer, intent(in) :: condition, label
+    call word(i_jump_if + ieor(condition, 1))
+    call put_label('jump ', label)
+  end subroutine jump_on
+
+  subroutine write_end(b, next, table)
+    integer, intent(in) :: b, next
+    type(name_table), intent(in) :: table
+    integer :: v, r, condition, first, second
+    v = end_value(b)
+    select case (end_kind(b))
+    case (e_jump)
+      call list_moves(b, (to_1(b)))
+      call write_moves(table)
+      if (goal(to_1(b)) /= next) call jump_to((to_1(b)))
+    case (e_return)
+      if (v > 0) then
+        r = fetch(v, 0, table)
+        if (end_type(b) == t_f32) then
+          call two_reals(i_bits_from_32, 0, result_register, r)
+        else if (type_is_real(end_type(b))) then
+          call two_reals(i_bits_from_64, 0, result_register, r)
+        else
+          call widen((end_type(b)), result_register, r)
+        end if
+      end if
+      call move_kept(1)
+      call line('stack_from t7')
+      call line('pop t7')
+      call line('return')
+    case (e_branch)
+      first = to_1(b)
+      second = to_2(b)
+      if (is_folded(v)) then
+        call write_flags(v, condition, table)
+      else
+        call compare_number(0, fetch(v, 0, table), 0_int64)
+        condition = if_not_equal
+      end if
+      if (goal(first) == next) then
+        call jump_on(ieor(condition, 1), block_labels + goal(second))
+      else if (goal(second) /= next .and. loop_depth(goal(second)) > loop_depth(goal(first))) then
+        call jump_on(ieor(condition, 1), block_labels + goal(second))
+        call jump_to(first)
+      else
+        call jump_on(condition, block_labels + goal(first))
+        if (goal(second) /= next) call jump_to(second)
+      end if
+    case (e_switch)
+      r = fetch(v, 0, table)
+      if (class_of(type_of(v)) == 1) then
+        call widen((type_of(v)), 0, r)
+        r = 0
+      end if
+      call search_case((case_first(b)), case_first(b) + case_count(b) - 1, r, (to_1(b)))
+    end select
+  end subroutine write_end
+
+  recursive subroutine search_case(first, last, r, none)       ! the cases stand in the order of their numbers
+    integer, intent(in) :: first, last, r, none
+    integer :: i, middle, lower
+    if (last - first < 4) then
+      do i = first, last
+        call compare_number(1, r, (case_number(i)))
+        call jump_on(if_equal, block_labels + goal(case_to(i)))
+      end do
+      call jump_to(none)
+    else
+      middle = (first + last)/2
+      labels = labels + 1
+      lower = labels
+      call compare_number(1, r, (case_number(middle)))
+      call jump_on(if_less, lower)
+      call search_case(middle, last, r, none)
+      call put_label(':', lower)
+      call search_case(first, middle - 1, r, none)
+    end if
+  end subroutine search_case
+
+  ! ------ Moves at the end of a block, see code_layout.f90
+
+  subroutine write_moves(table)
+    type(name_table), intent(in) :: table
+    integer :: k, way, spare, r, to
+    logical :: on_real
+    do
+      call next_move(k, way)
+      if (way == way_none) return
+      on_real = move_class(k) > 2
+      if (way == way_ring) then
+        spare = 0
+        if (move_from(k) >= 16 .and. move_from(k) < 32) spare = 16
+        call move((spare), (move_from(k)), (move_class(k)))
+        move_from(k) = spare
+        cycle
+      end if
+      if (way == way_made) then
+        to = move_to(k)
+        r = 0
+        if (to < 32) r = x_of_register(to)
+        call make_again((move_value(k)), r, table)
+        if (to >= 32) call move_slot(0, on_real, r, to - 32)
+      else
+        call move((move_to(k)), (move_from(k)), (move_class(k)))
+      end if
+      call drop_move(k)
+    end do
+  end subroutine write_moves
+
+  subroutine move(to, from, class)                   ! places: registers, or 32 + slot
+    integer, intent(in) :: to, from, class
+    if (to < 32 .and. from < 32) then
+      call move_place(to, from, class)
+    else if (to < 32) then
+      call move_slot(1, to >= 16, x_of_register(to), from - 32)
+    else if (from < 32) then
+      call move_slot(0, from >= 16, x_of_register(from), to - 32)
+    else
+      call move_slot(1, .false., 1, from - 32)
+      call move_slot(0, .false., 1, to - 32)
+    end if
+  end subroutine move
+
+end module arm64_code

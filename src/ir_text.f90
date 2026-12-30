@@ -4,6 +4,7 @@ module ir_text
   use buffers, only: buffer, open_buffer, put_byte_to, put_text, put_decimal
   use names, only: name_table, enter_name, put_name
   use ir, only: code_list, add_operation, operation_count, operation_name, operation_form, type_count, type_name, t_none
+  use processor, only: is_arm64
   implicit none
   private
   public :: write_ir, read_ir
@@ -95,6 +96,13 @@ contains
     call next_word(line, first, last)
     if (last < first) return
     correct = .false.
+    if (is_word(line, first, last, 'target')) then
+      call next_word(line, first, last)
+      if (last < first) return
+      is_arm64 = is_word(line, first, last, 'aarch64')
+      correct = is_arm64 .or. is_word(line, first, last, 'x86_64')
+      return
+    end if
     code = 0
     do i = 1, operation_count
       if (is_word(line, first, last, operation_name(i))) code = i

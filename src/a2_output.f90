@@ -10,6 +10,7 @@ module a2_output
   use a2_lines, only: a2_text, makes_object, label_base, line, empty_place, foreign_name, foreign_count, foreign_rows, &
                       procedure_number, is_empty, foreign_number
   use values, only: open_inlining, close_inlining, is_ready_for_threads
+  use processor, only: is_arm64
   use optimiser, only: write_procedure
   implicit none
   private
@@ -221,11 +222,19 @@ contains
 
   subroutine put_zeros(count)
     integer(int64), intent(in) :: count
-    if (count == 0) return
+    integer(int64) :: left
+    left = count
+    do while (is_arm64 .and. left > 0 .and. mod(data_bytes, 4_int64) /= 0)     ! A2 has the statement at multiples of 4 only
+      call put_text(data_text, '00 ')
+      data_bytes = data_bytes + 1
+      left = left - 1
+    end do
+    if (left < count) call put_byte_to(data_text, 10)
+    if (left == 0) return
     call put_text(data_text, 'zeros ')
-    call put_hexadecimal(data_text, count, 0)
+    call put_hexadecimal(data_text, left, 0)
     call put_byte_to(data_text, 10)
-    data_bytes = data_bytes + count
+    data_bytes = data_bytes + left
   end subroutine put_zeros
 
   subroutine write_data(op, table)
@@ -236,6 +245,7 @@ contains
     select case (op%code)
     case (o_data)
       call align(op%n)
+      if (is_arm64) call align(4_int64)              ! as A2 does with each name
       call put_text(data_text, ':')
       call put_name(data_text, table, op%a)
     case (o_zeros)

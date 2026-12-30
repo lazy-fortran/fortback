@@ -11,6 +11,7 @@ module values
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
                 o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere, o_shared, &
                 o_any_order, o_pure, o_candidate
+  use processor, only: is_arm64
   implicit none
   private
   public :: stands_before
@@ -635,7 +636,7 @@ contains
     case (o_pure)
       call note_pure(list, i)
     case (o_vectors)
-      if (level == 0) wide_name = list%op(i)%a
+      if (level == 0 .and. .not. is_arm64) wide_name = list%op(i)%a      ! it asks for AVX2
     case (o_fence)
       v = add_value(code, t_none, 0, 0, 0_int64)
     case (o_mark, o_take, o_release)
@@ -790,7 +791,7 @@ contains
     type(code_list), intent(in) :: list
     integer, intent(in) :: i
     integer :: k
-    if (list%op(i)%n == 0) return
+    if (list%op(i)%n == 0 .or. is_arm64) return       ! those forms are written for x86-64
     k = i + 1
     do while (list%op(k)%code == o_pure)
       k = k + 1
