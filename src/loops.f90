@@ -16,7 +16,7 @@ module loops
                    replace_successor, find_blocks_before, find_dominators, find_loops
   implicit none
   private
-  public :: unroll_short_loops, open_loops, move_out_of_loops, widen_counters, front_of, is_in_loop
+  public :: unroll_short_loops, open_loops, move_out_of_loops, widen_counters, front_of, is_in_loop, is_outside
 
   integer, allocatable :: front(:)                   ! for the first block of a loop: the block in front, which leads only to it
   integer, allocatable :: outside(:)

@@ -11,11 +11,12 @@ module machine_code
   use values, only: grow_long, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, operand_from, &
                     block_count, first_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
                     case_to, order, order_count, frame_bytes, class_of, lanes_of, wide_name, c_splat, c_reduce, c_wide, c_quiet, &
-                    is_constant, is_short, grow, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return
+                    wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return
   use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, uses_rbx, uses_rbp
+  use edges, only: successors, successor
   use a2_lines, only: a2_text, line, put_label, labels, write_address
   use instructions, only: m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
-                          place_bytes, at_place, with_memory
+                          place_bytes, at_place, with_memory, is_wide_now
   use wide_code, only: scratch, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, wide_shift, &
                        wide_compare, wide_select, wide_convert, wide_load_some, wide_store_some, wide_bits, &
                        wide_multiply_long
@@ -28,6 +29,7 @@ module machine_code
   integer(int64) :: frame                            ! bytes below r15 for variables, behind them the slots
   integer :: block_labels                            ! label of block b: block_labels + b
   integer, allocatable :: goal(:)                    ! where a jump to a block leads, behind blocks without any instruction
+  integer, allocatable :: begins_wide(:)             ! 1: the upper halves of the registers are in use where the block begins
   integer :: numbers                                 ! real constants that stand behind the procedure
   integer(int64), allocatable :: number_of(:)
   integer, allocatable :: number_bytes_of(:), number_label(:)
@@ -54,23 +56,58 @@ contains
     block_labels = labels
     labels = labels + block_count
     call find_goals()
+    call find_wide_blocks()
     do i = 1, order_count
       b = order(i)
       if (goal(b) /= b .and. i > 1) cycle
       call put_label(':', block_labels + b)
+      is_wide_now = begins_wide(b) == 1
       v = first_of(b)
       do while (v > 0)
+        if (lanes_of(v) > 0) is_wide_now = .true.
         if (code_of(v) /= c_phi) call write_value(v, table)
+        if (code_of(v) == c_quiet) is_wide_now = .false.
         v = next_of(v)
       end do
       call write_end(b, following(i), table)
     end do
+    is_wide_now = .false.
     do i = 1, numbers
       call put_label(':', number_label(i))
       call number_bytes(number_of(i), number_bytes_of(i))
       call end_line()
     end do
   end subroutine write_machine_code
+
+  ! Where a block begins while the upper halves of the registers are in use: from the first operation with lanes to c_quiet
+  subroutine find_wide_blocks()
+    integer :: i, b, v, k, ends_wide
+    logical :: is_changed
+    call grow(begins_wide, block_count + 1)
+    do i = 1, block_count
+      begins_wide(i) = 0
+    end do
+    is_changed = wide_used
+    do while (is_changed)
+      is_changed = .false.
+      do i = 1, order_count
+        b = order(i)
+        ends_wide = begins_wide(b)
+        v = first_of(b)
+        do while (v > 0)
+          if (lanes_of(v) > 0) ends_wide = 1
+          if (code_of(v) == c_quiet) ends_wide = 0
+          v = next_of(v)
+        end do
+        if (ends_wide == 0) cycle
+        do k = 1, successors(b)
+          if (begins_wide(successor(b, k)) == 1) cycle
+          begins_wide(successor(b, k)) = 1
+          is_changed = .true.
+        end do
+      end do
+    end do
+  end subroutine find_wide_blocks
 
   ! ------ Real constants, which an instruction reads from behind the procedure
 

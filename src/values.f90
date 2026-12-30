@@ -24,7 +24,7 @@ module values
   public :: returns_twice, order, order_count, is_reached, variables, variable_offset, variable_bytes, own_bytes, &
             frame_bytes
   public :: open_inlining, close_inlining, read_procedure, make_value, link_last, link_first, link_before, unlink, &
-            final_value, new_block, grow, grow_long, only_variable_at
+            final_value, new_block, grow, grow_long, only_variable_at, whole_type
   public :: fact_of, fact_scope, fact_object, fact_outside, fact_base, fact_bytes, scope_start, joined_to, final_block
   public :: s_all, s_own, s_nothing
   public :: is_pure, has_effect, has_list, resolve, new_operands, class_of, is_commutative, is_constant, is_short
@@ -632,16 +632,6 @@ contains
       second = popped
       x = pop()
       fact = popped
-      if (is_constant(z)) then
-        type = whole_type(n_of(z))
-        if (type /= t_none) then                     ! one number is no block
-          y = add_value(o_load, type, fitted(y, t_u64), 0, 0_int64)
-          fact_of(y) = second
-          v = add_value(o_store, type, fitted(x, t_u64), y, 0_int64)
-          fact_of(v) = fact
-          return
-        end if
-      end if
       v = add_value(code, t_none, x, y, 0_int64)
       z_of(v) = z
       fact_of(v) = fact

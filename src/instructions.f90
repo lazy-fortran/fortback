@@ -5,12 +5,16 @@ module instructions
   use a2_lines, only: a2_text
   implicit none
   private
-  public :: vex_masked
+  public :: vex_masked, is_wide_now
   public :: m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, place_bytes, &
             at_place, with_memory, vex, vex_two, vex_number, vex_place
 
   integer :: m_base, m_index, m_scale                ! the present place in memory, m_index = -1: none
   integer(int64) :: m_distance
+
+  ! The upper halves of the registers with 32 bytes are in use. The older forms of the instructions for single real numbers keep
+  ! them, which costs up to 250 cycles each on Zen 3, so the forms of AVX are written then
+  logical :: is_wide_now = .false.
 
 contains
 
@@ -39,6 +43,10 @@ contains
     integer, intent(in) :: prefix, wide, code, r, x, b
     logical, intent(in) :: is_byte                   ! sil, dil and bpl need the byte 40 in front
     integer :: rex
+    if (is_wide_now .and. code >= 3840 .and. has_wide_form(code - 3840)) then
+      call begin_wide_form(prefix, wide, code - 3840, r, x, b)
+      return
+    end if
     if (prefix > 0) call byte(prefix)
     rex = 8*wide
     if (iand(r, 8) /= 0) rex = rex + 4
@@ -50,6 +58,26 @@ contains
     if (code >= 256) call byte(code/256)
     call byte(iand(code, 255))
   end subroutine begin_code
+
+  function has_wide_form(code) result(answer)        ! 0f + code works with xmm registers
+    integer, intent(in) :: code
+    logical :: answer
+    answer = code == 16 .or. code == 17 .or. (code >= 40 .and. code <= 47) .or. (code >= 80 .and. code <= 95) .or. &
+             code == 110 .or. code == 126 .or. code == 214
+  end function has_wide_form
+
+  subroutine begin_wide_form(prefix, wide, code, r, x, b)
+    integer, intent(in) :: prefix, wide, code, r, x, b
+    integer :: kind, second
+    kind = 0
+    if (prefix == 102) kind = 1
+    if (prefix == 243) kind = 2
+    if (prefix == 242) kind = 3
+    second = 16                                      ! the first operand is also the second one of what calculates with both
+    if (code == 42 .or. (code >= 84 .and. code <= 89) .or. (code >= 92 .and. code <= 95)) second = r
+    if ((code == 81 .or. code == 90) .and. kind >= 2) second = r
+    call vex(1, kind, wide, 0, code, r, second, x, b)
+  end subroutine begin_wide_form
 
   subroutine two(prefix, wide, code, r, m)           ! two registers
     integer, intent(in) :: prefix, wide, code, r, m
