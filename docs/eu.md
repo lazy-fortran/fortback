@@ -3,7 +3,7 @@
 `ir_to_eu` reads the IR of one kernel and writes machine code for the execution units (EU) of generation 9.5, Kaby Lake:
 
 ```sh
-fo exec ir_to_eu < test/kernels/sum.ir > sum.eu
+fo run ir_to_eu < test/kernels/sum.ir > sum.eu
 ```
 
 A kernel is a procedure with the operation `round`, see [ir.md](ir.md). One thread does eight rounds, one in each lane.
