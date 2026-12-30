@@ -1,8 +1,7 @@
 ! Registers for values. Each value is alive in pieces of blocks. Values that phis join get one place if they are never alive
 ! together. The ones that are used most often for the time they need a register choose first, those without one stand in memory.
 !
-! Registers: 0 to 15 as in the instructions of x86-64, 16 to 31 for xmm0 to xmm15. rax, rcx, rdx, xmm0 and xmm1 serve within one
-! operation, rsp, r14 and r15 have their fixed tasks. A call changes all but rbx and rbp.
+! processor.f90 names the registers and those that a call keeps.
 module registers
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_is_real, type_bytes, t_none, t_i32, t_i64, t_u32, t_u64, o_convert, o_constant, o_local, o_parameter, &
@@ -15,10 +14,11 @@ module registers
                     c_wide_call, c_add_subtract, e_branch
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_depth, loop_head, loop_before, successors, &
                    successor
+  use processor, only: registers_count, first_real, most_candidates, whole_register, real_register, is_kept, is_changed_by_copy
   implicit none
   private
   public :: choose_addresses, assign_registers, split_at_loops, register_of, slot_of, slots, is_folded, needs_place, is_made_again
-  public :: uses_rbx, uses_rbp
+  public :: is_used
 
   integer, allocatable :: uses(:)                    ! number of uses of each value
   logical, allocatable :: folded(:)                  ! a comparison that only the end of its block uses
@@ -48,12 +48,11 @@ module registers
   integer :: events
   integer, allocatable :: taken_first(:)             ! for each register and block: parts there
   integer, allocatable :: taken_next(:)
-  integer, parameter :: registers_count = 32, most_in_the_way = 200
-  integer, parameter :: whole_choice(10) = [6, 7, 8, 9, 10, 11, 12, 13, 3, 5]
+  integer, parameter :: most_in_the_way = 200
   integer :: slots
   integer :: marks
   integer, allocatable :: waiting(:), free_at(:), first_place(:), last_place(:), list(:)
-  logical :: uses_rbx, uses_rbp
+  logical :: is_taken(registers_count)               ! by any value of the procedure, for register r at r + 1
 
   integer :: calls, quiet_loops
   integer, allocatable :: calls_at(:), calls_until(:)          ! calls in front of each value, and in front of its last use
@@ -276,6 +275,12 @@ contains
     if (folded(v)) return
     answer = .not. is_made_again(v)
   end function needs_place
+
+  function is_used(r) result(answer)                 ! register r by any value of the procedure
+    integer, intent(in) :: r
+    logical :: answer
+    answer = is_taken(r + 1)
+  end function is_used
 
   function register_of(v) result(r)                  ! -1: none
     integer, intent(in) :: v
@@ -865,8 +870,7 @@ contains
     integer, intent(in) :: w, r
     integer :: p, k
     web_register(w) = r
-    if (r == 3) uses_rbx = .true.
-    if (r == 5) uses_rbp = .true.
+    is_taken(r + 1) = .true.
     p = part_first(w)
     do while (p > 0)
       k = r + 1 + registers_count*(part_block(p) - 1)
@@ -953,7 +957,7 @@ contains
       if (web_register(w) >= 0) cycle
       least = cost(w)
       best = -1
-      do k = 1, 14
+      do k = 1, most_candidates
         r = candidate(w, k)
         if (r < 0) exit
         if (.not. is_allowed(w, r, (meets_call(w)), (meets_copy(w)))) cycle
@@ -975,20 +979,19 @@ contains
     end do
   end subroutine move_others
 
-  function is_in_xmm(v) result(answer)
+  function is_in_real_register(v) result(answer)
     integer, intent(in) :: v
     logical :: answer
     answer = type_is_real(type_of(v)) .or. lanes_of(v) > 0
-  end function is_in_xmm
+  end function is_in_real_register
 
   function candidate(w, k) result(r)                 ! the register to try as number k, -1: no more
     integer, intent(in) :: w, k
     integer :: r
-    r = -1
-    if (is_in_xmm(w)) then
-      if (k < 14 .or. .not. wide_used) r = 17 + k               ! the last one serves operations with several lanes
-    else if (k <= size(whole_choice)) then
-      r = whole_choice(k)
+    if (is_in_real_register(w)) then
+      r = real_register(k, wide_used)
+    else
+      r = whole_register(k)
     end if
   end function candidate
 
@@ -998,10 +1001,10 @@ contains
     logical :: answer
     answer = .false.
     if (r < 0) return
-    if (is_in_xmm(w) .neqv. r >= 16) return
-    if (has_call .and. r /= 3 .and. r /= 5) return
-    if (returns_twice .and. (r == 3 .or. r == 5)) return
-    if (has_copy .and. (r == 6 .or. r == 7)) return
+    if (is_in_real_register(w) .neqv. r >= first_real) return
+    if (has_call .and. .not. is_kept(r)) return
+    if (returns_twice .and. is_kept(r)) return
+    if (has_copy .and. is_changed_by_copy(r)) return
     answer = .true.
   end function is_allowed
 
@@ -1056,7 +1059,7 @@ contains
     end if
     best = -1
     most = -1
-    do k = 1, 14                                     ! one that also suits those that could go on in it
+    do k = 1, most_candidates                                     ! one that also suits those that could go on in it
       r = candidate(w, k)
       if (r < 0) exit
       if (.not. may_have(w, r, has_call, has_copy)) cycle
@@ -1189,8 +1192,9 @@ contains
     do i = 1, registers_count*block_count
       taken_first(i) = 0
     end do
-    uses_rbx = returns_twice                         ! the other return does not bring them back
-    uses_rbp = returns_twice
+    do i = 1, registers_count
+      is_taken(i) = returns_twice .and. is_kept(i - 1)         ! the other return does not bring them back
+    end do
     call find_all_events()
     do i = 1, webs
       call choose_register((ranked(i)))
