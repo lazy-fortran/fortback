@@ -57,7 +57,12 @@ The other compilers serve only as a comparison in measurements.
   - [ ] AVX-512, the level x86-64-v4. Measurements on Zen 5 and Skylake-X decide between 32 and 64 bytes at once.
   - [ ] Costs of instructions for each family of processors, `-mtune`.
   - [ ] Other processors, see below.
-- [ ] A binary pipe form of the IR for compilers outside this program, so no text is parsed.
+- [ ] **Building calls:** `begin_kernel`, `argument`, `add`, `multiply`, `call_function`, `end_kernel` for callers in the same process, such as
+      fortgen. They are the interface, and the form of the IR can change behind them. They also say which values are independent, which arguments
+      share no memory and which need only 32 bits. This replaces the binary form for pipes, see the
+      [design of ffc](https://github.com/lazy-fortran/ffc/blob/main/DESIGN.md#one-library-three-ways-in).
+- [ ] **Code as columns:** `code_list` keeps code, type, name and number of an operation in one record of 24 bytes. As one array
+      for each property, a pass reads only what it needs. Measured first.
 - [ ] `module_output.f90` and `ir_to_module.f90` move here once their dependence on the
       WebAssembly module writer of FortOS is solved.
 - [ ] The IR tests of ffc (`test/ir.py`, `test/ir/`) move here and become Fortran, with the
