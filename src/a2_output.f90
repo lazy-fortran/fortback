@@ -23,6 +23,8 @@ module a2_output
   integer :: procedures                              ! so many are written
 
   ! Several threads share a program with many procedures. Few of them, because a build translates several files at once
+  type(buffer), allocatable :: texts(:), rows(:)     ! of each procedure
+  type(buffer) :: all_text, all_rows                 ! in front of them
   integer, parameter :: most_threads = 8
   integer, parameter :: enough_operations = 20000    ! for a second thread, which takes about 0.1 ms to start
 
@@ -175,9 +177,8 @@ contains
     type(code_list), intent(in) :: list
     integer, intent(in) :: starts(:), ends(:), count
     type(name_table), intent(in) :: table
-    type(buffer), allocatable :: texts(:), rows(:)
-    type(buffer) :: all_text, all_rows
     integer :: i
+    if (allocated(texts)) deallocate (texts, rows)     ! they are empty
     allocate (texts(count), rows(count))
     call move_text(a2_text, all_text)
     call move_text(foreign_rows, all_rows)
@@ -195,7 +196,10 @@ contains
     call move_text(all_rows, foreign_rows)
     do i = 1, count
       call put_buffer(a2_text, texts(i))
+      deallocate (texts(i)%c)
+      if (.not. allocated(rows(i)%c)) cycle
       if (rows(i)%length > 0) call put_buffer(foreign_rows, rows(i))
+      deallocate (rows(i)%c)
     end do
   end subroutine write_together
 
