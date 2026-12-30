@@ -3,7 +3,7 @@
 `ir_to_eu` reads the IR of one kernel and writes machine code for the execution units (EU) of generation 9.5, Kaby Lake:
 
 ```sh
-build/host-ir_to_eu < test/kernels/sum.ir > sum.eu
+fo exec ir_to_eu < test/kernels/sum.ir > sum.eu
 ```
 
 A kernel is a procedure with the operation `round`, see [ir.md](ir.md). One thread does eight rounds, one in each lane.
@@ -38,6 +38,6 @@ run for kernels yet.
 
 ## Tests
 
-`make test` runs the kernels of `test/kernels` in [eu_machine.f90](../test/eu_machine.f90), an interpreter of the instructions they use, and compares all bits
-with loops in Fortran. `make compare-eu IGA=...` lets the assembler of the Intel Graphics Compiler read the machine code and make it again.
+`fo test` runs the kernels of `test/kernels` in [eu_machine.f90](../test/eu_machine.f90), an interpreter of the instructions they use, and compares all bits
+with loops in Fortran. The assembler of the Intel Graphics Compiler can read the machine code: `iga64 -p=9 -d sum.eu -o sum.asm`, and `iga64 -p=9 -a sum.asm` has to make the same bytes again.
 Neither shows what the hardware does.

@@ -126,7 +126,6 @@ G0 needs the proof that rounds are independent, as the vectors of x86-64 do. N1 
 
 - The boundary is the IR. fortback never uses the sources of a front end, and a front end never
   reaches into fortback beyond the IR and its text form.
-- No Python and no Node, in the build, in the tests and in the tools. Tests are Fortran or
-  Makefile recipes that start programs.
+- No Python and no Node, in the build, in the tests and in the tools. fo builds and tests by `fpm.toml`, tests are Fortran.
 - Every output is tested alone, and the halves are tested against each other through the text form.
 - A defect is repaired in the project that causes it.

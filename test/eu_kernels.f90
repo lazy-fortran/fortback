@@ -3,6 +3,7 @@
 program test_eu_kernels
   use, intrinsic :: iso_fortran_env, only: int32, int64, real32
   use eu_machine, only: run_thread, memory, memory_start
+  use translated_files, only: kernel_code
   implicit none
   integer, parameter :: rounds = 29, groups = 4, room = 40
   integer(int32), parameter :: untouched = 1234567
@@ -90,15 +91,9 @@ contains
     character(len=*), intent(in) :: name
     integer(int64), intent(in) :: parameters(:)
     integer, intent(in) :: row
-    character(len=200) :: folder
     integer(int64), allocatable :: code(:)
-    integer :: file, bytes, group, lane
-    call get_command_argument(1, folder)
-    open (newunit=file, file=trim(folder) // '/' // name // '.eu', access='stream', form='unformatted', status='old')
-    inquire (file, size=bytes)
-    allocate (code(bytes/8))
-    read (file) code
-    close (file)
+    integer :: group, lane
+    code = transfer(kernel_code('test/kernels/' // name // '.ir'), code)
     do group = groups - 1, 0, -1                      ! in any order
       call run_thread(code, [int(group, int32), int(row, int32), 0_int32], parameters, &
                       [(8*group + lane < rounds, lane=0, 7)])
