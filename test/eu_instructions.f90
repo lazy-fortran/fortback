@@ -1,12 +1,15 @@
 ! Each form of an EU instruction against the 16 bytes that iga64, the assembler of the Intel Graphics Compiler, makes from the
-! text beside it (platform gen9).
+! text beside it (platform gen9). With the name of a file, all instructions are also written there, for make compare-eu.
 program test_eu_instructions
   use, intrinsic :: iso_fortran_env, only: int64
   use eu_instructions
   implicit none
-  integer :: wrong
+  integer :: wrong, file
+  character(len=200) :: name
   type(eu_instruction) :: i
   wrong = 0
+  call get_command_argument(1, name)
+  if (name /= '') open (newunit=file, file=name, access='stream', form='unformatted', status='replace')
 
   ! (W) mov (8|M0) r2.0<1>:w 0x76543210:v
   i = instruction(eu_mov, lanes_at(2, eu_w), number(int(z'76543210', int64), eu_v))
@@ -153,6 +156,7 @@ contains
     integer(int64), intent(in) :: low, high
     integer(int64) :: a, b
     call encode_instruction(i, a, b)
+    if (name /= '') write (file) a, b
     if (a == low .and. b == high) return
     wrong = wrong + 1
     print '(a,i0,4(1x,z16.16))', 'instruction ', i%code, a, b, low, high

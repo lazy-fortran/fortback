@@ -1,0 +1,107 @@
+! if (a(i) > 0) then; r = a(i)*2; if (k(i) == 3) r = r + 1; else; r = -a(i); end if
+! c(i) = r + merge(x, 0.25, round 1 <= k(i)), and only where k(i) /= 5
+! Parameters: addresses of a, k, c, then real(4) x
+procedure branch 4
+parameter 0
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load f32
+constant f32 0
+greater f32
+if
+local 0
+parameter 0
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load f32
+constant f32 1073741824
+multiply f32
+store f32
+parameter 1
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load i32
+constant i32 3
+equal i32
+if
+local 0
+local 0
+load f32
+constant f32 1065353216
+add f32
+store f32
+end
+else
+local 0
+parameter 0
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load f32
+negate f32
+store f32
+end
+parameter 1
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load i32
+constant i32 5
+equal i32
+constant i32 0
+equal i32
+if
+parameter 2
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+local 0
+load f32
+round 1
+parameter 1
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load i32
+less_equal i32
+if f32
+parameter 3
+load f32
+else
+constant f32 1048576000
+end
+add f32
+store f32
+end
+end_procedure

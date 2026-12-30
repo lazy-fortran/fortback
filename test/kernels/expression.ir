@@ -1,0 +1,77 @@
+! integer(4) j; j = k(i)*3 + i; d(i) = (a(i)*b(i) - real(j)*0.5) + x; e(i) = ieor(shiftr(j, 2), n) - j
+! Parameters: addresses of a, b, k, d, e, then real(4) x and integer(4) n
+procedure expression 4
+local 0
+parameter 2
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load i32
+constant i32 3
+multiply i32
+round 0
+add i32
+store i32
+parameter 3
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+parameter 0
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load f32
+parameter 1
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load f32
+multiply f32
+local 0
+load i32
+convert i32 f32
+constant f32 1056964608
+multiply f32
+subtract f32
+parameter 5
+load f32
+add f32
+store f32
+parameter 4
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+local 0
+load i32
+convert i32 u32
+constant u32 2
+shift_right u32
+convert u32 i32
+parameter 6
+load i32
+xor i32
+local 0
+load i32
+subtract i32
+store i32
+end_procedure

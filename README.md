@@ -21,6 +21,8 @@ the sources of a front end. [docs/ir.md](docs/ir.md) defines the operations.
 | `a2_output.f90` | procedures and data in the language of A2, so A2 resolves all names and no linker is needed |
 | `ir_to_a2.f90` | program: IR text to A2 text |
 | `eu_instructions.f90` | one instruction of Intel graphics (EU, generation 9.5) to its 16 bytes |
+| `eu_code.f90` | a kernel to machine code for Intel graphics, [docs/eu.md](docs/eu.md) |
+| `ir_to_eu.f90` | program: IR text of one kernel to machine code |
 | `object_file.f90` | program: assembled bytes to an ELF object file for x86-64 |
 
 ```sh
