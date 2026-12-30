@@ -33,6 +33,7 @@ module memory
   ! An argument belongs to this procedure alone while it runs, which Fortran guarantees if it is no target. As long as its
   ! address goes nowhere else, no call changes it
   integer, allocatable :: root(:)                    ! of an address: parameter that it comes from, 0: none
+  integer :: rooted                                  ! values with a root, not those made later
   integer, allocatable :: is_given(:)                ! of each parameter: 1 if its address goes elsewhere
   logical :: all_given                               ! others reach the parameters themselves
   integer, parameter :: most_parameters = 60
@@ -58,6 +59,7 @@ contains
   subroutine find_given()
     integer :: i, k, v, r
     call grow(root, values_count + 1)
+    rooted = values_count
     call grow(is_given, most_parameters + 1)
     do i = 1, values_count
       root(i) = 0
@@ -103,9 +105,11 @@ contains
 
   function root_of(x) result(r)
     integer, intent(in) :: x
-    integer :: r
+    integer :: r, w
     r = 0
-    if (x > 0) r = root(final_value(x))
+    if (x == 0) return
+    w = final_value(x)
+    if (w <= rooted) r = root(w)
   end function root_of
 
   subroutine give(x)
@@ -130,8 +134,7 @@ contains
     f = fact_of(v)
     do while (f > 0)
       if (fact_scope(f) == s_own .and. fact_base(f) > 0 .and. fact_object(f) > 0 .and. iand(fact_object(f), 3) /= 2) then
-        r = 0
-        if (fact_base(f) <= size(root)) r = root_of((fact_base(f)))
+        r = root_of((fact_base(f)))
         if (r > 0) answer = is_given(r) == 0
         return
       end if
