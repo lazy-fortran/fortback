@@ -11,15 +11,16 @@ module machine_code
   use values, only: grow_long, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, operand_from, &
                     block_count, first_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
                     case_to, order, order_count, frame_bytes, class_of, lanes_of, wide_name, c_splat, c_reduce, c_wide, c_quiet, &
-                    wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return
+                    c_fused, wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return
   use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, uses_rbx, uses_rbp
   use edges, only: successors, successor
   use a2_lines, only: a2_text, line, put_label, labels, write_address
   use instructions, only: m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
-                          place_bytes, at_place, with_memory, is_wide_now
+                          place_bytes, at_place, with_memory, is_wide_now, second_now, vex_fused_place
+  use processor, only: has_avx2
   use wide_code, only: scratch, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, wide_shift, &
                        wide_compare, wide_select, wide_convert, wide_load_some, wide_store_some, wide_bits, &
-                       wide_multiply_long
+                       wide_multiply_long, write_fused
   implicit none
   private
   public :: write_machine_code
@@ -61,12 +62,12 @@ contains
       b = order(i)
       if (goal(b) /= b .and. i > 1) cycle
       call put_label(':', block_labels + b)
-      is_wide_now = begins_wide(b) == 1
+      is_wide_now = begins_wide(b) == 1 .or. has_avx2
       v = first_of(b)
       do while (v > 0)
         if (lanes_of(v) > 0) is_wide_now = .true.
         if (code_of(v) /= c_phi) call write_value(v, table)
-        if (code_of(v) == c_quiet) is_wide_now = .false.
+        if (code_of(v) == c_quiet) is_wide_now = has_avx2
         v = next_of(v)
       end do
       call write_end(b, following(i), table)
@@ -430,6 +431,8 @@ contains
       call copy(home(v), rax, 1)
     case (c_reduce)
       call wide_reduce(home(v), fetch((x_of(v)), xmm0, table), int(n_of(v)), type_bytes(type_of(v)), lanes_of(x_of(v)))
+    case (c_fused)
+      call write_fused_real(v, table)
     case (o_negate, o_square_root)
       call write_single(v, table)
     case default
@@ -474,7 +477,10 @@ contains
       x = fetch((x_of(v)), xmm0, table)
       y = xmm1
       if (y_of(v) > 0) y = fetch((y_of(v)), xmm1, table)
-      if (code == c_select) then
+      if (code == c_fused) then
+        z = fetch((z_of(v)), scratch, table)
+        call write_fused(d, x, y, z, int(n_of(v)), bytes, .true.)
+      else if (code == c_select) then
         z = fetch((z_of(v)), scratch, table)
         call wide_select(d, x, y, z)
       else if (code == o_convert) then
@@ -825,12 +831,15 @@ contains
     end if
     x = fetch(x, xmm0, table)
     if (is_in_table(y)) then
-      call copy(d, x, 3)
+      call set_first(d, x)
       call with_real_constant(prefix, code, d, y)
       return
     end if
     y = fetch(y, xmm1, table)
-    if (d == y .and. d /= x) then
+    if (is_wide_now) then
+      second_now = x
+      call two(prefix, 0, code, d, y)
+    else if (d == y .and. d /= x) then
       if (code_of(v) == o_add .or. code_of(v) == o_multiply) then
         call two(prefix, 0, code, d, x)
       else
@@ -843,6 +852,55 @@ contains
       call two(prefix, 0, code, d, y)
     end if
   end subroutine write_real
+
+  subroutine set_first(d, x)                         ! x is the first operand of the next operation, whose result comes to d
+    integer, intent(in) :: d, x
+    if (is_wide_now) second_now = x
+    if (.not. is_wide_now) call copy(d, x, 3)
+  end subroutine set_first
+
+  subroutine write_fused_real(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: x, y, z, d, slot, wide, code
+    d = home(v)
+    if (.not. (has_register(x_of(v)) .or. has_register(y_of(v)) .or. has_register(z_of(v)) .or. has_register(v))) then
+      x = x_of(v)                                    ! two spare registers have to do: one factor is read where it stands
+      y = y_of(v)
+      if (is_made_again(x)) then
+        x = y_of(v)
+        y = x_of(v)
+      end if
+      slot = slot_of(x)
+      if (slot > 0 .and. .not. is_made_again(x)) then
+        y = fetch(y, xmm1, table)
+        z = fetch((z_of(v)), xmm0, table)
+        call find_slot(slot)
+        wide = 0
+        if (type_bytes(type_of(v)) == 8) wide = 1
+        code = 185                                   ! xmm0 = x*y + xmm0
+        if (n_of(v) == 1) code = 189
+        if (n_of(v) == 2) code = 187
+        call vex_fused_place(wide, code, xmm0, y)
+        return
+      end if
+    end if
+    x = fetch((x_of(v)), xmm0, table)
+    y = fetch((y_of(v)), xmm1, table)
+    z = d
+    if (z == x .or. z == y) then
+      z = xmm0
+      if (x == xmm0 .or. y == xmm0) z = xmm1
+    end if
+    z = fetch((z_of(v)), z, table)
+    call write_fused(d, x, y, z, int(n_of(v)), type_bytes(type_of(v)), .false.)
+  end subroutine write_fused_real
+
+  function has_register(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = register_of(v) >= 0 .and. .not. is_made_again(v)
+  end function has_register
 
   ! ------ Comparisons
 
@@ -1156,6 +1214,10 @@ contains
     character(len=*), intent(in) :: behind, rest
     type(name_table), intent(in) :: table
     call put_text(a2_text, '48 81 f9 00 01 00 00 72 ')
+    if (has_avx2) then                               ! no question, so the jump is as short as the one behind it
+      call line(rest)
+      return
+    end if
     call line(behind)                                ! cmp rcx, 256. jb
     call put_text(a2_text, 'call ')
     call put_name(a2_text, table, wide_name)

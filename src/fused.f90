@@ -1,0 +1,114 @@
+! A product that is only added or subtracted becomes one operation with the sum, if the processor has it: x*y + z with one rounding.
+! It takes the time of the product alone.
+module fused
+  use ir, only: type_is_real, o_add, o_subtract, o_multiply, o_fence, o_call, o_call_address
+  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, block_of, first_of, next_of, lanes_of, end_value, &
+                    operand, operand_from, has_list, unlink, resolve, final_value, grow, c_fused
+  use edges, only: sequence, reached_count
+  use processor, only: has_fma
+  implicit none
+  private
+  public :: fuse_products
+
+  integer, allocatable :: uses(:), sums(:)           ! of each product: all uses, and those that can take it in
+
+contains
+
+  subroutine fuse_products()
+    integer :: i, k, v, next, x, y
+    if (.not. has_fma) return
+    call grow(uses, values_count + 1)
+    call grow(sums, values_count + 1)
+    do i = 1, values_count
+      uses(i) = 0
+      sums(i) = 0
+    end do
+    do i = 1, reached_count
+      v = first_of(sequence(i))
+      do while (v > 0)
+        call resolve(v)
+        if (has_list(code_of(v))) then
+          do k = x_of(v), x_of(v) + y_of(v) - 1
+            call count_one((operand(k)))
+          end do
+        else
+          call count_one((x_of(v)))
+          call count_one((y_of(v)))
+        end if
+        call count_one((z_of(v)))
+        if (is_sum(v)) then
+          x = x_of(v)
+          y = y_of(v)
+          if (fits(y, v)) then                       ! only one of two products goes into the sum
+            sums(y) = sums(y) + 1
+          else if (fits(x, v)) then
+            sums(x) = sums(x) + 1
+          end if
+        end if
+        v = next_of(v)
+      end do
+      end_value(sequence(i)) = final_value(end_value(sequence(i)))
+      call count_one((end_value(sequence(i))))
+    end do
+    do i = 1, reached_count
+      v = first_of(sequence(i))
+      do while (v > 0)
+        next = next_of(v)
+        if (is_sum(v)) then
+          x = x_of(v)
+          y = y_of(v)
+          if (fits(y, v)) then
+            if (uses(y) == sums(y)) call fuse(v, y, x, .true.)
+          else if (fits(x, v)) then
+            if (uses(x) == sums(x)) call fuse(v, x, y, .false.)
+          end if
+        end if
+        v = next
+      end do
+    end do
+  end subroutine fuse_products
+
+  subroutine count_one(v)
+    integer, intent(in) :: v
+    if (v > 0) uses(v) = uses(v) + 1
+  end subroutine count_one
+
+  function is_sum(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = (code_of(v) == o_add .or. code_of(v) == o_subtract) .and. type_is_real(type_of(v))
+  end function is_sum
+
+  function fits(m, v) result(answer)                 ! is m a product that the sum v can take in?
+    integer, intent(in) :: m, v
+    logical :: answer
+    integer :: w
+    answer = .false.
+    if (code_of(m) /= o_multiply .or. block_of(m) /= block_of(v) .or. lanes_of(m) /= lanes_of(v)) return
+    if (x_of(v) == y_of(v)) return
+    w = next_of(m)                                   ! the way of rounding can change between them
+    do while (w /= v .and. w > 0)
+      if (code_of(w) == o_fence .or. code_of(w) == o_call .or. code_of(w) == o_call_address) return
+      w = next_of(w)
+    end do
+    answer = w == v
+  end function fits
+
+  subroutine fuse(v, m, other, is_second)
+    integer, intent(in) :: v, m, other
+    logical, intent(in) :: is_second                 ! m is the second operand
+    integer :: signs
+    signs = 0
+    if (code_of(v) == o_subtract .and. is_second) signs = 1
+    if (code_of(v) == o_subtract .and. .not. is_second) signs = 2
+    code_of(v) = c_fused
+    n_of(v) = signs
+    z_of(v) = other
+    x_of(v) = x_of(m)
+    y_of(v) = y_of(m)
+    uses(m) = uses(m) - 1
+    sums(m) = sums(m) - 1
+    if (uses(m) == 0) call unlink(m)
+  end subroutine fuse
+
+end module fused

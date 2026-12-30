@@ -5,7 +5,7 @@ module instructions
   use a2_lines, only: a2_text
   implicit none
   private
-  public :: vex_masked, is_wide_now
+  public :: vex_masked, vex_fused_place, is_wide_now, second_now
   public :: m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, place_bytes, &
             at_place, with_memory, vex, vex_two, vex_number, vex_place
 
@@ -15,6 +15,7 @@ module instructions
   ! The upper halves of the registers with 32 bytes are in use. The older forms of the instructions for single real numbers keep
   ! them, which costs up to 250 cycles each on Zen 3, so the forms of AVX are written then
   logical :: is_wide_now = .false.
+  integer :: second_now = -1                         ! first operand of the next such instruction that calculates with two, -1: r
 
 contains
 
@@ -73,9 +74,13 @@ contains
     if (prefix == 102) kind = 1
     if (prefix == 243) kind = 2
     if (prefix == 242) kind = 3
-    second = 16                                      ! the first operand is also the second one of what calculates with both
-    if (code == 42 .or. (code >= 84 .and. code <= 89) .or. (code >= 92 .and. code <= 95)) second = r
-    if ((code == 81 .or. code == 90) .and. kind >= 2) second = r
+    second = 16                                      ! none, or the first operand of what calculates with two
+    if (code == 42 .or. (code >= 84 .and. code <= 89) .or. (code >= 92 .and. code <= 95) .or. &
+        ((code == 81 .or. code == 90) .and. kind >= 2)) then
+      second = r
+      if (second_now >= 0) second = second_now
+    end if
+    second_now = -1
     call vex(1, kind, wide, 0, code, r, second, x, b)
   end subroutine begin_wide_form
 
@@ -191,6 +196,12 @@ contains
     call place_bytes(r)
     call end_line()
   end subroutine vex_place
+
+  subroutine vex_fused_place(wide, code, r, second)  ! registers r and second and the present place
+    integer, intent(in) :: wide, code, r, second
+    call vex(2, 1, wide, 0, code, r, second, m_index, m_base)
+    call place_bytes(r)
+  end subroutine vex_fused_place
 
   subroutine vex_masked(wide, size, code, r, mask)   ! as vex_place, for the lanes whose first bit the register mask has
     integer, intent(in) :: wide, size, code, r, mask

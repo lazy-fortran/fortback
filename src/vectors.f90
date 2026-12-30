@@ -16,6 +16,7 @@ module vectors
   use edges, only: sequence, reached_count, loop_head, add_from, add_operand
   use loops, only: front_of
   use memory, only: are_distinct, is_named
+  use processor, only: has_avx2
   implicit none
   private
   public :: make_vectors
@@ -1189,9 +1190,13 @@ contains
   subroutine ask_memory(question, h, count)
     integer, intent(in) :: question, h, count
     integer :: i, s, m, a, b, c, d, answer, rounds
-    c = made(question, c_wide, t_i32, 0, 0)
-    a_of(c) = wide_name
-    answer = compared(question, o_equal, t_i32, c, whole(question, t_i32, 2_int64))
+    if (has_avx2) then
+      answer = whole(question, t_i32, 1_int64)
+    else
+      c = made(question, c_wide, t_i32, 0, 0)
+      a_of(c) = wide_name
+      answer = compared(question, o_equal, t_i32, c, whole(question, t_i32, 2_int64))
+    end if
     do i = 1, steps
       c = compared(question, o_equal, t_i64, step_value(i), whole(question, t_i64, step_bytes(i)))
       answer = made(question, o_and, t_i32, answer, c)

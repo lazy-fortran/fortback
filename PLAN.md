@@ -50,6 +50,13 @@ The other compilers serve only as a comparison in measurements.
   - [ ] Vectors for loops with branches, for indirect loads and for operations on narrow lanes beside wide ones.
   - [ ] **B8 Elementwise expressions** in one loop, together with ffc.
   - Done when each case of the painter is at least as fast as with the fastest other compiler.
+- [ ] **B9 Processors.** `processor.f90` describes the processor, and every pass asks it instead of a name:
+  - [x] AVX2 and FMA, the level x86-64-v3 (Haswell of 2013, Zen of 2017).
+  - [ ] SSE4.1 and `popcnt`, the level x86-64-v2 (Nehalem of 2008, Bulldozer of 2011). Without an option v2 is the base, and a
+        program tells at its start if the processor has less.
+  - [ ] AVX-512, the level x86-64-v4. Measurements on Zen 5 and Skylake-X decide between 32 and 64 bytes at once.
+  - [ ] Costs of instructions for each family of processors, `-mtune`.
+  - [ ] ARM.
 - [ ] A binary pipe form of the IR for compilers outside this program, so no text is parsed.
 - [ ] `module_output.f90` and `ir_to_module.f90` move here once their dependence on the
       WebAssembly module writer of FortOS is solved.

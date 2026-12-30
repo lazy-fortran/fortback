@@ -21,6 +21,8 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `addresses.f90` | the parts of an address that stay the same in a loop are added up in front of it |
 | `strides.f90` | counter times a distance known only at run time becomes a counter of its own |
 | `vectors.f90` | several rounds of a loop at once with AVX2, see below |
+| `processor.f90` | what the processor of the program has, set by the front end |
+| `fused.f90` | a product that only a sum uses becomes one instruction with one rounding (FMA), if the processor has it |
 | `registers.f90` | time in which each value is alive, one place for the values that a phi joins, registers by use for the time they are needed |
 | `machine_code.f90` | instructions of x86-64 as bytes |
 | `instructions.f90`, `wide_code.f90` | the bytes of single instructions, those of AVX2 for `vectors.f90` |
@@ -81,6 +83,16 @@ run time move by one element.
 
 While the upper halves of the registers are in use, single real numbers get the AVX forms of their instructions as well. The older
 forms keep the upper half, which costs up to 250 cycles each on Zen 3.
+
+## Processors
+
+| `processor` | Effect |
+| --- | --- |
+| nothing set | SSE2 for single numbers. Loops ask at run time for AVX2 |
+| `has_avx2` | no question at run time, and the AVX forms with three operands for all real numbers |
+| `has_fma` | `x*y + z`, `x*y - z` and `z - x*y` with one rounding, in single numbers and in vectors |
+
+`has_fma` changes the last digits of results, so a front end sets it only if its options allow that.
 
 ## What a front end has to give
 

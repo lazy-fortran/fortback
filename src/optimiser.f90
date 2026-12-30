@@ -7,6 +7,7 @@ module optimiser
   use edges, only: tidy_blocks, find_blocks_before, find_dominators, find_loops, split_edges
   use copies, only: split_short_copies
   use strides, only: count_in_strides
+  use fused, only: fuse_products
   use promotion, only: promote_variables
   use simplify, only: simplify_values, remove_unused
   use temporaries, only: place_temporaries
@@ -67,6 +68,7 @@ contains
     call split_short_copies(.true., is_split)
     if (is_changed .or. is_split) call simplify_until_stable()         ! is_changed: 12 rounds were not enough
     call improve_loops()
+    call fuse_products()
     call choose_addresses()
     call remove_unused()
     call split_edges()
