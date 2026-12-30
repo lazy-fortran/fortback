@@ -12,4 +12,4 @@ auto-examples = false
 implicit-external = true
 
 [dependencies]
-fortfront = { git = "https://github.com/lazy-fortran/fortfront.git", rev = "b5c4343fae057b3868497dd24e95e51d9b9a4d7c" }
+fortfront = { git = "https://github.com/lazy-fortran/fortfront.git", rev = "8272e7afc31b01b562043361873b3f247211424b" }
