@@ -65,7 +65,7 @@ The loop as it was does the rest, and all rounds if one of the questions in fron
 does no store meet memory that another access reads or writes in the same step, and does an address with a distance known only at
 run time move by one element.
 
-- **Dependences:** `object`, equal bases with known distances and named variables answer most questions. Up to 6 pairs of accesses
+- **Dependences:** `object`, equal bases with known distances and named variables answer most questions. A load finds what its own round has stored. Up to 6 pairs of places
   are compared at run time.
 - **Lanes:** from the results back to the loads, each value gets as few bytes as its users need. Either only its low bits count, or
   its range fits. `iand(x, 255)*77/256` needs lanes of 16 bits, although the program calculates with 32.
