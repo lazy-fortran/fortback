@@ -30,6 +30,7 @@ module vectors
   integer, allocatable :: twin(:), wide(:)           ! of a value of the loop: the scalar and the vector value in the new one
   integer, allocatable :: uses(:), inner(:)
   integer, allocatable :: last_value(:)              ! of a linear phi: behind the new loop
+  integer, allocatable :: kept(:)                    ! of a fixed value of the loop: the one made in front of the new loop
   integer :: next_index                              ! what the counter that ends the new loop has in the next round
   integer :: known                                   ! values for which the arrays have room
   logical :: are_counted
@@ -164,6 +165,7 @@ contains
     call grow(wide, known + 1)
     call grow(uses, known + 1)
     call grow(last_value, known + 1)
+    call grow(kept, known + 1)
     call grow(inner, known + 1)
     do i = 1, known
       uses(i) = 0
@@ -222,6 +224,7 @@ contains
       role(v) = r_other
       twin(v) = 0
       wide(v) = 0
+      kept(v) = 0
       v = next_of(v)
     end do
     v = first_of(h)
@@ -322,6 +325,7 @@ contains
     code = code_of(v)
     if (code == o_load .or. code == o_store) then
       x = role_of((x_of(v)), h)
+      if (x == r_fixed .and. code == o_load) role(v) = r_fixed          ! no store of the loop may meet it, see ask_memory
       if (x /= r_linear) return
       if (stride(x_of(v)) /= type_bytes(type_of(v))) return
       if (code == o_store) then
@@ -361,7 +365,7 @@ contains
       end if
       role(v) = r_mask
     else if (x == r_fixed .and. y == r_fixed) then
-      return
+      if (is_known_operation(v)) role(v) = r_fixed
     else if (is_known_operation(v)) then
       role(v) = r_vector
     end if
@@ -1325,7 +1329,7 @@ contains
       m = check_other(i)
       a = first_place(s, question, h)
       b = first_place(m, question, h)
-      if (type_bytes(type_of(s)) == type_bytes(type_of(m))) then
+      if (type_bytes(type_of(s)) == type_bytes(type_of(m)) .and. role_of((x_of(m)), h) /= r_fixed) then
         d = made(question, o_subtract, t_u64, a, b)
         if (code_of(m) == o_load .and. .not. is_strict(i) .and. stands_before(m, s)) then
           d = made(question, o_add, t_u64, d, whole(question, t_u64, -1_int64))
@@ -1342,7 +1346,8 @@ contains
         d = made(question, o_multiply, t_i64, rounds, whole(question, t_i64, int(type_bytes(type_of(s)), int64)))
         d = made(question, o_add, t_u64, a, d)
         c = compared(question, o_less_equal, t_u64, d, b)
-        d = made(question, o_multiply, t_i64, rounds, whole(question, t_i64, int(type_bytes(type_of(m)), int64)))
+        d = whole(question, t_i64, int(type_bytes(type_of(m)), int64))
+        if (role_of((x_of(m)), h) /= r_fixed) d = made(question, o_multiply, t_i64, rounds, d)
         d = made(question, o_add, t_u64, b, d)
         d = compared(question, o_less_equal, t_u64, d, a)
         c = made(question, o_or, t_i32, c, d)
@@ -1374,8 +1379,16 @@ contains
     y = first_value((y_of(v)), b, h)
     w = make_value(code_of(v), type_of(v), x, y, n_of(v))
     a_of(w) = a_of(v)
+    fact_of(w) = fact_of(v)
     call link_last(b, w)
   end function first_value
+
+  function kept_value(v, h) result(w)                ! of a fixed value
+    integer, intent(in) :: v, h
+    integer :: w
+    if (kept(v) == 0) kept(v) = first_value(v, prepare_block, h)
+    w = kept(v)
+  end function kept_value
 
   function start_of_sum(next) result(n)
     integer, intent(in) :: next
@@ -1539,6 +1552,10 @@ contains
     if (block_of(v) /= h) return
     w = twin(v)
     if (w > 0) return
+    if (role(v) == r_fixed) then
+      w = kept_value(v, h)
+      return
+    end if
     x = scalar((x_of(v)), b, h)
     y = scalar((y_of(v)), b, h)
     w = make_value(code_of(v), type_of(v), x, y, n_of(v))
@@ -1581,11 +1598,7 @@ contains
     integer :: w, now, own, v
     if (role_of(x, h) == r_fixed) then
       v = x
-      if (block_of(x) == h) then
-        v = make_value(code_of(x), type_of(x), 0, 0, n_of(x))
-        a_of(v) = a_of(x)
-        call link_last(prepare_block, v)
-      end if
+      if (block_of(x) == h) v = kept_value(x, h)
       w = splat(v, bytes)
       return
     end if
