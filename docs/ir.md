@@ -42,6 +42,7 @@ Operations take their operands from a stack of values and put the result there. 
 | `clear_memory` | address, number of bytes | |
 | `mark NAME n`, `release NAME` | none, the value of `mark` | place in the memory for temporaries, everything taken since then is free. n = 1: only `take` takes memory in between |
 | `take NAME` | number of bytes | address of new memory, `i64`. NAME is in all three the procedure that does it at run time |
+| `round d` | | the number of this round in direction d = 0, 1 or 2, `i32` from 0. A procedure with it is a kernel: its body is one round, and all rounds can run in any order or at the same time, with the same parameters. |
 | `elsewhere` | | first operation of a procedure whose code stands in another object file. It gets no code here and only serves to be read in place of its calls |
 | `fence` | | loads behind it read memory again |
 | `any_order` | | the `add` of real numbers behind it belongs to a sum whose terms can be added in any order |
