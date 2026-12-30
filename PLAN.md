@@ -78,13 +78,22 @@ output exist once for each processor. The rest asks `processor.f90`.
 - [ ] **P1 Description.** Registers and which of them a call keeps, bytes of a vector register or none fixed, number of lanes that
       a mask can switch off, fused products, address forms, comparison with or without flags, order of memory accesses.
       x86-64 at the levels v2, v3, v4 and `native` is the first user, and its programs stay the same byte for byte.
+  - [x] Registers for values, those that calls keep and those that a copy of memory changes.
 - [ ] **P2 IR without x86-64.** `pure NAME n` names lanes and not `ymm0`, `vectors NAME` asks for a feature by its name, and the
       convention of calls belongs to the target. Atomic operations and `fence` say which order they need, because ARM and RISC-V
       reorder more than x86-64.
-- [ ] **P3 ARM with NEON**, 16 bytes at once, first on Linux in QEMU, then on Macs with their own object files.
-- [ ] **P4 RISC-V** RV64GC without vectors, in QEMU, the same way that FortOS starts there.
+- [ ] **P3 ARM64.** One emitter in three steps. Each instruction is compared with the assembler of LLVM.
+  - [ ] Single numbers, first as programs of A2 on Linux in `qemu-aarch64`, with the test programs of ffc.
+  - [ ] Object files for macOS (Mach-O) and its calling convention. The linker of the system links and signs them.
+  - [ ] NEON, 16 bytes at once, in place of AVX2 in `vectors.f90` and `bundles.f90`.
+- [ ] **P4 RISC-V** RV64GC, single numbers, in `qemu-riscv64`. It has no flags: a comparison and its branch are one instruction, which P1 has to describe.
 - [ ] **P5 Vectors whose length only the processor knows**, SVE and RVV: the loop asks in each round how many lanes it gets, and
-      the last round is not special. The number of rounds at once becomes a value instead of a constant.
+      the last round is not special. The number of rounds at once becomes a value instead of a constant. Macs have no SVE outside of
+      the streaming mode of SME.
+- [ ] **P6 Generations of Macs**, with the names of `-mcpu`. Code for `apple-m1` is the base and runs on all of them.
+  - [ ] `apple-m1`: NEON with fused products, whose use the options decide as on x86-64. Order and unrolling follow the measured costs.
+  - [ ] Later ones: only what measurably gains on the 32 programs of fortsuite. `native` asks the system by `sysctl hw.optional.arm`.
+  - [ ] From `apple-m4` on: SME for `matmul` and dense products, if it is faster than NEON including the change of mode.
 
 Each step runs the same suites as x86-64. A pass that needs the name of a processor is a defect of the description.
 

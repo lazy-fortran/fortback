@@ -14,7 +14,7 @@ module machine_code
                     c_fused, c_wide_call, c_second, c_pair, c_lane, c_swap, &
                     wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, &
                     e_jump, e_branch, e_switch, e_return
-  use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, uses_rbx, uses_rbp
+  use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, is_used
   use edges, only: successors, successor, loop_depth
   use a2_lines, only: a2_text, line, put_label, labels, write_address
   use instructions, only: vex, m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
@@ -50,13 +50,13 @@ contains
     frame = 0                                        ! no memory if all variables have become values
     if (needs_frame()) frame = iand(frame_bytes + 7, -8_int64)
     bytes = frame + 8*slots
-    if (uses_rbx) bytes = bytes + 8
-    if (uses_rbp) bytes = bytes + 8
+    if (is_used(rbx)) bytes = bytes + 8
+    if (is_used(rbp)) bytes = bytes + 8
     call line('push t7')
     call line('stack_to t7')
     if (bytes > 0) call with_number(0, 1, 5, rsp, bytes)
-    if (uses_rbx) call with_memory(0, 1, 137, rbx, r15, -(frame + 8*slots + 8))
-    if (uses_rbp) call with_memory(0, 1, 137, rbp, r15, -bytes)
+    if (is_used(rbx)) call with_memory(0, 1, 137, rbx, r15, -(frame + 8*slots + 8))
+    if (is_used(rbp)) call with_memory(0, 1, 137, rbp, r15, -bytes)
     numbers = 0
     block_labels = labels
     labels = labels + block_count
@@ -1524,9 +1524,9 @@ contains
           call widen((end_type(b)), r8, r)
         end if
       end if
-      if (uses_rbx) call with_memory(0, 1, 139, rbx, r15, -(frame + 8*slots + 8))
-      if (uses_rbp .and. uses_rbx) call with_memory(0, 1, 139, rbp, r15, -(frame + 8*slots + 16))
-      if (uses_rbp .and. .not. uses_rbx) call with_memory(0, 1, 139, rbp, r15, -(frame + 8*slots + 8))
+      if (is_used(rbx)) call with_memory(0, 1, 139, rbx, r15, -(frame + 8*slots + 8))
+      if (is_used(rbp) .and. is_used(rbx)) call with_memory(0, 1, 139, rbp, r15, -(frame + 8*slots + 16))
+      if (is_used(rbp) .and. .not. is_used(rbx)) call with_memory(0, 1, 139, rbp, r15, -(frame + 8*slots + 8))
       call line('stack_from t7')
       call line('pop t7')
       call line('return')

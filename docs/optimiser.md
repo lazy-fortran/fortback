@@ -32,7 +32,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `counters.f90` | one counter for the rounds and all addresses of a loop |
 | `fixed_data.f90` | loads from tables that no program changes are numbers |
 | `real_arithmetic.f90` | sums, products and quotients of real constants, rounded as the processor does |
-| `processor.f90` | what the processor of the program has, set by the front end |
+| `processor.f90` | what the processor of the program has, set by the front end, and its registers |
 | `fused.f90` | a product that only a sum uses becomes one instruction with one rounding (FMA), if the processor has it |
 | `registers.f90` | time in which each value is alive, one place for the values that a phi joins, registers by use for the time they are needed |
 | `machine_code.f90` | instructions of x86-64 as bytes |
