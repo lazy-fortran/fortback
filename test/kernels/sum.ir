@@ -1,0 +1,31 @@
+! c(i) = a(i) + b(i), real(4). Parameters: addresses of a, b, c
+procedure sum 0
+parameter 2
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+parameter 0
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load f32
+parameter 1
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load f32
+add f32
+store f32
+end_procedure

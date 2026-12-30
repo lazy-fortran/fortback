@@ -1,0 +1,67 @@
+! j = k(i); w = int(real(j)*0.7); r = -((10 - j) + merge(1, 0, j as unsigned < 5))*w
+! r = r + merge(1, 0, j*2_8**40 > 3*2_8**40) - int(j*8_8 - i); e(i) = r*r
+! Parameters: addresses of k, e
+procedure mixture 4
+parameter 1
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+local 0
+parameter 0
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load i32
+assign i32
+constant i32 10
+local 0
+load i32
+subtract i32
+add i32
+local 0
+load i32
+subtract i32
+local 0
+load i32
+convert i32 u32
+constant u32 5
+less u32
+add i32
+negate i32
+local 0
+load i32
+convert i32 f32
+constant f32 1060320051
+multiply f32
+convert f32 i32
+multiply i32
+constant i64 3298534883328
+local 0
+load i32
+convert i32 i64
+constant i64 1099511627776
+multiply i64
+less i64
+add i32
+local 0
+load i32
+convert i32 i64
+constant i64 8
+multiply i64
+round 0
+convert i32 i64
+subtract i64
+convert i64 i32
+subtract i32
+duplicate
+multiply i32
+store i32
+end_procedure
