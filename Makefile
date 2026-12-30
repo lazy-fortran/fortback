@@ -51,4 +51,14 @@ $(B)/test-eu_instructions: src/eu_instructions.f90 test/eu_instructions.f90
 	@mkdir -p $@-files
 	gfortran -std=f2018 -Wall -Werror -O1 -g -fcheck=all -J $@-files -o $@ $^
 
-.PHONY: all test
+# Asks iga64 of the Intel Graphics Compiler (MIT) itself, if it is there: it has to read our bytes as instructions of generation 9,
+# make the same bytes of what it read, and see the last message as the end of the thread for the thread spawner
+IGA := iga64
+compare-eu: $(B)/test-eu_instructions
+	$< $(B)/eu.bin
+	$(IGA) -p=9 -d $(B)/eu.bin -o $(B)/eu.asm
+	$(IGA) -p=9 -a $(B)/eu.asm -o $(B)/eu.again
+	cmp $(B)/eu.bin $(B)/eu.again
+	tail -n 3 $(B)/eu.asm | grep "{EOT}.*spawner; end of thread"
+
+.PHONY: all test compare-eu
