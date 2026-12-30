@@ -13,7 +13,7 @@ SPIR-V ── reader ───────────┘                     �
 - **Machine code, not PTX.** PTX needs the compiler in NVIDIA's closed driver, which exists for a few systems only. It is not kept as a reference either: x86-64 judges the results, Mesa's NAK and `nvdisasm` judge the bytes, and
   existing CUDA programs judge the speed.
 - **Submitting** is the task of the driver, on FortOS and on Linux. [fortrt](https://github.com/lazy-fortran/fortrt) has the operations that a Fortran program calls.
-- **What may be read:** [rules for work on GPUs](https://github.com/lazy-fortran/fortos/blob/main/design/LICENCES.md#work-on-gpus).
+- **What may be read:** documents of the makers, headers under the MIT licence and the behaviour of tools. No source under the GPL or LGPL.
 
 ## What the IR learns
 
@@ -58,7 +58,7 @@ The pass is common, the price of a value comes from the description of the proce
 | open-gpu-doc [open-gpu-doc] | methods of the compute queue, and the descriptor of a kernel (QMD), version 5.0 for this class. **No instructions** | MIT |
 | NAK in Mesa [Mesa] | encoding for Volta and newer in one file of 4,923 lines, waiting times, QMD | MIT |
 | open kernel modules [open modules] | messages to the GSP, tables of the address space | MIT, look at each file |
-| work of others on the instructions [list of Mesa] | descriptions found by feeding `nvdisasm` | see [the rules](https://github.com/lazy-fortran/fortos/blob/main/design/LICENCES.md#work-on-gpus), not used for now |
+| work of others on the instructions [list of Mesa] | descriptions found by feeding `nvdisasm` | not used for now |
 
 NVIDIA has published no description of its instructions [list of Mesa].
 
@@ -110,7 +110,7 @@ Its last part writes a number into memory: this is the completion, without help 
 - N1 and N2 can begin after G1, without a card. N3 tests encoder and QMD on Linux, where start and reset are solved.
 - The version of the firmware and of our messages must match. We take one version and stay with it. tinygrad keeps tables for five versions [tinygrad], which shows how much changes.
 - Not available natively: CUDA, cuBLAS, NVML, unified memory with moving pages. CUDA programs need Linux.
-- Licence of the firmware and of the tools: [the rules](https://github.com/lazy-fortran/fortos/blob/main/design/LICENCES.md#work-on-gpus).
+- Licence of the firmware and of the tools: both stay where their maker installs them, and nothing of them is passed on.
 
 [Mesa]: https://gitlab.freedesktop.org/mesa/mesa/-/tree/2f8478c/src/nouveau/compiler/nak
 [tinygrad]: https://github.com/tinygrad/tinygrad/blob/master/tinygrad/runtime/drivers/nv.py

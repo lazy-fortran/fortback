@@ -83,7 +83,7 @@ linker is needed. [program_start.a2](program_start.a2) stands in front of it and
 
 ## Output for WebAssembly
 
-[module_output.f90](module_output.f90) writes a module for the interface of [FortOS](https://github.com/lazy-fortran/fortos/tree/main/chain/webassembly).
+[module_output.f90](module_output.f90) writes a module for the interface of [FortOS](https://github.com/lazy-fortran/ffc/tree/main/webassembly).
 `ir_to_module` translates the text form. The stack of values and the blocks are those of the intermediate representation.
 
 | Part | In the module |
