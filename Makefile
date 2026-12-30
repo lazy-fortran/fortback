@@ -1,6 +1,6 @@
 # Builds the back end with gfortran and tests it. FortFront stands beside fortback,
 # FortOS is downloaded at a fixed commit for the byte input and output of host programs.
-FORTOS_COMMIT := e77f2dbc9761611e7d287ee84f29457f69061f36
+FORTOS_COMMIT := 2e3e24f6a648faa754ca3032650c5716e00e2c0b
 FORTOS := build/fortos-$(FORTOS_COMMIT)
 FORTFRONT := $(if $(wildcard fortfront/src),,../)fortfront/src
 B := build
