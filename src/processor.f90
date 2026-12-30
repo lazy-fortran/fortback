@@ -4,6 +4,7 @@ module processor
   implicit none
   private
   public :: whole_register, real_register, is_kept, is_changed_by_copy
+  logical, public :: is_arm64 = .false.              ! ARM with 64 bits, otherwise x86-64
   logical, public :: has_avx2 = .false.              ! and AVX: three operands, 32 bytes at once. No question at run time
   logical, public :: has_fma = .false.               ! a product and a sum with one rounding
   logical, public :: has_free_sums = .true.          ! the terms that `any_order` names can be added in any order

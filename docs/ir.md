@@ -71,6 +71,8 @@ value. `branch n` leaves the n-th block around it, from 0, or starts it again if
 are also `label l`, `jump l`, and `switch n` with `case NUMBER l` in the n lines behind it, in the order of the numbers. Without a fitting case the
 next operation follows. A label stands where no value is on the stack.
 
+**Processor:** the line `target aarch64` in front of all operations leads to machine code for ARM64, `target x86_64` or no such line to code for x86-64.
+
 **Units:** `procedure NAME n` ... `end_procedure` with n bytes of local memory. `variable n b` within it: from here on the b bytes from n are
 a new local variable, see [optimiser.md](optimiser.md). `shared n b` is the same for a variable that inner procedures reach through the address of byte 0.
 `data NAME n` ... `end_data` at a multiple of n, containing `constant`,

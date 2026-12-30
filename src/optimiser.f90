@@ -23,6 +23,8 @@ module optimiser
   use counters, only: drop_counters, share_counters
   use registers, only: choose_addresses, assign_registers, split_at_loops
   use machine_code, only: write_machine_code
+  use arm64_code, only: write_arm64_code
+  use processor, only: is_arm64
   use a2_lines, only: a2_text, makes_object, labels, foreign_uses
   implicit none
   private
@@ -89,7 +91,8 @@ contains
     call split_at_loops()
     call assign_registers()
     call keep_loops_together()
-    call write_machine_code(table)
+    if (is_arm64) call write_arm64_code(table)
+    if (.not. is_arm64) call write_machine_code(table)
   end subroutine write_procedure
 
   subroutine improve_loops()

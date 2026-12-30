@@ -3,6 +3,7 @@
 program test_translation
   use translated_files, only: a2_of, a2_of_text, kernel_problem, file_content
   use eu_code, only: no_problem
+  use processor, only: is_arm64
   implicit none
   character(len=1000) :: program_name, choice
   character(len=:), allocatable :: text
@@ -17,6 +18,11 @@ program test_translation
     stop
   end if
   if (a2_of('test/control.ir') /= file_content('test/control.a2.golden')) error stop 'other A2 than the golden'
+
+  ! Written on 30 December 2026, when this program had the expected output in qemu-aarch64 and LLVM disassembled every instruction
+  if (a2_of_text('target aarch64'//new_line('a')//file_content('test/control.ir')) /= &
+      file_content('test/control.aarch64.a2.golden')) error stop 'other A2 for ARM64 than the golden'
+  is_arm64 = .false.
 
   text = file_content('test/kernels/sum.ir')
   if (kernel_problem(text) /= no_problem) error stop 'the sum has no machine code'

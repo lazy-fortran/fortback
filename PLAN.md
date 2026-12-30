@@ -84,7 +84,8 @@ output exist once for each processor. The rest asks `processor.f90`.
       convention of calls belongs to the target. Atomic operations and `fence` say which order they need, because ARM and RISC-V
       reorder more than x86-64.
 - [ ] **P3 ARM64.** One emitter in three steps. Each instruction is compared with the assembler of LLVM.
-  - [ ] Single numbers, first as programs of A2 on Linux in `qemu-aarch64`, with the test programs of ffc.
+  - [x] Single numbers from the IR, as programs of A2 on Linux in `qemu-aarch64`.
+  - [ ] The test programs of ffc, which need the library of ffc for ARM64.
   - [ ] Object files for macOS (Mach-O) and its calling convention. The linker of the system links and signs them.
   - [ ] NEON, 16 bytes at once, in place of AVX2 in `vectors.f90` and `bundles.f90`.
 - [ ] **P4 RISC-V** RV64GC, single numbers, in `qemu-riscv64`. It has no flags: a comparison and its branch are one instruction, which P1 has to describe.

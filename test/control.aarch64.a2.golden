@@ -1,0 +1,328 @@
+:show
+push t7
+stack_to t7
+:1
+43 13 40 b9 
+60 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+stack_from t7
+pop t7
+return
+:name_of
+push t7
+stack_to t7
+:1.2
+43 13 40 b9 
+60 7c 40 93 
+1f 00 00 f1 
+4a 00 00 54 
+jump 16.2
+1f 00 00 f1 
+41 00 00 54 
+jump 5.2
+1f 14 00 f1 
+41 00 00 54 
+jump 6.2
+1f 18 00 f1 
+41 00 00 54 
+jump 6.2
+1f a0 0f f1 
+41 00 00 54 
+jump 7.2
+jump 8.2
+:16.2
+f1 3f 9e 92 
+51 bf ba f2 
+d1 ff df f2 
+1f 00 11 eb 
+41 00 00 54 
+jump 3.2
+1f 0c 00 b1 
+41 00 00 54 
+jump 4.2
+jump 8.2
+:4.2
+a0 0d 80 52 
+13 7c 40 93 
+stack_from t7
+pop t7
+return
+:5.2
+40 0f 80 52 
+13 7c 40 93 
+stack_from t7
+pop t7
+return
+:6.2
+c0 0c 80 52 
+13 7c 40 93 
+stack_from t7
+pop t7
+return
+:7.2
+80 0e 80 52 
+13 7c 40 93 
+stack_from t7
+pop t7
+return
+:8.2
+e0 07 80 52 
+13 7c 40 93 
+stack_from t7
+pop t7
+return
+:3.2
+20 04 80 52 
+13 7c 40 93 
+stack_from t7
+pop t7
+return
+:load_twice
+push t7
+stack_to t7
+:1.3
+44 0b 40 f9 
+83 00 40 b9 
+63 00 03 0b 
+81 00 40 b9 
+63 7c 01 1b 
+73 7c 40 93 
+stack_from t7
+pop t7
+return
+:start
+push t7
+stack_to t7
+9c 63 00 d1 
+:1.4
+a3 00 00 10 
+71 c0 9f b8 
+63 00 11 8b 
+02 00 00 14 
+>places
+63 00 19 8b 
+63 00 40 f9 
+64 00 40 39 
+a3 00 00 10 
+71 c0 9f b8 
+63 00 11 8b 
+02 00 00 14 
+>places
+63 00 19 8b 
+63 20 00 91 
+63 00 40 f9 
+e0 03 04 2a 
+80 8f 1f f8 
+69 00 00 10 
+89 8f 1f f8 
+60 00 1f d6 
+9c 23 00 91 
+a3 00 00 10 
+71 c0 9f b8 
+63 00 11 8b 
+02 00 00 14 
+>letters
+63 00 19 8b 
+63 08 00 91 
+63 00 40 39 
+e0 03 03 2a 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+40 00 80 12 
+00 7c 40 93 
+80 8f 1f f8 
+call name_of
+9c 23 00 91 
+e3 03 13 aa 
+60 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+00 00 80 52 
+00 7c 40 93 
+80 8f 1f f8 
+call name_of
+9c 23 00 91 
+e3 03 13 aa 
+60 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+a0 00 80 52 
+00 7c 40 93 
+80 8f 1f f8 
+call name_of
+9c 23 00 91 
+e3 03 13 aa 
+60 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+c0 00 80 52 
+00 7c 40 93 
+80 8f 1f f8 
+call name_of
+9c 23 00 91 
+e3 03 13 aa 
+60 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+e0 00 80 52 
+00 7c 40 93 
+80 8f 1f f8 
+call name_of
+9c 23 00 91 
+e3 03 13 aa 
+60 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+00 7d 80 52 
+00 7c 40 93 
+80 8f 1f f8 
+call name_of
+9c 23 00 91 
+e3 03 13 aa 
+60 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+40 01 80 52 
+00 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+00 00 80 52 
+40 83 1e b8 
+:4.4
+00 00 80 52 
+40 c3 1e b8 
+:6.4
+43 c3 5e b8 
+63 c0 00 11 
+60 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+43 c3 5e b8 
+64 04 00 11 
+44 c3 1e b8 
+43 83 5e b8 
+7f 10 00 71 
+41 00 00 54 
+jump 3.4
+:8.4
+9f 00 03 6b 
+4c 00 00 54 
+jump 6.4
+:7.4
+00 04 80 52 
+00 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+43 83 5e b8 
+63 04 00 11 
+43 83 1e b8 
+jump 4.4
+:3.4
+40 01 80 52 
+00 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+a3 00 00 10 
+71 c0 9f b8 
+63 00 11 8b 
+02 00 00 14 
+>letters
+63 00 19 8b 
+63 00 40 b9 
+43 03 1f b8 
+00 00 80 52 
+40 13 1f 38 
+43 03 5f 38 
+e0 03 03 2a 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+43 13 5f 38 
+63 c0 00 11 
+60 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+43 23 5f 38 
+e0 03 03 2a 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+a3 00 00 10 
+71 c0 9f b8 
+63 00 11 8b 
+02 00 00 14 
+>places
+63 00 19 8b 
+63 40 00 91 
+a0 05 80 52 
+60 00 00 b9 
+a0 05 80 52 
+00 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+40 01 80 52 
+00 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+60 00 80 52 
+40 83 1e b8 
+:12.4
+44 83 5e b8 
+83 04 00 51 
+43 83 1e b8 
+84 bc 00 11 
+80 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+43 83 5e b8 
+7f 00 00 71 
+40 00 00 54 
+jump 12.4
+:14.4
+40 01 80 52 
+00 7c 40 93 
+80 8f 1f f8 
+call write_byte
+9c 23 00 91 
+stack_from t7
+pop t7
+return
+:data_start
+zeros 8
+:letters
+61 
+62 
+63 
+0a 
+
+zeros 4
+:places
+>letters
+ 01 00 00 00
+>show
+ 00 00 00 00
+zeros 8
+
+:data_end
+00 00 00 00 00 00 00 00 
+:relocations
+10 00 00 00 01 00 00 00
+18 00 00 00 00 00 00 00
+:relocations_end

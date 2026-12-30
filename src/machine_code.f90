@@ -14,6 +14,8 @@ module machine_code
                     c_fused, c_wide_call, c_second, c_pair, c_lane, c_swap, &
                     wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, &
                     e_jump, e_branch, e_switch, e_return
+  use code_layout, only: goal, find_goals, following, needs_frame, known_zeros, power_of, has_register, place_or_none, &
+    stands_in_slot, list_moves, next_move, drop_move, move_to, move_from, move_value, move_class, way_none, way_ring, way_made
   use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, is_used
   use edges, only: successors, successor, loop_depth
   use a2_lines, only: a2_text, line, put_label, labels, write_address
@@ -33,15 +35,11 @@ module machine_code
   integer, parameter :: xmm0 = 16, xmm1 = 17
   integer(int64) :: frame                            ! bytes below r15 for variables, behind them the slots
   integer :: block_labels                            ! label of block b: block_labels + b
-  integer, allocatable :: goal(:)                    ! where a jump to a block leads, behind blocks without any instruction
   integer, allocatable :: begins_wide(:)             ! 1: the upper halves of the registers are in use where the block begins
   integer :: numbers                                 ! real constants that stand behind the procedure
   integer(int64), allocatable :: number_of(:)
   integer, allocatable :: number_bytes_of(:), number_label(:)
-  integer :: move_count
-  integer, allocatable :: move_to(:), move_from(:), move_value(:), move_class(:)     ! places: register, or 32 + slot
-  !$omp threadprivate(frame, block_labels, goal, begins_wide, numbers, number_of, number_bytes_of, number_label, move_count)
-  !$omp threadprivate(move_to, move_from, move_value, move_class)
+  !$omp threadprivate(frame, block_labels, begins_wide, numbers, number_of, number_bytes_of, number_label)
 
 contains
 
@@ -184,57 +182,6 @@ contains
     call byte(5 + 8*iand(r, 7))
     call put_label('>', label)
   end subroutine with_real_constant
-
-  function needs_frame() result(answer)
-    logical :: answer
-    integer :: i, v
-    answer = .true.
-    do i = 1, order_count
-      v = first_of(order(i))
-      do while (v > 0)
-        if (code_of(v) == o_local) return
-        v = next_of(v)
-      end do
-    end do
-    answer = .false.
-  end function needs_frame
-
-  function following(i) result(b)                    ! the next block that is written, 0: none
-    integer, intent(in) :: i
-    integer :: b, k
-    b = 0
-    do k = i + 1, order_count
-      if (goal(order(k)) == order(k)) then
-        b = order(k)
-        return
-      end if
-    end do
-  end function following
-
-  subroutine find_goals()
-    integer :: i, b, steps
-    call grow(goal, block_count + 1)
-    do i = 1, block_count
-      goal(i) = i
-    end do
-    do i = 1, order_count
-      b = order(i)
-      if (end_kind(b) /= e_jump .or. first_of(b) /= 0) cycle
-      call list_moves(b, to_1(b))
-      if (move_count == 0) goal(b) = to_1(b)
-    end do
-    do i = 1, order_count
-      b = order(i)
-      do steps = 1, order_count
-        if (goal(goal(b)) == goal(b) .or. goal(goal(b)) == b) exit
-        goal(b) = goal(goal(b))
-      end do
-    end do
-    do i = 1, order_count                            ! a loop of empty blocks
-      b = order(i)
-      if (goal(goal(b)) /= goal(b)) goal(b) = b
-    end do
-  end subroutine find_goals
 
   ! ------ Values in registers
 
@@ -765,14 +712,6 @@ contains
     end select
   end subroutine write_whole
 
-  function stands_in_slot(v) result(answer)          ! an instruction can read it there
-    integer, intent(in) :: v
-    logical :: answer
-    answer = .false.
-    if (is_made_again(v)) return
-    if (register_of(v) < 0) answer = slot_of(v) > 0
-  end function stands_in_slot
-
   function shift_kind(code, type) result(extension)
     integer, intent(in) :: code, type
     integer :: extension
@@ -863,15 +802,6 @@ contains
       call with_number(0, wide, 6, d, n)
     end select
   end subroutine with_constant
-
-  function power_of(n) result(p)                     ! n = 2**p, or -1
-    integer(int64), intent(in) :: n
-    integer :: p
-    do p = 0, 30
-      if (ishft(1_int64, p) == n) return
-    end do
-    p = -1
-  end function power_of
 
   subroutine write_division(v, d, wide, table)
     integer, intent(in) :: v, d, wide
@@ -1021,12 +951,6 @@ contains
     call write_fused(d, x, y, z, int(n_of(v)), type_bytes(type_of(v)), .false.)
   end subroutine write_fused_real
 
-  function has_register(v) result(answer)
-    integer, intent(in) :: v
-    logical :: answer
-    answer = register_of(v) >= 0 .and. .not. is_made_again(v)
-  end function has_register
-
   ! ------ Comparisons
 
   subroutine write_flags(v, condition, table)        ! condition: as in the instructions that depend on it
@@ -1144,13 +1068,6 @@ contains
       call two(0, wide, 3904 + condition, d, z)
     end if
   end subroutine write_choice
-
-  function place_or_none(v) result(r)                ! the register of v, -1: none
-    integer, intent(in) :: v
-    integer :: r
-    r = -1
-    if (.not. is_made_again(v)) r = register_of(v)
-  end function place_or_none
 
   subroutine fetch_quietly(v, spare, r, table)       ! without any change of the flags
     integer, intent(in) :: v, spare
@@ -1357,25 +1274,6 @@ contains
     answer = wide_name /= 0
     if (answer .and. is_constant(count)) answer = n_of(count) >= 256
   end function can_be_wide
-
-  function known_zeros(v) result(bits)               ! the last binary digits that are 0 in any case, up to 5
-    integer, intent(in) :: v
-    integer :: bits
-    integer(int64) :: n
-    bits = 0
-    if (code_of(v) == o_constant) then
-      n = n_of(v)
-    else if (code_of(v) == o_multiply) then
-      if (.not. is_constant(y_of(v))) return
-      n = n_of(y_of(v))
-    else
-      return
-    end if
-    do while (bits < 5 .and. iand(n, 1_int64) == 0)
-      n = n/2
-      bits = bits + 1
-    end do
-  end function known_zeros
 
   ! rcx bytes from rsi to rdi, lowest first. rep movsb is many times slower on some processors, depending on the two addresses
   subroutine copy_loop(zeros)
@@ -1599,99 +1497,32 @@ contains
 
   ! ------ Phis: at the end of a block their operands go to the places of the results, all at the same time
 
-  function place_of(v) result(p)
-    integer, intent(in) :: v
-    integer :: p
-    p = register_of(v)
-    if (p < 0) p = 32 + slot_of(v)
-  end function place_of
-
-  subroutine list_moves(b, s)                        ! from block b to s
-    integer, intent(in) :: b, s
-    integer :: v, k, x
-    move_count = 0
-    v = first_of(s)
-    do while (v > 0)
-      if (code_of(v) /= c_phi) return
-      x = 0
-      do k = x_of(v), x_of(v) + y_of(v) - 1
-        if (operand_from(k) == b) x = operand(k)
-      end do
-      if (x > 0) call add_move(v, x)
-      v = next_of(v)
-    end do
-  end subroutine list_moves
-
-  subroutine add_move(v, x)
-    integer, intent(in) :: v, x
-    integer :: from
-    from = -1                                        ! made at this place
-    if (.not. is_made_again(x)) then
-      from = place_of(x)
-      if (from == 32) from = -1
-    end if
-    if (from == place_of(v)) return
-    move_count = move_count + 1
-    call grow(move_to, move_count)
-    call grow(move_from, move_count)
-    call grow(move_value, move_count)
-    call grow(move_class, move_count)
-    move_to(move_count) = place_of(v)
-    move_from(move_count) = from
-    move_value(move_count) = x
-    move_class(move_count) = class_of(type_of(v))
-    if (lanes_of(v) > 0) move_class(move_count) = 5
-  end subroutine add_move
-
-  function is_needed(p) result(answer)               ! another move still reads the place
-    integer, intent(in) :: p
-    logical :: answer
-    integer :: k
-    answer = .false.
-    do k = 1, move_count
-      if (move_from(k) == p) answer = .true.
-    end do
-  end function is_needed
-
   subroutine write_moves(table)
     type(name_table), intent(in) :: table
-    integer :: k, chosen, spare, r
-    do while (move_count > 0)
-      chosen = 0
-      do k = 1, move_count
-        if (move_from(k) < 0) cycle
-        if (.not. is_needed((move_to(k)))) then
-          chosen = k
-          exit
-        end if
-      end do
-      if (chosen == 0) then
-        do k = 1, move_count
-          if (move_from(k) >= 0) chosen = k
-        end do
-        if (chosen > 0) then                         ! a ring: one value waits in a spare register
-          spare = xmm0
-          if (move_from(chosen) < 16) spare = rax
-          call move((spare), (move_from(chosen)), (move_class(chosen)))
-          move_from(chosen) = spare
-          cycle
-        end if
-        chosen = 1                                   ! only constants and addresses are left
-        r = move_to(1)
+    integer :: k, way, spare, r
+    do
+      call next_move(k, way)
+      select case (way)
+      case (way_none)
+        return
+      case (way_ring)
+        spare = xmm0
+        if (move_from(k) < 16) spare = rax
+        call move((spare), (move_from(k)), (move_class(k)))
+        move_from(k) = spare
+      case (way_made)
+        r = move_to(k)
         if (r >= 32) then
           r = rcx
-          if (move_class(1) > 2) r = xmm0
+          if (move_class(k) > 2) r = xmm0
         end if
-        call make_again((move_value(1)), r, table)
-        if (move_to(1) >= 32) call store_slot(r, move_to(1) - 32)
-      else
-        call move((move_to(chosen)), (move_from(chosen)), (move_class(chosen)))
-      end if
-      move_to(chosen) = move_to(move_count)
-      move_from(chosen) = move_from(move_count)
-      move_value(chosen) = move_value(move_count)
-      move_class(chosen) = move_class(move_count)
-      move_count = move_count - 1
+        call make_again((move_value(k)), r, table)
+        if (move_to(k) >= 32) call store_slot(r, move_to(k) - 32)
+        call drop_move(k)
+      case default
+        call move((move_to(k)), (move_from(k)), (move_class(k)))
+        call drop_move(k)
+      end select
     end do
   end subroutine write_moves
 

@@ -35,7 +35,9 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `processor.f90` | what the processor of the program has, set by the front end, and its registers |
 | `fused.f90` | a product that only a sum uses becomes one instruction with one rounding (FMA), if the processor has it |
 | `registers.f90` | time in which each value is alive, one place for the values that a phi joins, registers by use for the time they are needed |
+| `code_layout.f90` | where jumps lead and the order of the moves at the end of a block, for every processor |
 | `machine_code.f90` | instructions of x86-64 as bytes |
+| `arm64_code.f90`, `arm64_instructions.f90` | the same for ARM64, see below |
 | `instructions.f90`, `wide_code.f90` | the bytes of single instructions, those of AVX2 for `vectors.f90` |
 | `a2_lines.f90` | labels and addresses in the language of A2 |
 | `optimiser.f90` | the order of the passes |
@@ -131,9 +133,25 @@ Sine and cosine of the same number are joined before, and equal calls of functio
 | --- | --- |
 | nothing set | SSE2 for single numbers. Loops ask at run time for AVX2 |
 | `has_avx2` | no question at run time, and the AVX forms with three operands for all real numbers |
+| `is_arm64` | machine code for ARM64 instead of x86-64 |
 | `has_fma` | `x*y + z`, `x*y - z` and `z - x*y` with one rounding, in single numbers and in vectors |
 
 `has_fma` changes the last digits of results, so a front end sets it only if its options allow that.
+
+### ARM64
+
+The passes are the same, and values have the same numbers of registers. `arm64_instructions.f90` gives each number its register:
+
+| Register | Use |
+| --- | --- |
+| `x0 x1 x2 d0 d1` | within one operation, as `rax rcx rdx xmm0 xmm1` |
+| `x9 x15 x16 x17 d31` | within one instruction of A2, an address, a number |
+| `x27 x29` | values that live across calls |
+| `x3 x4 x10` to `x14`, `x19`, `d2` to `d15` | values. A call changes them |
+| `x25 x26 x28` | distance to the data, frame, stack pointer. A2 calls the first two `t6` and `t7` |
+
+Not used yet: NEON for vectors, addresses that change with the access, pairs of loads and stores, conditional jumps without a second jump, and the
+other 17 registers for real numbers. A load or number that x86-64 has within an operation gets an instruction of its own.
 
 ## What a front end has to give
 
