@@ -4,11 +4,11 @@ module loops
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_bytes, o_load, type_is_real, t_i32, t_i64, t_u64, o_constant, o_address, o_procedure_address, o_local, &
                 o_parameter, o_add, o_divide, o_remainder, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, &
-                o_convert, o_copy_memory
+                o_convert, o_copy_memory, o_call
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, order, &
-                    order_count, first_of, end_kind, end_value, to_1, to_2, has_list, same_as, new_block, new_operands, &
-                    make_value, link_first, link_last, link_before, unlink, resolve, is_pure, is_constant, is_short, grow, c_phi, &
-                    e_jump, e_branch
+                    order_count, block_count, first_of, end_kind, end_value, end_type, to_1, to_2, has_list, same_as, new_block, &
+                    new_operands, make_value, link_first, link_last, link_before, unlink, resolve, is_pure, is_constant, is_short, &
+                    grow, c_phi, e_jump, e_branch, m_pure
   use values, only: s_nothing, fact_of, fact_outside, fact_scope, scope_start, final_block, fact_base, fact_bytes, final_value
   use memory, only: is_named, state_block
   use simplify, only: state_of
@@ -26,6 +26,10 @@ module loops
   integer, allocatable :: copy_of(:), later(:)       ! of the values of a loop in the present round and of its phis in the next one
   integer, allocatable :: is_number(:)               ! of the present loop once it is written out. 2: a number, 1: from tables
   integer, parameter :: most_rounds = 16, most_copies = 300
+  integer, parameter :: most_with_branches = 8       ! rounds of a loop with several blocks
+  integer, allocatable :: parts(:)                   ! its blocks, the first one is its head
+  integer, allocatable :: part_copy(:)               ! of a block of the loop in the present round
+  integer :: part_count
 
 contains
 
@@ -151,10 +155,13 @@ contains
     count = reached_count
     do i = 1, count
       h = sequence(i)
-      if (loop_head(h) /= h .or. end_kind(h) /= e_branch) cycle
-      if (to_1(h) /= h .and. to_2(h) /= h) cycle     ! more than one block
+      if (loop_head(h) /= h) cycle
       if (front(h) == 0) cycle
-      call count_rounds(h, rounds)
+      if (end_kind(h) /= e_branch .or. to_1(h) /= h .and. to_2(h) /= h) then
+        call unroll_blocks(h, is_changed)
+        cycle
+      end if
+      call count_rounds(h, h, rounds)
       if (rounds == 0) cycle
       if (rounds*length_of(h) > most_copies) cycle
       call unroll(h, rounds)
@@ -256,14 +263,14 @@ contains
     end if
   end function is_from_table
 
-  subroutine count_rounds(h, rounds)                 ! 0: not known or too many
-    integer, intent(in) :: h
+  subroutine count_rounds(h, last, rounds)           ! last: the block that goes back to h. 0: not known or too many
+    integer, intent(in) :: h, last
     integer, intent(out) :: rounds
     integer :: v, x, i, k, start, next
     integer(int64) :: now, step, limit
     logical :: goes_on, tests_next
     rounds = 0
-    v = end_value(h)
+    v = end_value(last)
     if (code_of(v) < o_equal .or. code_of(v) > o_greater_equal) return
     if (a_of(v) /= t_i32 .and. a_of(v) /= t_i64) return
     if (.not. is_constant(y_of(v))) return
@@ -302,7 +309,7 @@ contains
       case default
         goes_on = now >= limit
       end select
-      if (to_1(h) /= h) goes_on = .not. goes_on
+      if (to_1(last) /= h) goes_on = .not. goes_on
       if (.not. goes_on) then
         rounds = k
         return
@@ -316,15 +323,202 @@ contains
     integer :: y
     y = x
     if (x == 0) return
-    if (block_of(x) == h) y = copy_of(x)
+    if (is_part(block_of(x), h)) y = copy_of(x)
   end function in_round
+
+  function is_part(b, h) result(answer)              ! b can be newer than the loops
+    integer, intent(in) :: b, h
+    logical :: answer
+    answer = b == h
+    if (answer .or. b == 0 .or. b > size(loop_head)) return
+    answer = loop_head(b) == h
+  end function is_part
+
+  ! The same for a loop with branches: it has no loop inside and is left only at its end
+  subroutine unroll_blocks(h, is_changed)
+    integer, intent(in) :: h
+    logical, intent(inout) :: is_changed
+    integer :: i, b, last, rounds, length, round, v, w, k, from, next, place, x
+    call find_parts(h, last)
+    if (last == 0) return
+    call count_rounds(h, last, rounds)
+    if (rounds == 0 .or. rounds > most_with_branches) return
+    length = 0
+    do i = 1, part_count
+      length = length + length_of((parts(i)))
+      if (rounds*length > most_copies) return
+    end do
+    is_changed = .true.
+    call grow(copy_of, values_count + 1)
+    call grow(later, values_count + 1)
+    do i = 1, part_count
+      call forget_scopes((parts(i)), h)
+    end do
+    place = 0
+    do i = 1, order_count
+      if (order(i) == h) place = i
+    end do
+    k = (rounds - 1)*part_count
+    order_count = order_count + k
+    call grow(order, order_count)
+    do i = order_count, place + k, -1
+      order(i) = order(i - k)
+    end do
+    v = first_of(h)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) exit
+      k = x_of(v)
+      if (operand_from(k) /= front(h)) k = k + 1
+      copy_of(v) = operand(k)
+      v = next_of(v)
+    end do
+    from = front(h)
+    do round = 1, rounds - 1
+      do i = 1, part_count
+        b = new_block()
+        call grow(part_copy, block_count)
+        part_copy(parts(i)) = b
+        order(place) = b
+        place = place + 1
+      end do
+      call replace_successor(from, h, (part_copy(h)))
+      do i = 1, part_count                           ! first the values: a phi can use one of a later block
+        call copy_values((parts(i)), h)
+      end do
+      do i = 1, part_count
+        call copy_phis((parts(i)), h)
+        b = part_copy(parts(i))
+        end_kind(b) = end_kind(parts(i))
+        x = in_round((end_value(parts(i))), h)
+        end_value(b) = x
+        end_type(b) = end_type(parts(i))
+        to_1(b) = part_copy_of((to_1(parts(i))), h)
+        to_2(b) = part_copy_of((to_2(parts(i))), h)
+      end do
+      from = part_copy(last)
+      end_kind(from) = e_jump
+      end_value(from) = 0
+      to_1(from) = h                                 ! until there is another round
+      to_2(from) = 0
+      v = first_of(h)
+      do while (v > 0)
+        if (code_of(v) /= c_phi) exit
+        k = x_of(v)
+        if (operand_from(k) == front(h)) k = k + 1
+        later(v) = in_round((operand(k)), h)
+        v = next_of(v)
+      end do
+      v = first_of(h)
+      do while (v > 0)
+        if (code_of(v) /= c_phi) exit
+        copy_of(v) = later(v)
+        v = next_of(v)
+      end do
+    end do
+    v = first_of(h)
+    do while (v > 0)
+      next = next_of(v)
+      if (code_of(v) /= c_phi) exit
+      w = copy_of(v)
+      same_as(v) = w
+      call unlink(v)
+      v = next
+    end do
+    if (to_1(last) == h) to_1(last) = to_2(last)
+    to_2(last) = 0
+    end_kind(last) = e_jump
+    end_value(last) = 0
+  end subroutine unroll_blocks
+
+  subroutine find_parts(h, last)                     ! last = 0: the loop has another form
+    integer, intent(in) :: h
+    integer, intent(out) :: last
+    integer :: i, b
+    last = 0
+    part_count = 0
+    do i = 1, reached_count
+      b = sequence(i)
+      if (.not. is_in_loop(b, h)) cycle
+      if (loop_head(b) /= h) return
+      if (part_count == 0 .and. b /= h) return
+      part_count = part_count + 1
+      call grow(parts, part_count)
+      parts(part_count) = b
+      if (part_count > most_copies) return
+    end do
+    do i = 1, part_count
+      b = parts(i)
+      if (end_kind(b) /= e_jump .and. end_kind(b) /= e_branch) return
+      if (to_1(b) == h .or. end_kind(b) == e_branch .and. to_2(b) == h) then
+        if (last > 0 .or. end_kind(b) /= e_branch) then
+          last = 0
+          return
+        end if
+        last = b
+      end if
+    end do
+    do i = 1, part_count
+      b = parts(i)
+      if (b == last) cycle
+      if (.not. is_part(to_1(b), h)) last = 0
+      if (last == 0) return
+      if (end_kind(b) == e_jump) cycle
+      if (.not. is_part(to_2(b), h)) last = 0
+      if (last == 0) return
+    end do
+    if (is_part(to_1(last), h) .and. is_part(to_2(last), h)) last = 0
+  end subroutine find_parts
+
+  function part_copy_of(b, h) result(c)
+    integer, intent(in) :: b, h
+    integer :: c
+    c = b
+    if (b == 0) return
+    if (is_part(b, h)) c = part_copy(b)
+  end function part_copy_of
+
+  subroutine copy_values(b, h)                       ! phis get their operands later
+    integer, intent(in) :: b, h
+    integer :: v, w, k
+    v = first_of(b)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) then
+        w = copied(v, h)
+        call link_last((part_copy(b)), w)
+        copy_of(v) = w
+      else if (b /= h) then
+        k = new_operands((y_of(v)))
+        w = make_value(c_phi, (type_of(v)), k, (y_of(v)), 0_int64)
+        fact_of(w) = fact_of(v)
+        call link_last((part_copy(b)), w)
+        copy_of(v) = w
+      end if
+      v = next_of(v)
+    end do
+  end subroutine copy_values
+
+  subroutine copy_phis(b, h)
+    integer, intent(in) :: b, h
+    integer :: v, k, x
+    if (b == h) return
+    v = first_of(b)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) exit
+      do k = 0, y_of(v) - 1
+        x = in_round((operand(x_of(v) + k)), h)
+        operand(x_of(copy_of(v)) + k) = x
+        operand_from(x_of(copy_of(v)) + k) = part_copy(operand_from(x_of(v) + k))
+      end do
+      v = next_of(v)
+    end do
+  end subroutine copy_phis
 
   subroutine unroll(h, rounds)                       ! the last round stays where the loop was, the others stand in front
     integer, intent(in) :: h, rounds
     integer :: v, w, k, round, next, from
     call grow(copy_of, values_count + 1)
     call grow(later, values_count + 1)
-    call forget_scopes(h)
+    call forget_scopes(h, h)
     from = front(h)
     v = first_of(h)
     do while (v > 0)
@@ -393,10 +587,10 @@ contains
     fact_of(w) = fact_of(v)
   end function copied
 
-  subroutine forget_scopes(h)                        ! those that began in the loop: each round has others
-    integer, intent(in) :: h
+  subroutine forget_scopes(b, h)                     ! those that began in the loop h: each round has others
+    integer, intent(in) :: b, h
     integer :: v
-    v = first_of(h)
+    v = first_of(b)
     do while (v > 0)
       fact_of(v) = fact_behind((fact_of(v)), h)
       if (code_of(v) == o_copy_memory) a_of(v) = fact_behind((a_of(v)), h)
@@ -410,7 +604,7 @@ contains
     f = fact
     do while (f > 0)
       if (fact_scope(f) /= s_nothing) then
-        if (final_block((scope_start(fact_scope(f)))) /= h) exit
+        if (.not. is_part(final_block((scope_start(fact_scope(f)))), h)) exit
       end if
       f = fact_outside(f)
     end do
@@ -429,11 +623,16 @@ contains
         next = next_of(v)
         call resolve(v)
         is_load = code_of(v) == o_load
-        if (is_load .or. is_worth_it(v)) then
+        if (is_load .or. is_worth_it(v) .or. is_pure_call(v)) then
           target = 0
           h = loop_head(b)
           do while (h > 0)
-            if (.not. is_same_in(v, h) .or. front(h) == 0) exit
+            if (front(h) == 0) exit
+            if (code_of(v) == o_call) then           ! too expensive for a branch that may never run
+              if (.not. has_same_operands(v, h) .or. .not. runs_always(b, h)) exit
+            else if (.not. is_same_in(v, h)) then
+              exit
+            end if
             if (is_load) then                        ! no operation of the loop writes there, and a loop without rounds is no loop
               if (is_in_loop((final_block((state_block(state_of(v))))), h)) exit
               if (b /= h .and. .not. can_always_be_loaded(v)) exit
@@ -490,6 +689,34 @@ contains
       if (answer) answer = .not. is_short(n_of(v))
     end if
   end function is_worth_it
+
+  function is_pure_call(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = .false.
+    if (code_of(v) == o_call) answer = n_of(v) == m_pure
+  end function is_pure_call
+
+  function has_same_operands(v, h) result(answer)    ! of a call
+    integer, intent(in) :: v, h
+    logical :: answer
+    integer :: k
+    answer = .true.
+    do k = x_of(v), x_of(v) + y_of(v) - 1
+      if (.not. is_outside((operand(k)), h)) answer = .false.
+    end do
+  end function has_same_operands
+
+  function runs_always(b, h) result(answer)          ! in each round of the loop h
+    integer, intent(in) :: b, h
+    logical :: answer
+    integer :: k
+    answer = .true.
+    do k = before_first(h), before_first(h) + before_count(h) - 1
+      if (.not. dominates(h, before(k))) cycle
+      if (.not. dominates(b, before(k))) answer = .false.
+    end do
+  end function runs_always
 
   function is_same_in(v, h) result(answer)
     integer, intent(in) :: v, h
