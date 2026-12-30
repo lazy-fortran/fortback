@@ -1,12 +1,13 @@
-! Branches that need no jump: a condition already known on one of the ways, and values chosen by a condition.
+! Branches that need no jump: a condition already known here or on one of the ways, and values chosen by a condition.
 module branches
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_is_real, o_constant, o_local, o_parameter, o_divide, o_remainder, o_multiply
+  use ir, only: type_is_real, type_bytes, t_i32, o_constant, o_local, o_parameter, o_divide, o_remainder, o_multiply, o_equal, &
+                o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, next_of, same_as, operand, &
                     operand_from, first_of, last_of, end_kind, end_value, to_1, to_2, has_list, make_value, link_last, unlink, &
-                    is_pure, is_constant, grow, c_phi, c_select, e_jump, e_branch
+                    is_pure, is_constant, grow, c_phi, c_select, e_jump, e_branch, order, link_first, a_of
   use edges, only: sequence, reached_count, before_first, before_count, before, dominates, comes_before, replace_successor, &
-                   add_from, add_edge
+                   add_from, add_edge, above
   implicit none
   private
   public :: simplify_branches
@@ -23,6 +24,10 @@ contains
     is_changed = .false.
     are_counted = .false.
     do i = 1, reached_count
+      call use_known(sequence(i), is_changed)
+    end do
+    if (is_changed) return
+    do i = 1, reached_count
       if (end_kind(sequence(i)) /= e_branch) cycle
       call pass_known(sequence(i), is_changed)
     end do
@@ -32,6 +37,91 @@ contains
       call choose_values(sequence(i), is_changed)
     end do
   end subroutine simplify_branches
+
+  ! Behind a branch its condition is a constant: for later branches, and for phis that get it from there
+  subroutine use_known(b, is_changed)
+    integer, intent(in) :: b
+    logical, intent(inout) :: is_changed
+    integer :: v, k, p, n
+    if (end_kind(b) == e_branch) then
+      n = known_condition((end_value(b)), b)
+      if (n >= 0) then
+        end_value(b) = number(n)
+        is_changed = .true.
+      end if
+    end if
+    v = first_of(b)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) exit
+      if (.not. type_is_real(type_of(v)) .and. type_bytes(type_of(v)) == 4) then
+        do k = x_of(v), x_of(v) + y_of(v) - 1
+          if (.not. is_comparison(operand(k))) cycle
+          p = operand_from(k)
+          n = known_condition((operand(k)), p)
+          if (n < 0) n = known_behind((operand(k)), p, b)
+          if (n < 0) cycle
+          p = number(n)
+          operand(k) = p
+          is_changed = .true.
+        end do
+      end if
+      v = next_of(v)
+    end do
+  end subroutine use_known
+
+  function known_condition(v, b) result(n)           ! of v in block b: 1 holds, 0 does not, -1 not known
+    integer, intent(in) :: v, b
+    integer :: n, t, steps
+    integer, parameter :: most_steps = 30            ! up the dominators, so that the time stays linear
+    n = -1
+    if (.not. is_comparison(v)) return
+    t = b
+    do steps = 1, most_steps
+      if (above(t) == 0) return
+      if (before_count(t) == 1) n = known_behind(v, (above(t)), t)
+      if (n >= 0) return
+      t = above(t)
+    end do
+  end function known_condition
+
+  function known_behind(v, p, b) result(n)           ! on the edge from p to b
+    integer, intent(in) :: v, p, b
+    integer :: n, c
+    n = -1
+    if (end_kind(p) /= e_branch .or. to_1(p) == to_2(p)) return
+    if (to_1(p) /= b .and. to_2(p) /= b) return
+    c = end_value(p)
+    if (c == v) then
+      n = 1
+    else if (is_comparison(c)) then
+      if (x_of(c) /= x_of(v) .or. y_of(c) /= y_of(v) .or. a_of(c) /= a_of(v) .or. type_is_real(a_of(v))) return
+      if (.not. are_opposite((code_of(c)), (code_of(v)))) return
+      n = 0
+    end if
+    if (n >= 0 .and. to_2(p) == b) n = 1 - n
+  end function known_behind
+
+  function is_comparison(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = .false.
+    if (v > 0) answer = code_of(v) >= o_equal .and. code_of(v) <= o_greater_equal
+  end function is_comparison
+
+  function are_opposite(a, b) result(answer)
+    integer, intent(in) :: a, b
+    logical :: answer
+    answer = a == o_equal .and. b == o_not_equal .or. a == o_not_equal .and. b == o_equal .or. &
+             a == o_less .and. b == o_greater_equal .or. a == o_greater_equal .and. b == o_less .or. &
+             a == o_greater .and. b == o_less_equal .or. a == o_less_equal .and. b == o_greater
+  end function are_opposite
+
+  function number(n) result(v)
+    integer, intent(in) :: n
+    integer :: v
+    v = make_value(o_constant, t_i32, 0, 0, int(n, int64))
+    call link_first(order(1), v)
+  end function number
 
   subroutine count_uses()
     integer :: i, v, k

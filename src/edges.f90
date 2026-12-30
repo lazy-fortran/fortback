@@ -7,6 +7,7 @@ module edges
   private
   public :: comes_before, add_from, add_edge, add_operand, set_successor, shorten_phis
   public :: replace_successor, tidy_blocks, find_blocks_before, find_dominators, find_loops, split_edges, dominates, &
+            keep_loops_together, &
             successors, successor
   public :: before_first, before_count, before, sequence, reached_count, above, loop_head, loop_depth, position, loop_before
 
@@ -559,5 +560,68 @@ contains
       h = loop_before(h)
     end do
   end function outermost
+
+  ! Blocks of a loop stand side by side, those that leave it from its middle behind it: a round then has one jump less. For each
+  ! depth, all blocks of a loop go to the place of the first one, in the same order
+  subroutine keep_loops_together()
+    integer :: i, b, h, depth, deepest, place, entries
+    call grow(behind, block_count + 1)
+    deepest = 0
+    do i = 1, order_count
+      deepest = max(deepest, loop_depth(order(i)))
+    end do
+    call grow(waiting, order_count + 1)
+    do depth = 1, deepest
+      do i = 1, block_count
+        child(i) = 0                                 ! of the head of a loop: its first block, then linked by sister
+        behind(i) = 0                                ! its last one
+        sister(i) = 0
+      end do
+      place = 0
+      do i = 1, order_count
+        b = order(i)
+        h = loop_at(b, depth)
+        if (h == 0) then
+          place = place + 1
+          waiting(place) = b
+        else if (child(h) == 0) then
+          place = place + 1
+          waiting(place) = -h
+          child(h) = b
+          behind(h) = b
+        else
+          sister(behind(h)) = b
+          behind(h) = b
+        end if
+      end do
+      entries = place
+      place = 0
+      do i = 1, entries
+        b = waiting(i)
+        if (b > 0) then
+          place = place + 1
+          order(place) = b
+          cycle
+        end if
+        b = child(-b)
+        do while (b > 0)
+          place = place + 1
+          order(place) = b
+          b = sister(b)
+        end do
+      end do
+    end do
+  end subroutine keep_loops_together
+
+  function loop_at(b, depth) result(h)               ! head of the loop with this depth around b, 0: none
+    integer, intent(in) :: b, depth
+    integer :: h
+    h = 0
+    if (loop_depth(b) < depth) return
+    h = loop_head(b)
+    do while (loop_depth(h) > depth)
+      h = loop_before(h)
+    end do
+  end function loop_at
 
 end module edges
