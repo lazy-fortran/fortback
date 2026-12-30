@@ -16,7 +16,7 @@ module vectors
   use edges, only: sequence, reached_count, loop_head, add_from, add_operand
   use loops, only: front_of
   use memory, only: are_distinct, is_named
-  use processor, only: has_avx2
+  use processor, only: has_avx2, has_free_sums
   implicit none
   private
   public :: make_vectors
@@ -278,11 +278,14 @@ contains
     integer, intent(in) :: v, h
     integer :: next, other
     if (y_of(v) /= 2) return
-    if (type_is_real(type_of(v)) .or. type_bytes(type_of(v)) < 4) return
+    if (type_bytes(type_of(v)) < 4) return
     next = from_round(v, h)
     if (next == 0) return
     if (block_of(next) /= h) return
-    if (code_of(next) == o_add .and. x_of(next) == v) then
+    if (type_is_real(type_of(v))) then               ! only if the language leaves the order of the additions open
+      if (code_of(next) /= o_add .or. n_of(next) /= 1 .or. .not. has_free_sums) return
+    end if
+    if (code_of(next) == o_add .and. x_of(next) == v .and. .not. type_is_real(type_of(v))) then
       if (is_constant(y_of(next))) then
         role(v) = r_linear
         stride(v) = n_of(y_of(next))
@@ -685,7 +688,7 @@ contains
     x = x_of(v)
     if (role_of(x, h) == r_sum) x = y_of(v)
     if (as_vector(role_of(x, h)) /= r_vector) fits = .false.
-    if (fits) call ask(x, 8*type_bytes(type_of(v)), h)
+    if (fits .and. .not. type_is_real(type_of(v))) call ask(x, 8*type_bytes(type_of(v)), h)
   end subroutine find_lane_of_sum
 
   subroutine find_lane(v, h, fits)
@@ -1063,6 +1066,7 @@ contains
           x = x_of(v)
           if (role_of(x, h) == r_sum) x = y_of(v)
           w = lanes_value(b, code_of(v), lane(v), wide(phi_of_sum(v, h)), in_lanes(x, (type_of(v)), (lane(v)), .false., b, h))
+          if (type_is_real(type_of(v))) type_of(w) = type_of(v)
           wide(v) = w
         end select
       end if
@@ -1360,7 +1364,7 @@ contains
       w = new_phi(loop, prepare, (type_of(v)), start)
       if (role(v) == r_sum) then
         lanes_of(w) = together
-        type_of(w) = type_of_lane(lane(v), .true.)
+        if (.not. type_is_real(type_of(v))) type_of(w) = type_of_lane(lane(v), .true.)
         wide(v) = w
       else
         twin(v) = w
