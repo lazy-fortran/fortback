@@ -12,4 +12,9 @@ auto-examples = false
 implicit-external = true
 
 [dependencies]
+<<<<<<< Updated upstream
 fortfront = { git = "https://github.com/lazy-fortran/fortfront.git", rev = "7e2d9f3ce87046c14f3cd54e88213f23e2f93e5e" }
+=======
+openmp = "*"
+fortfront = { git = "https://github.com/lazy-fortran/fortfront.git", rev = "8272e7afc31b01b562043361873b3f247211424b" }
+>>>>>>> Stashed changes

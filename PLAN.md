@@ -67,7 +67,8 @@ The other compilers serve only as a comparison in measurements.
       WebAssembly module writer of FortOS is solved.
 - [ ] The IR tests of ffc (`test/ir.py`, `test/ir/`) move here and become Fortran, with the
       reference values computed in Fortran instead of Python. Node leaves the tests with them.
-- [ ] Fast mode: one pass to machine code, one thread per procedure, results kept per procedure
+- [x] One thread per procedure, at most eight.
+- [ ] Fast mode: one pass to machine code, results kept per procedure
       under their hash, so an edit relinks nothing.
 
 ## Other processors

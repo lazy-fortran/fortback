@@ -14,6 +14,7 @@ module branches
 
   integer, allocatable :: uses(:)
   logical :: are_counted
+  !$omp threadprivate(uses, are_counted)
   integer, parameter :: most_moved = 2, most_chosen = 2
 
 contains

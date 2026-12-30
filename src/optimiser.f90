@@ -23,12 +23,13 @@ module optimiser
   use counters, only: drop_counters, share_counters
   use registers, only: choose_addresses, assign_registers, split_at_loops
   use machine_code, only: write_machine_code
-  use a2_lines, only: a2_text, makes_object
+  use a2_lines, only: a2_text, makes_object, labels, foreign_uses
   implicit none
   private
   public :: write_procedure
 
   type(buffer) :: message
+  !$omp threadprivate(message)
 
 contains
 
@@ -38,6 +39,8 @@ contains
     type(name_table), intent(in) :: table
     logical :: is_correct, is_changed, is_split, is_joined
     integer :: round, i, save_name
+    labels = 0
+    foreign_uses = 0
     if (makes_object) call put_text(a2_text, '.procedure ')
     if (.not. makes_object) call put_text(a2_text, ':')
     call put_name(a2_text, table, list%op(first)%a)

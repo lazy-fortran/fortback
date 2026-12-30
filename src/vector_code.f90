@@ -27,6 +27,7 @@ module vector_code
   integer :: prepare_block                           ! in front of the new loop
   integer :: masks                                   ! 1 while the last rounds are written, which only use some lanes
   integer :: mask_for(8)                             ! by the bytes of a lane, 4 or 8
+  !$omp threadprivate(next_index, splats, splat_of, splat_lane, splat_value, prepare_block, masks, mask_for)
   integer, parameter :: least_rest = 3, least_work = 8       ! rounds and operations from which on masks are faster
 
 contains

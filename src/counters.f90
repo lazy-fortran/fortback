@@ -26,6 +26,7 @@ module counters
   integer, allocatable :: list(:), leader(:)         ! the counters of a loop, leader: 0 none, -1 the counter leads itself
   integer :: counted                                 ! values that these arrays know
   integer :: start_block, last_block                 ! in front of the loop, and the one that leads back to its beginning
+  !$omp threadprivate(uses, places, from_start, from_last, has_inner, list, leader, counted, start_block, last_block)
 
 contains
 

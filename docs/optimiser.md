@@ -45,6 +45,16 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 All values stand in arrays by their number, `code_of(v)`, `type_of(v)`, `x_of(v)`, all blocks in arrays by theirs. The arrays are
 used again for the next procedure. An element of a growing array is never passed to a procedure that can grow it.
 
+## Threads
+
+`a2_output.f90` gives each procedure of a long program to the next of at most eight threads, with OpenMP. The variables of the passes are
+`threadprivate`. What the procedures share, such as the tables for inlining, is complete before the first thread starts. The texts follow each other
+in the order of the procedures, and labels count within a procedure (`5.2` is label 5 of the second one), so the output does not depend on the
+number of threads. A new variable of a module is either `threadprivate` or fixed before that.
+
+A compiler without OpenMP, such as F1, reads all of this as comments and uses one thread. gfortran on macOS reaches `threadprivate` variables by a call,
+which doubles the processor time there.
+
 ## Integers in registers
 
 | Type | In the register |

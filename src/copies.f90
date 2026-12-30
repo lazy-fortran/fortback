@@ -19,6 +19,7 @@ module copies
   integer :: count                                   ! of the present copy, in the order of their places
   integer(int64) :: place(most_parts)
   integer :: type(most_parts)
+  !$omp threadprivate(parts, first_part, next_part, part_type, part_place, count, place, type)
 
 contains
 

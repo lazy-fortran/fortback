@@ -62,6 +62,13 @@ module registers
   integer, allocatable :: loop_front(:), loop_exit(:)          ! for the first block of a loop: the one block in front, or behind
   integer, allocatable :: copies(:)                  ! of each value for the loops, one after the other
   integer :: values_before
+  !$omp threadprivate(uses, folded, place, block_begin, block_stop, use_first, use_place, use_block, used, used_count, parts)
+  !$omp threadprivate(part_from, part_to, part_block, part_next, part_of, part_first, part_last, part_in, stamp, web, near)
+  !$omp threadprivate(heir, frequency, weight, cost, homeless, in_the_way, meets_call, meets_copy, web_register, web_slot)
+  !$omp threadprivate(ranked, webs, event_first, event_next, event_place, event_kind, events, taken_first, taken_next, slots)
+  !$omp threadprivate(marks, waiting, free_at, first_place, last_place, list, is_taken, calls, quiet_loops, calls_at)
+  !$omp threadprivate(calls_until, meets, block_calls, loop_calls, loop_first_calls, quiet_loop, loud, loop_front, loop_exit)
+  !$omp threadprivate(copies, values_before)
 
 contains
 

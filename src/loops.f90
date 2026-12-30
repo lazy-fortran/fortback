@@ -30,6 +30,7 @@ module loops
   integer, allocatable :: parts(:)                   ! its blocks, the first one is its head
   integer, allocatable :: part_copy(:)               ! of a block of the loop in the present round
   integer :: part_count
+  !$omp threadprivate(front, outside, wide_of, widened, copy_of, later, is_number, parts, part_copy, part_count)
 
 contains
 

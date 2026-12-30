@@ -14,6 +14,7 @@ module temporaries
   integer(int64), parameter :: largest = 1024, largest_frame = 16384
   integer, allocatable :: calls(:), position(:)      ! those with n > 0, and where they stand in their block
   integer :: count
+  !$omp threadprivate(calls, position, count)
 
 contains
 

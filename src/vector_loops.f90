@@ -31,6 +31,8 @@ module vector_loops
   integer, parameter :: most_steps = 6
   integer :: steps, step_value(most_steps)           ! what addresses grow by in a round, only known at run time, and the bytes
   integer(int64) :: step_bytes(most_steps)           ! of an element, which it has to be
+  !$omp threadprivate(role, need, lane, stride, twin, wide, uses, inner, last_value, kept, known, are_counted, rest, next_rest)
+  !$omp threadprivate(counter, limit, first_step, needs_last, steps, step_value, step_bytes)
 
 contains
 

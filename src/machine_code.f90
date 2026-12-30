@@ -40,6 +40,8 @@ module machine_code
   integer, allocatable :: number_bytes_of(:), number_label(:)
   integer :: move_count
   integer, allocatable :: move_to(:), move_from(:), move_value(:), move_class(:)     ! places: register, or 32 + slot
+  !$omp threadprivate(frame, block_labels, goal, begins_wide, numbers, number_of, number_bytes_of, number_label, move_count)
+  !$omp threadprivate(move_to, move_from, move_value, move_class)
 
 contains
 

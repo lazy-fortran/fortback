@@ -30,6 +30,10 @@ module promotion
   integer, allocatable :: value_out(:), out_stamp(:), value_in(:), in_stamp(:), store_stamp(:), phi_of(:), phi_stamp(:)
   integer, allocatable :: waiting(:)
   integer :: stamp, first_value            ! first_value: of the piece at the start of the procedure
+  !$omp threadprivate(owners, is_shared, whole_parameters, whole_own, whole_frame, pieces, piece_first, piece_next, piece_bytes)
+  !$omp threadprivate(piece_type, piece_owner, first_use, last_use, piece_offset, mixed, next_use, border_first, border_next)
+  !$omp threadprivate(border_block, borders, value_out, out_stamp, value_in, in_stamp, store_stamp, phi_of, phi_stamp, waiting)
+  !$omp threadprivate(stamp, first_value)
 
 contains
 

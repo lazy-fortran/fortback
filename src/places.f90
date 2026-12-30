@@ -20,6 +20,7 @@ module places
   integer :: count, access(most)                     ! the loads and stores of the loop
   integer :: exits, exit_from(most_exits), exit_way(most_exits), exit_block(most_exits)
   integer :: old_variables, old_blocks
+  !$omp threadprivate(loud, blocks_in, count, access, exits, exit_from, exit_way, exit_block, old_variables, old_blocks)
 
 contains
 
