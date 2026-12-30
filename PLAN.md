@@ -99,8 +99,9 @@ is needed. Shaders come in as IR. [docs/graphics.md](docs/graphics.md) has the r
       Done when the kernels of G0 give the same bits on the GPU under Linux as on x86-64.
 - [ ] **G2 Few values alive at once.** The order of operations keeps their number low, and short calculations are repeated instead of stored. Registers decided the comparison of G4 with OpenACC.
       Done when a kernel with 100 values alive runs with 8 lanes on Gen9.5 without slow memory.
-- [ ] **G3 Library in fortrt:** kernels, memory, copies and waiting, above the interface of a driver, and elementary functions with 64 bits in
-      Fortran, because the processors have only approximate ones with 32. Done when one program runs unchanged on Linux and FortOS.
+- [ ] **G3 Library in fortrt:** kernels, memory, copies and waiting. It writes the commands of the GPU itself and gives them to the driver of the system
+      ([step 8 of fortrt](https://github.com/lazy-fortran/fortrt#readme)). fortback knows neither the driver nor the system. Also elementary functions with 64 bits in
+      Fortran, because the processors have only approximate ones with 32. Done when one program runs unchanged on the driver of Linux and on a second one.
 - [ ] **G4 Machine code for NVIDIA Blackwell** (RTX 5060 Ti), steps N1 to N4 of [the plan](docs/graphics.md#nvidia). The midpoint step of [SIMPLE](https://github.com/itpplasma/SIMPLE) decides. Measure: its generated CUDA, 1.8 s for
       16384 particles on this card, where OpenACC with nvfortran took 4.9 s. Done when the kernels of G0 give the same bits and SIMPLE takes at most 1.25 times as long as its CUDA.
 - [ ] **G5 OpenMP `target` and OpenACC** lead to the same kernels. They also say where data stay. Done when one program with each gives the bits of `do concurrent`.
