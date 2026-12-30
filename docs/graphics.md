@@ -13,7 +13,7 @@ SPIR-V ── reader ───────────┘                     �
 - **Machine code, not PTX.** PTX needs the compiler in NVIDIA's closed driver, which exists for a few systems only. It is not kept as a reference either: x86-64 judges the results, Mesa's NAK and `nvdisasm` judge the bytes, and
   existing CUDA programs judge the speed.
 - **Submitting** is the task of the driver, on FortOS and on Linux. [fortrt](https://github.com/lazy-fortran/fortrt) has the operations that a Fortran program calls.
-- **What may be read:** documents of the makers, headers under the MIT licence and the behaviour of tools. No source under the GPL or LGPL.
+- **What may be read:** documents of the makers, headers under the MIT licence and the behaviour of tools. No source under the GPL or LGPL. The [rules](gpu_rules.md) name each source and the reasons.
 
 ## What the IR learns
 
