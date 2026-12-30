@@ -18,6 +18,7 @@ module optimiser
   use addresses, only: add_addresses_in_front
   use vectors, only: make_vectors
   use register_calls, only: call_in_registers
+  use fixed_conditions, only: split_loops
   use counters, only: drop_counters, share_counters
   use registers, only: choose_addresses, assign_registers, split_at_loops
   use machine_code, only: write_machine_code
@@ -86,8 +87,24 @@ contains
 
   subroutine improve_loops()
     logical :: is_changed
+    integer :: round
     call remove_overwritten()
     call open_loops()
+    do round = 1, 4
+      call move_out_of_loops()                       ! what the conditions need
+      call split_loops(round == 1, is_changed)
+      if (.not. is_changed) exit
+      call tidy_blocks()
+      call find_dominators()
+      call simplify_until_stable()
+      call simplify_branches(is_changed)
+      if (is_changed) then
+        call tidy_blocks()
+        call find_dominators()
+        call simplify_until_stable()
+      end if
+      call open_loops()
+    end do
     call keep_in_loops(is_changed)
     if (is_changed) then
       call promote_variables(is_changed)

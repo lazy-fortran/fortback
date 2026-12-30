@@ -3,7 +3,7 @@
 Every procedure takes the same way from the [operations](ir.md) to machine code. There is no second path without optimisation.
 
 ```text
-operations ── values ── edges ── copies, promotion ⇄ simplify, temporaries, branches ── loops, places, addresses ── vectors ── counters ── registers ── machine_code ── A2
+operations ── values ── edges ── copies, promotion ⇄ simplify, temporaries, branches ── loops, fixed_conditions, places, addresses ── vectors ── counters ── registers ── machine_code ── A2
 ```
 
 | File in `src` | Task |
@@ -17,7 +17,8 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `branches.f90` | behind a branch its condition is a constant, a jump over a known condition leads directly to its target, a choice between two whole numbers needs no jump |
 | `temporaries.f90` | small memory for the length of a statement becomes a local variable |
 | `loops.f90` | loops of up to 16 rounds are written out if what stays of them is short, equal calculations and loads stand in front of the loop, counters have the width of addresses |
-| `places.f90` | a variable whose address is known elsewhere is a value during a loop without calls, loaded in front and stored on each way out |
+| `fixed_conditions.f90` | a condition that stays the same during a loop is asked once in front, and each answer gets its own copy of the loop |
+| `places.f90` | a variable whose address is known elsewhere is a value during a loop, loaded in front and stored on each way out. Calls in the loop must not reach it |
 | `addresses.f90` | the parts of an address that stay the same in a loop are added up in front of it |
 | `strides.f90` | counter times a distance known only at run time becomes a counter of its own |
 | `vectors.f90` | several rounds of a loop at once with AVX2, see below. It asks the next five one after the other |
@@ -63,7 +64,7 @@ Parameters and results of calls have 64 bits, each with the sign of its type.
 | `r14`, `r15` | distance to the data in memory, frame |
 
 A value that is needed behind a call gets a copy for each loop without calls, in front of it if it comes from outside, behind it if
-the loop gives it. So it has a register in the loop.
+the loop gives it. So it has a register in the loop. This also holds for a value that a phi joins with such a value.
 
 A real constant needs no register. It stands behind the code of the procedure, where an instruction reads it.
 
@@ -72,6 +73,14 @@ addresses that are multiples of 32.
 
 A value that finds no free register takes that of others if together they are used less often than itself. How often a block runs
 follows from its place: a loop eight times, each way of a branch equally often.
+
+## Calls of unknown procedures
+
+`candidate` names the procedures that a call through an address can reach. If the bodies are short, comparisons with their addresses
+lead to copies of them. The address comes from the type of an object. This type stays the same while a procedure has the object as an
+argument that is neither allocatable nor a pointer, so the comparison moves in front of the loop.
+
+A loop is copied up to 400 values long, and a procedure grows by at most 1500 values.
 
 ## Vectors
 
