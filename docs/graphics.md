@@ -5,14 +5,14 @@ How Fortran kernels and shaders become machine code of a GPU. The steps G0 to G7
 ```text
 do concurrent ── ffc ───────┐
 OpenMP, OpenACC ── ffc ─────┼── IR ── optimiser ──┬── Intel Gen9.5
-SPIR-V ── fortshade ───────────┘                     ├── NVIDIA Blackwell
+SPIR-V ── reader ───────────┘                     ├── NVIDIA Blackwell
                                                   ├── Metal, as text
                                                   └── x86-64: the same kernel as loops, the reference
 ```
 
 - **Machine code, not PTX.** PTX needs the compiler in NVIDIA's closed driver, which exists for a few systems only. It is not kept as a reference either: x86-64 judges the results, Mesa's NAK and `nvdisasm` judge the bytes, and
   existing CUDA programs judge the speed.
-- **Submitting** is the task of [fortgpu](https://github.com/lazy-fortran/fortgpu), on FortOS and on Linux. [fortrt](https://github.com/lazy-fortran/fortrt) has the operations that a Fortran program calls.
+- **Submitting** is the task of the driver, on FortOS and on Linux. [fortrt](https://github.com/lazy-fortran/fortrt) has the operations that a Fortran program calls.
 - **What may be read:** [rules for work on GPUs](https://github.com/lazy-fortran/fortos/blob/main/design/LICENCES.md#work-on-gpus).
 
 ## What the IR learns
@@ -104,7 +104,7 @@ Its last part writes a number into memory: this is the completion, without help 
 | N2 registers, barriers, clocks with a margin | the checker and the small machine accept the kernels of G0 | no |
 | N3 QMD and queue, submitted through NVIDIA's module on Linux | **the sum of two arrays is right on the RTX 5060 Ti** | yes |
 | N4 clocks measured and lowered | 1,000,000 runs with random data without an error. Speed as in G4 | yes |
-| N5 `fortgpu` starts the card in FortOS | the same kernel natively | yes |
+| N5 the driver starts the card in FortOS | the same kernel natively | yes |
 | N6 `fortai` on it, then both cards | first the small model, then the one of its published table | yes |
 
 - N1 and N2 can begin after G1, without a card. N3 tests encoder and QMD on Linux, where start and reset are solved.

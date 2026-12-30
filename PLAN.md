@@ -91,7 +91,7 @@ Each step runs the same suites as x86-64. A pass that needs the name of a proces
 ## Graphics processors
 
 One path for all kernels: ffc translates Fortran to the IR, and fortback writes the machine code of the GPU itself, for Intel and NVIDIA. Macs get Metal source text. fortgen writes Fortran, so there is one optimiser, and no toolkit
-is needed. Shaders come in as IR from [fortshade](https://github.com/lazy-fortran/fortshade). [docs/graphics.md](docs/graphics.md) has the reasons, what the IR learns, and the plan for NVIDIA.
+is needed. Shaders come in as IR. [docs/graphics.md](docs/graphics.md) has the reasons, what the IR learns, and the plan for NVIDIA.
 
 - [ ] **G0 Kernels in the IR:** the operation `round`, then groups, kinds of memory, barriers, atomic operations. The x86-64 output runs a kernel as loops and is the reference for all others.
       Done when a sum of arrays, a stencil and a histogram give the same bits as the loops in Fortran.
@@ -99,7 +99,7 @@ is needed. Shaders come in as IR from [fortshade](https://github.com/lazy-fortra
       Done when the kernels of G0 give the same bits on the GPU under Linux as on x86-64.
 - [ ] **G2 Few values alive at once.** The order of operations keeps their number low, and short calculations are repeated instead of stored. Registers decided the comparison of G4 with OpenACC.
       Done when a kernel with 100 values alive runs with 8 lanes on Gen9.5 without slow memory.
-- [ ] **G3 Library in fortrt:** kernels, memory, copies and waiting, above the library of [fortgpu](https://github.com/lazy-fortran/fortgpu), and elementary functions with 64 bits in
+- [ ] **G3 Library in fortrt:** kernels, memory, copies and waiting, above the interface of a driver, and elementary functions with 64 bits in
       Fortran, because the processors have only approximate ones with 32. Done when one program runs unchanged on Linux and FortOS.
 - [ ] **G4 Machine code for NVIDIA Blackwell** (RTX 5060 Ti), steps N1 to N4 of [the plan](docs/graphics.md#nvidia). The midpoint step of [SIMPLE](https://github.com/itpplasma/SIMPLE) decides. Measure: its generated CUDA, 1.8 s for
       16384 particles on this card, where OpenACC with nvfortran took 4.9 s. Done when the kernels of G0 give the same bits and SIMPLE takes at most 1.25 times as long as its CUDA.
