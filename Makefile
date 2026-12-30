@@ -1,7 +1,7 @@
 # Builds the back end with gfortran and tests it. FortFront stands beside fortback,
-# FortOS is downloaded at a fixed commit for the byte input and output of host programs.
-FORTOS_COMMIT := 2e3e24f6a648faa754ca3032650c5716e00e2c0b
-FORTOS := build/fortos-$(FORTOS_COMMIT)
+# fortseed is downloaded at a fixed commit for the byte input and output of host programs.
+FORTSEED_COMMIT := 7d9b09cd2e762c7dbca5deb84c50078a3ee867e0
+FORTSEED := build/fortseed-$(FORTSEED_COMMIT)
 FORTFRONT := $(if $(wildcard fortfront/src),,../)fortfront/src
 B := build
 vpath %.f90 src
@@ -28,12 +28,12 @@ define fetch
 	git -C $(@D) fetch -q --depth 1 https://github.com/lazy-fortran/$(1) $(2)
 	git -C $(@D) -c advice.detachedHead=false checkout -q FETCH_HEAD
 endef
-build/fortos-$(FORTOS_COMMIT)/Makefile:
-	$(call fetch,fortos,$(FORTOS_COMMIT))
-$(FORTOS)/tests/host/bytes.f90: | build/fortos-$(FORTOS_COMMIT)/Makefile
+build/fortseed-$(FORTSEED_COMMIT)/Makefile:
+	$(call fetch,fortseed,$(FORTSEED_COMMIT))
+$(FORTSEED)/tests/bytes.f90: | build/fortseed-$(FORTSEED_COMMIT)/Makefile
 
 # By gfortran, with all checks
-$(B)/host-%: $(B)/%.f90 $(FORTOS)/tests/host/bytes.f90
+$(B)/host-%: $(B)/%.f90 $(FORTSEED)/tests/bytes.f90
 	@mkdir -p $@-files
 	gfortran -std=f2018 -Wall -Werror -O1 -g -fcheck=all -fsanitize=undefined -fno-sanitize-recover -J $@-files -o $@ $^
 
