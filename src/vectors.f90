@@ -5,10 +5,10 @@
 ! operands shows that 16 or 32 bits are enough, although the program calculates with 64.
 module vectors
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u32, t_u64, &
+  use ir, only: t_f32, type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u32, t_u64, &
                 o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, o_subtract, o_multiply, &
                 o_divide, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_equal, o_not_equal, &
-                o_greater_equal, o_greater, o_less, o_less_equal, o_convert, o_square_root
+                o_greater_equal, o_greater, o_less, o_less_equal, o_convert, o_square_root, o_negate
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, before_of, operand, &
                     operand_from, order, order_count, first_of, last_of, end_kind, end_value, to_1, to_2, has_list, new_block, &
                     new_operands, make_value, link_last, is_constant, grow, grow_long, fact_of, lanes_of, wide_name, wide_used, &
@@ -36,6 +36,7 @@ module vectors
   logical :: needs_last                              ! something behind the loop uses values of the last round
   integer, parameter :: most_checks = 6
   integer :: checks, check_store(most_checks), check_other(most_checks)
+  logical :: is_strict(most_checks)                  ! the other place can be neither shortly in front nor behind
   integer, parameter :: most_steps = 6
   integer :: steps, step_value(most_steps)           ! what addresses grow by in a round, only known at run time, and the bytes
   integer(int64) :: step_bytes(most_steps)           ! of an element, which it has to be
@@ -348,6 +349,13 @@ contains
     end if
   end subroutine find_role_of
 
+  function minus_zero(type) result(bits)
+    integer, intent(in) :: type
+    integer(int64) :: bits
+    bits = ishft(-1_int64, 63)
+    if (type == t_f32) bits = 2147483648_int64
+  end function minus_zero
+
   function is_known_operation(v) result(answer)
     integer, intent(in) :: v
     logical :: answer
@@ -355,7 +363,7 @@ contains
     code = code_of(v)
     if (type_is_real(type_of(v))) then
       answer = code == o_add .or. code == o_subtract .or. code == o_multiply .or. code == o_divide .or. code == o_square_root .or. &
-               code == o_convert
+               code == o_convert .or. code == o_negate
     else
       answer = code == o_add .or. code == o_subtract .or. code == o_multiply .or. code == o_and .or. code == o_or .or. &
                code == o_xor .or. code == o_convert
@@ -815,8 +823,10 @@ contains
     if (x_of(s) == x_of(m)) then
       distance = n_of(m) - n_of(s)
       if (abs(distance) >= widest) return
-      if (distance >= 0 .and. code_of(m) == o_load .and. stands_before(m, s) .and. &
-          type_bytes(type_of(m)) == type_bytes(type_of(s))) return
+      if (code_of(m) == o_load .and. type_bytes(type_of(m)) == type_bytes(type_of(s))) then
+        if (distance == 0) return                    ! each lane gets what its own round has stored
+        if (distance > 0 .and. stands_before(m, s)) return
+      end if
       fits = .false.
       return
     end if
@@ -825,6 +835,7 @@ contains
     if (is_named(x) .and. is_named(y)) then
       if (code_of(x) /= code_of(y) .or. a_of(x) /= a_of(y)) return
     end if
+    if (is_asked(s, m)) return
     if (checks == most_checks) then
       fits = .false.
       return
@@ -832,7 +843,28 @@ contains
     checks = checks + 1
     check_store(checks) = s
     check_other(checks) = m
+    is_strict(checks) = .false.
   end subroutine compare_places
+
+  ! A load and a store of the same place need only one question, then for both orders
+  function is_asked(s, m) result(answer)
+    integer, intent(in) :: s, m
+    logical :: answer
+    integer :: k
+    answer = .true.
+    do k = 1, checks
+      is_strict(k) = .true.
+      if (are_same_places(s, (check_store(k))) .and. are_same_places(m, (check_other(k)))) return
+      if (are_same_places(m, (check_store(k))) .and. are_same_places(s, (check_other(k)))) return
+    end do
+    answer = .false.
+  end function is_asked
+
+  function are_same_places(a, b) result(answer)
+    integer, intent(in) :: a, b
+    logical :: answer
+    answer = x_of(a) == x_of(b) .and. n_of(a) == n_of(b) .and. type_bytes(type_of(a)) == type_bytes(type_of(b))
+  end function are_same_places
 
   function start_of(v, h) result(x)                  ! behind sums and counters: the address in front of the loop
     integer, intent(in) :: v, h
@@ -1169,7 +1201,7 @@ contains
       b = first_place(m, question, h)
       if (type_bytes(type_of(s)) == type_bytes(type_of(m))) then
         d = made(question, o_subtract, t_u64, a, b)
-        if (code_of(m) == o_load .and. stands_before(m, s)) then
+        if (code_of(m) == o_load .and. .not. is_strict(i) .and. stands_before(m, s)) then
           d = made(question, o_add, t_u64, d, whole(question, t_u64, -1_int64))
           c = compared(question, o_greater_equal, t_u64, d, whole(question, t_u64, int(widest - 1, int64)))
         else
@@ -1452,6 +1484,11 @@ contains
       w = lanes_value(b, code, bytes, x, 0)
       n_of(w) = n_of(y_of(v))
       if (code == o_shift_right .and. is_never_negative((x_of(v)), type)) type_of(w) = type_of_lane(bytes, .false.)
+    else if (code == o_negate) then                  ! -0.0 - x is -x for all numbers, also for both zeros
+      x = splat(whole(prepare_block, type, minus_zero(type)), bytes)
+      y = in_lanes((x_of(v)), type, bytes, .false., b, h)
+      w = lanes_value(b, o_subtract, bytes, x, y)
+      type_of(w) = type
     else
       x = in_lanes((x_of(v)), type, bytes, .false., b, h)
       y = 0
