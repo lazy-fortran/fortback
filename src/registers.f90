@@ -14,7 +14,8 @@ module registers
                     c_wide_call, c_add_subtract, e_branch
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_depth, loop_head, loop_before, successors, &
                    successor
-  use processor, only: registers_count, first_real, most_candidates, whole_register, real_register, is_kept, is_changed_by_copy
+  use processor, only: registers_count, holds_reals, most_candidates, whole_register, real_register, is_kept, is_changed_by_copy, &
+                       is_arm64
   implicit none
   private
   public :: choose_addresses, assign_registers, split_at_loops, register_of, slot_of, slots, is_folded, needs_place, is_made_again
@@ -490,7 +491,7 @@ contains
     if (uses(w) /= 1 .or. place(w) < last_change .or. a_of(w) /= 0 .or. z_of(w) /= 0) return
     if (lanes_of(w) /= lanes_of(v) .or. type_bytes(type_of(w)) /= type_bytes(type_of(v))) return
     if (lanes_of(w) > 0) then
-      answer = lanes_of(w)*type_bytes(type_of(w)) == 32 .or. lanes_of(w) == 2
+      answer = (lanes_of(w)*type_bytes(type_of(w)) == 32 .or. lanes_of(w) == 2) .and. .not. is_arm64
     else
       answer = type_is_real(type_of(w)) .eqv. type_is_real(type_of(v))
     end if
@@ -1008,7 +1009,7 @@ contains
     logical :: answer
     answer = .false.
     if (r < 0) return
-    if (is_in_real_register(w) .neqv. r >= first_real) return
+    if (is_in_real_register(w) .neqv. holds_reals(r)) return
     if (has_call .and. .not. is_kept(r)) return
     if (returns_twice .and. is_kept(r)) return
     if (has_copy .and. is_changed_by_copy(r)) return

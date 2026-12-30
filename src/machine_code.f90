@@ -22,7 +22,7 @@ module machine_code
   use instructions, only: vex, m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
                           place_bytes, at_place, with_memory, is_wide_now, second_now, vex_operand, &
                           vex_fused_constant
-  use processor, only: has_avx2
+  use processor, only: has_avx2, first_slot
   use wide_code, only: long_now, wide_pair, wide_twice, wide_swap, wide_lane
   use wide_code, only: scratch, in_memory, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, &
                        wide_shift, wide_compare, wide_select, wide_convert, wide_load_some, wide_store_some, wide_bits, &
@@ -1512,12 +1512,12 @@ contains
         move_from(k) = spare
       case (way_made)
         r = move_to(k)
-        if (r >= 32) then
+        if (r >= first_slot) then
           r = rcx
           if (move_class(k) > 2) r = xmm0
         end if
         call make_again((move_value(k)), r, table)
-        if (move_to(k) >= 32) call store_slot(r, move_to(k) - 32)
+        if (move_to(k) >= first_slot) call store_slot(r, move_to(k) - first_slot)
         call drop_move(k)
       case default
         call move((move_to(k)), (move_from(k)), (move_class(k)))
@@ -1529,25 +1529,25 @@ contains
   subroutine move(to, from, class)
     integer, intent(in) :: to, from, class
     if (class == 5) then
-      if (to < 32 .and. from < 32) then
+      if (to < first_slot .and. from < first_slot) then
         call wide_copy(to, from)
-      else if (to < 32) then
-        call load_wide_slot(to, from - 32)
-      else if (from < 32) then
-        call store_wide_slot(from, to - 32)
+      else if (to < first_slot) then
+        call load_wide_slot(to, from - first_slot)
+      else if (from < first_slot) then
+        call store_wide_slot(from, to - first_slot)
       else
-        call load_wide_slot(scratch, from - 32)
-        call store_wide_slot(scratch, to - 32)
+        call load_wide_slot(scratch, from - first_slot)
+        call store_wide_slot(scratch, to - first_slot)
       end if
-    else if (to < 32 .and. from < 32) then
+    else if (to < first_slot .and. from < first_slot) then
       call copy(to, from, class)
-    else if (to < 32) then
-      call load_slot(to, from - 32)
-    else if (from < 32) then
-      call store_slot(from, to - 32)
+    else if (to < first_slot) then
+      call load_slot(to, from - first_slot)
+    else if (from < first_slot) then
+      call store_slot(from, to - first_slot)
     else
-      call load_slot(rcx, from - 32)
-      call store_slot(rcx, to - 32)
+      call load_slot(rcx, from - first_slot)
+      call store_slot(rcx, to - first_slot)
     end if
   end subroutine move
 

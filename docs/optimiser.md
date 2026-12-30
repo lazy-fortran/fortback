@@ -21,7 +21,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `places.f90` | a variable whose address is known elsewhere is a value during a loop, loaded in front and stored on each way out. Calls in the loop must not reach it |
 | `addresses.f90` | the parts of an address that stay the same in a loop are added up in front of it |
 | `strides.f90` | counter times a distance known only at run time becomes a counter of its own |
-| `vectors.f90` | several rounds of a loop at once with AVX2, see below. It asks the next five one after the other |
+| `vectors.f90` | several rounds of a loop at once with AVX2 or NEON, see below. It asks the next five one after the other |
 | `vector_loops.f90` | which loops fit, and what each value is in a round: fixed, linear, a sum, one per lane |
 | `number_ranges.f90` | which numbers a whole number can be, and how many bits show it |
 | `vector_lanes.f90` | how many bytes each number gets |
@@ -37,7 +37,8 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `registers.f90` | time in which each value is alive, one place for the values that a phi joins, registers by use for the time they are needed |
 | `code_layout.f90` | where jumps lead and the order of the moves at the end of a block, for every processor |
 | `machine_code.f90` | instructions of x86-64 as bytes |
-| `arm64_code.f90`, `arm64_instructions.f90` | the same for ARM64, see below |
+| `arm64_code.f90`, `arm64_lanes.f90`, `arm64_instructions.f90` | the same for ARM64, see below |
+| `arm64_addresses.f90` | sums of a base and a distance in front of loops, only for ARM64 |
 | `instructions.f90`, `wide_code.f90` | the bytes of single instructions, those of AVX2 for `vectors.f90` |
 | `a2_lines.f90` | labels and addresses in the language of A2 |
 | `optimiser.f90` | the order of the passes |
@@ -118,7 +119,7 @@ forms keep the upper half, which costs up to 250 cycles each on Zen 3.
 ## Bundles
 
 Outside of loops over elements, equal operations on `f64` often stand side by side: real and imaginary part, the components of a state, the same function of two
-numbers. With `has_avx2`, `bundles.f90` puts two of them into one register of 16 bytes.
+numbers. With `has_avx2` or on ARM64, `bundles.f90` puts two of them into one register of 16 bytes.
 
 - **Beginning:** two stores to neighbouring places, then two quotients, two roots or two calls of one function that has a form for several numbers.
 - **Growth:** the operands are taken in as long as they are equal operations. A sum beside a difference becomes `vaddsubpd` or `vfmaddsub`. Neighbouring loads are one load, also in reverse order.
@@ -140,23 +141,28 @@ Sine and cosine of the same number are joined before, and equal calls of functio
 
 ### ARM64
 
-The passes are the same, and values have the same numbers of registers. `arm64_instructions.f90` gives each number its register:
+The passes are the same. `arm64_instructions.f90` gives each number its register:
 
 | Register | Use |
 | --- | --- |
 | `x0 x1 x2 d0 d1` | within one operation, as `rax rcx rdx xmm0 xmm1` |
-| `x9 x15 x16 x17 d31` | within one instruction of A2, an address, a number |
+| `x9 x15 x16 x17 d28` to `d31` | within one instruction of A2, an address, a number |
 | `x27 x29` | values that live across calls |
-| `x3 x4 x10` to `x14`, `x19`, `d2` to `d15` | values. A call changes them |
+| `x3` to `x8`, `x10` to `x14`, `x19` to `x24`, `d2` to `d27` | values. A call changes them |
 | `x25 x26 x28` | distance to the data, frame, stack pointer. A2 calls the first two `t6` and `t7` |
 
-Not used yet: NEON for vectors, addresses that change with the access, pairs of loads and stores, conditional jumps without a second jump, and the
-other 17 registers for real numbers. A load or number that x86-64 has within an operation gets an instruction of its own.
+- **Vectors:** NEON with 16 bytes (`arm64_lanes.f90`). Every ARM64 has it, so no loop asks for the processor. There are no accesses under a mask, so the loop as it was does the last rounds.
+- **Bundles:** as with `has_avx2`.
+- **Addresses:** an access has an index or a distance. In a loop, `arm64_addresses.f90` puts `base + distance` in front of it.
+- **Object files:** constants stand behind the procedure and a conditional jump is one instruction, if the procedure is short enough for a distance of 1 MB.
+
+Not used yet: addresses that change with the access, pairs of loads and stores. A load or number that x86-64 has within an operation gets an
+instruction of its own.
 
 ## What a front end has to give
 
 `vectors NAME` allows vectors in its procedure. `NAME` returns 2 in `rax` if the processor has AVX2 and the system keeps its
-registers, otherwise 1, and changes no other register. Without the operation no instruction beyond SSE2 is used.
+registers, otherwise 1, and changes no other register. ARM64 does not call it. Without the operation no instruction beyond SSE2 is used.
 
 
 `variable n bytes` begins the life of local memory from byte n on. Behind it, `local n` means this variable. `shared n bytes` does the

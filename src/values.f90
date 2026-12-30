@@ -636,7 +636,7 @@ contains
     case (o_pure)
       call note_pure(list, i)
     case (o_vectors)
-      if (level == 0 .and. .not. is_arm64) wide_name = list%op(i)%a      ! it asks for AVX2
+      if (level == 0) wide_name = list%op(i)%a       ! it asks for AVX2
     case (o_fence)
       v = add_value(code, t_none, 0, 0, 0_int64)
     case (o_mark, o_take, o_release)
@@ -791,7 +791,7 @@ contains
     type(code_list), intent(in) :: list
     integer, intent(in) :: i
     integer :: k
-    if (list%op(i)%n == 0 .or. is_arm64) return       ! those forms are written for x86-64
+    if (list%op(i)%n == 0) return
     k = i + 1
     do while (list%op(k)%code == o_pure)
       k = k + 1
