@@ -20,6 +20,7 @@ the sources of a front end. [docs/ir.md](docs/ir.md) defines the operations.
 | `optimiser.f90` | operations to machine code, with the passes of [docs/optimiser.md](docs/optimiser.md) |
 | `a2_output.f90` | procedures and data in the language of A2, so A2 resolves all names and no linker is needed |
 | `ir_to_a2.f90` | program: IR text to A2 text |
+| `eu_instructions.f90` | one instruction of Intel graphics (EU, generation 9.5) to its 16 bytes |
 | `object_file.f90` | program: assembled bytes to an ELF object file for x86-64 |
 
 ```sh
