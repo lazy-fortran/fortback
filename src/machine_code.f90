@@ -14,7 +14,7 @@ module machine_code
                     c_fused, c_wide_call, c_second, wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, &
                     e_jump, e_branch, e_switch, e_return
   use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, uses_rbx, uses_rbp
-  use edges, only: successors, successor
+  use edges, only: successors, successor, loop_depth
   use a2_lines, only: a2_text, line, put_label, labels, write_address
   use instructions, only: m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
                           place_bytes, at_place, with_memory, is_wide_now, second_now, vex_operand, &
@@ -1501,6 +1501,9 @@ contains
       end if
       if (goal(first) == next) then
         call jump_on(ieor(condition, 1), second)
+      else if (goal(second) /= next .and. loop_depth(goal(second)) > loop_depth(goal(first))) then
+        call jump_on(ieor(condition, 1), second)     ! one jump for each further round
+        call jump_to(first)
       else
         call jump_on(condition, first)
         if (goal(second) /= next) call jump_to(second)

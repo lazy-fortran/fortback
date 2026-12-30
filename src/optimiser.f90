@@ -4,7 +4,7 @@ module optimiser
   use names, only: name_table, put_name
   use ir, only: code_list, o_call
   use values, only: read_procedure
-  use edges, only: tidy_blocks, find_blocks_before, find_dominators, find_loops, split_edges
+  use edges, only: tidy_blocks, find_blocks_before, find_dominators, find_loops, split_edges, keep_loops_together
   use copies, only: split_short_copies
   use strides, only: count_in_strides
   use fused, only: fuse_products
@@ -79,6 +79,7 @@ contains
     call find_loops()
     call split_at_loops()
     call assign_registers()
+    call keep_loops_together()
     call write_machine_code(table)
   end subroutine write_procedure
 
