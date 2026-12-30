@@ -73,7 +73,7 @@ contains
     if (.not. has_effect(code)) return
     if (code == o_store .or. code == o_copy_memory .or. code == o_clear_memory) then
       call new_state((block_of(v)), v)
-    else if (code /= o_call .or. n_of(v) == 0) then  ! mark, take and release change nothing
+    else if (code /= o_call .or. n_of(v) == 0) then  ! mark, take, release and pure functions change nothing
       call new_state((block_of(v)), 0)
     end if
   end subroutine note_effect

@@ -10,11 +10,11 @@ module values
                 o_negate, o_equal, o_not_equal, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, &
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
                 o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere, o_shared, &
-                o_any_order
+                o_any_order, o_pure
   implicit none
   private
-  public :: m_mark, m_complete_mark, m_take, m_release, add_variable
-  public :: lanes_of, wide_name, wide_used, c_splat, c_reduce, c_wide, c_quiet, c_fused
+  public :: m_mark, m_complete_mark, m_take, m_release, m_pure, add_variable, wide_form
+  public :: lanes_of, wide_name, wide_used, c_splat, c_reduce, c_wide, c_quiet, c_fused, c_wide_call
   public :: c_phi, c_bits, c_select, e_none, e_jump, e_branch, e_switch, e_return
   public :: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, before_of, &
             same_as
@@ -32,9 +32,11 @@ module values
 
   integer, parameter :: c_phi = 60, c_bits = 61, c_select = 62       ! besides those of the IR
   integer, parameter :: c_splat = 63, c_reduce = 64, c_wide = 65, c_quiet = 66, c_fused = 67
+  integer, parameter :: c_wide_call = 68
   ! c_bits: the same bits as another type of this size
 
   integer(int64), parameter :: m_mark = 1, m_complete_mark = 2, m_take = 3, m_release = 4      ! n of a call, otherwise 0
+  integer(int64), parameter :: m_pure = 5            ! its result depends only on its operands
 
   ! x, y, z are the operands. Load and store: x + index*scale + n is the address, y the value. Convert and c_bits: a is the type
   ! before. c_select: x if z is not 0, otherwise y. Calls and c_phi: x is the first of y places in operand, z the address for
@@ -44,8 +46,11 @@ module values
   ! lane or none. c_splat: x in all lanes. c_reduce: operation n of all lanes of x. c_wide: 2 if the processor has the instructions.
   ! c_quiet: none of them follow
   !
+  ! c_wide_call: the procedure a for all lanes of x and y, that wide_form gives.
   ! c_fused, also with several lanes: x*y + z with one rounding. n = 1: -x*y + z, 2: x*y - z
   integer :: values_count
+  integer :: pure_count = 0                          ! functions of this program with a form for several lanes
+  integer :: pure_name(40), pure_wide(40), pure_lanes(40)
   integer, allocatable :: code_of(:), type_of(:), x_of(:), y_of(:), z_of(:), index_of(:), scale_of(:), a_of(:)
   integer(int64), allocatable :: n_of(:)
   integer, allocatable :: lanes_of(:)                ! 0: an ordinary value
@@ -607,10 +612,13 @@ contains
       v = add_value(code, type, x, count, 0_int64)
       z_of(v) = z
       a_of(v) = list%op(i)%a
+      if (list%op(i - 1)%code == o_pure) n_of(v) = m_pure
       if (type /= t_none) call push(v)
     case (o_object)
       call note_object(n, int(list%op(i)%a))
     case (o_elsewhere, o_any_order)
+    case (o_pure)
+      call note_pure(list, i)
     case (o_vectors)
       if (level == 0) wide_name = list%op(i)%a
     case (o_fence)
@@ -671,6 +679,26 @@ contains
       end if
     end select
   end subroutine read_operation
+
+  subroutine note_pure(list, i)                      ! the function of the call behind it, and the one for several lanes
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: i
+    if (list%op(i)%n == 0) return
+    if (wide_form(list%op(i + 1)%a, int(list%op(i)%n)) > 0 .or. pure_count == size(pure_name)) return
+    pure_count = pure_count + 1
+    pure_name(pure_count) = list%op(i + 1)%a
+    pure_wide(pure_count) = list%op(i)%a
+    pure_lanes(pure_count) = int(list%op(i)%n)
+  end subroutine note_pure
+
+  function wide_form(name, lanes) result(wide)       ! of a function, 0: none for so many lanes
+    integer, intent(in) :: name, lanes
+    integer :: wide, k
+    wide = 0
+    do k = 1, pure_count
+      if (pure_name(k) == name .and. pure_lanes(k) == lanes) wide = pure_wide(k)
+    end do
+  end function wide_form
 
   ! The address on the stack belongs to this object of the present procedure. k < 0: a part with memory of its own, which is another
   ! object than all other such parts in every procedure
