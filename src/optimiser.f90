@@ -25,6 +25,7 @@ module optimiser
   use machine_code, only: write_machine_code
   use arm64_code, only: write_arm64_code
   use processor, only: is_arm64
+  use arm64_addresses, only: add_distances_in_front
   use a2_lines, only: a2_text, makes_object, labels, foreign_uses
   implicit none
   private
@@ -84,6 +85,10 @@ contains
     if (is_changed .or. is_joined) call simplify_values(is_changed)    ! what uses their results
     call fuse_products()
     call choose_addresses()
+    if (is_arm64) then
+      call open_loops()
+      call add_distances_in_front()
+    end if
     call remove_unused()
     call split_edges()
     call find_dominators()

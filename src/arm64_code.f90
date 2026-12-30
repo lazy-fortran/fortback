@@ -11,15 +11,21 @@ module arm64_code
                 o_square_root
   use values, only: code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, block_count, first_of, &
                     end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, case_to, order, order_count, &
-                    frame_bytes, class_of, is_constant, c_fused, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return
+                    frame_bytes, class_of, is_constant, grow, grow_long, values_count, &
+                    c_fused, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return, &
+                    lanes_of, c_splat, c_reduce, c_quiet, c_pair, c_lane, c_swap, c_wide_call, c_second
   use code_layout, only: goal, find_goals, following, needs_frame, known_zeros, power_of, list_moves, next_move, drop_move, &
                          move_to, move_from, move_value, move_class, way_none, way_ring, way_made
   use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, is_used
   use edges, only: loop_depth
+  use processor, only: holds_reals, first_slot
   use a2_lines, only: a2_text, line, put_label, labels, is_empty, distance_behind_data, makes_object
   use arm64_instructions, only: word, three, two_reals, three_reals, add_number, set_number, copy, access, access_at, bit_field, &
                                 choose, set_from_condition, x_of_register, place_register, second_register, call_register, &
                                real_spare
+  use arm64_lanes, only: lanes_copy, lanes_bits, lanes_splat, lanes_splat_real, lanes_pair, lanes_lane, lanes_swap, &
+                         lanes_operation, lanes_multiply_long, lanes_fused, lanes_shift, lanes_compare, lanes_select, &
+                         lanes_convert, lanes_reduce, lanes_scratch
   implicit none
   private
   public :: write_arm64_code
@@ -43,11 +49,12 @@ module arm64_code
                                i_to_64 = 505593856_int64, i_to_32 = 509755392_int64
   integer(int64), parameter :: i_product_and = 520093696_int64, i_minus_product = 520126464_int64, i_product_minus = 522223616_int64
   integer(int64), parameter :: i_from_signed = 505544704_int64, i_from_unsigned = 505610240_int64, i_to_signed = 2654470144_int64, &
-                               i_to_unsigned = 2654535680_int64, i_real_zero = 788587520_int64
+                               i_to_unsigned = 2654535680_int64, i_real_zero = 788587520_int64, &
+                               i_real_number = 505417728_int64, i_load_near = 469762048_int64
   integer(int64), parameter :: i_bits_to_32 = 505872384_int64, i_bits_to_64 = 2657550336_int64, i_bits_from_32 = 505806848_int64, &
                                i_bits_from_64 = 2657484800_int64
   integer(int64), parameter :: i_push = 4162817920_int64, i_push_real = 4229926784_int64, i_jump_if = 1409286208_int64, &
-                               i_jump_register = 3592355840_int64, &
+                               i_jump_register = 3592355840_int64, i_call_register = 3594452992_int64, &
                                i_address_here = 268435456_int64
   ! Conditions. The last bit turns one round
   integer, parameter :: if_equal = 0, if_not_equal = 1, if_above_or_same = 2, if_below = 3, if_negative = 4, if_above = 8, &
@@ -57,6 +64,11 @@ module arm64_code
   integer :: block_labels                            ! label of block b: block_labels + b
   integer :: m_base, m_index, m_scale                ! the present place in memory, m_index = -1: none
   integer(int64) :: m_distance
+  logical :: is_near                                 ! no place of the procedure is farther away than 1 MB
+  integer :: numbers                                 ! real numbers behind the procedure
+  integer(int64), allocatable :: number(:)
+  integer, allocatable :: number_label(:)
+  !$omp threadprivate(is_near, numbers, number, number_label)
   !$omp threadprivate(frame, block_labels, m_base, m_index, m_scale, m_distance)
 
 contains
@@ -65,6 +77,8 @@ contains
     type(name_table), intent(in) :: table
     integer(int64) :: bytes
     integer :: i, b, v
+    numbers = 0
+    is_near = makes_object .and. values_count < 15000
     frame = 0
     if (needs_frame()) frame = iand(frame_bytes + 7, -8_int64)
     bytes = frame + 8*slots
@@ -88,6 +102,7 @@ contains
       end do
       call write_end(b, following(i), table)
     end do
+    call write_numbers()
   end subroutine write_arm64_code
 
   subroutine move_kept(kind)                         ! 0: into the frame, 1: back
@@ -122,12 +137,14 @@ contains
     d = x_of_register(to)
     n = x_of_register(from)
     if (to == from) return
-    if (to >= 16 .and. from >= 16) then
+    if (class == 5) then
+      call lanes_copy(d, n)
+    else if (holds_reals(to) .and. holds_reals(from)) then
       call two_reals(i_real_copy, 1, d, n)
-    else if (to >= 16) then
+    else if (holds_reals(to)) then
       if (class == 1 .or. class == 3) call two_reals(i_bits_to_32, 0, d, n)
       if (class == 2 .or. class == 4) call two_reals(i_bits_to_64, 0, d, n)
-    else if (from >= 16) then
+    else if (holds_reals(from)) then
       if (class == 1 .or. class == 3) call two_reals(i_bits_from_32, 0, d, n)
       if (class == 2 .or. class == 4) call two_reals(i_bits_from_64, 0, d, n)
     else
@@ -155,6 +172,10 @@ contains
         call set_number(r, n_of(v), wide_type(type_of(v)))
       else if (n_of(v) == 0) then
         call word(i_real_zero + r)
+      else if (short_form(n_of(v), wide_type(type_of(v))) >= 0) then
+        call two_reals(i_real_number + 8192_int64*short_form(n_of(v), wide_type(type_of(v))), wide_type(type_of(v)), r, 0)
+      else if (is_near) then
+        call near(i_load_near + int(wide_type(type_of(v)), int64)*1073741824 + r, label_of_number(n_of(v)))
       else
         call set_number(second_register, n_of(v), wide_type(type_of(v)))
         if (type_of(v) == t_f32) call two_reals(i_bits_to_32, 0, r, second_register)
@@ -166,6 +187,47 @@ contains
       call add_number(r, frame_register, frame_place(v), 1)
     end if
   end subroutine make_again
+
+  function short_form(n, wide) result(bits)          ! of the bits n of a real number like 1.0 or 0.5, -1: it has none
+    integer(int64), intent(in) :: n
+    integer, intent(in) :: wide
+    integer :: bits, place, upper, half
+    bits = -1
+    place = 19 + 29*wide                             ! of the last of 4 bits behind the point
+    if (iand(n, ishft(1_int64, place) - 1) /= 0) return
+    half = 32
+    if (wide == 1) half = 256
+    upper = int(iand(ishft(n, -place - 6), int(2*half - 1, int64)))
+    if (upper /= half .and. upper /= half - 1) return
+    bits = int(iand(ishft(n, -place), 63_int64))
+    if (upper == half - 1) bits = bits + 64
+    if (btest(n, 31 + 32*wide)) bits = bits + 128
+  end function short_form
+
+  function label_of_number(n) result(label)          ! the numbers stand behind the procedure
+    integer(int64), intent(in) :: n
+    integer :: label, i
+    do i = 1, numbers
+      label = number_label(i)
+      if (number(i) == n) return
+    end do
+    numbers = numbers + 1
+    call grow_long(number, numbers)
+    call grow(number_label, numbers)
+    labels = labels + 1
+    number(numbers) = n
+    number_label(numbers) = labels
+    label = labels
+  end function label_of_number
+
+  subroutine write_numbers()
+    integer :: i
+    do i = 1, numbers
+      call put_label(':', number_label(i))
+      call word(iand(number(i), 4294967295_int64))
+      call word(ishft(number(i), -32))
+    end do
+  end subroutine write_numbers
 
   !> The distance to the name stands behind the instructions. They read it, add it to the address behind it and jump over it
   subroutine write_address(v, r, table)
@@ -211,8 +273,13 @@ contains
       r = x_of_register(register_of(v))
       return
     end if
-    if (slot_of(v) == 0) call make_again(v, r, table)
-    if (slot_of(v) > 0) call move_slot(1, is_real(v), r, slot_of(v))
+    if (slot_of(v) == 0) then
+      call make_again(v, r, table)
+    else if (lanes_of(v) > 0) then
+      call move_wide_slot(1, r, slot_of(v))
+    else
+      call move_slot(1, is_real(v), r, slot_of(v))
+    end if
   end function fetch
 
   function fetch_folded(v, spare, table) result(r)   ! also if the operation shall read it from memory, which none can here
@@ -234,6 +301,11 @@ contains
     call access(8, kind, on_real, r, frame_register, -(frame + 8*s))
   end subroutine move_slot
 
+  subroutine move_wide_slot(kind, r, s)              ! four slots, s is the last one with the lowest address
+    integer, intent(in) :: kind, r, s
+    call access(16, kind, .true., r, frame_register, -(frame + 8*s))
+  end subroutine move_wide_slot
+
   function home(v) result(r)                         ! where the result v comes, a spare one if it stands in memory
     integer, intent(in) :: v
     integer :: r
@@ -244,7 +316,8 @@ contains
   subroutine settle(v)
     integer, intent(in) :: v
     if (register_of(v) >= 0 .or. slot_of(v) == 0) return
-    call move_slot(0, is_real(v), home(v), slot_of(v))
+    if (lanes_of(v) > 0) call move_wide_slot(0, home(v), slot_of(v))
+    if (lanes_of(v) == 0) call move_slot(0, is_real(v), home(v), slot_of(v))
   end subroutine settle
 
   subroutine wrap(type, r)                           ! 8 and 16 bits stand with their sign in 32
@@ -270,7 +343,11 @@ contains
     type(name_table), intent(in) :: table
     integer :: code, x
     code = code_of(v)
-    if (is_folded(v)) return
+    if (is_folded(v) .or. code == c_quiet) return
+    if (lanes_of(v) > 0) then
+      call write_lanes(v, table)
+      return
+    end if
     select case (code)
     case (o_store)
       x = fetch((y_of(v)), 0, table)
@@ -302,6 +379,17 @@ contains
       call write_choice(v, table)
     case (c_fused)
       call write_fused(v, table)
+    case (c_wide_call)
+      call copy_real(0, fetch((x_of(v)), 0, table))
+      if (y_of(v) > 0) call copy_real(1, fetch((y_of(v)), 1, table))
+      call call_name((a_of(v)), table)
+      call copy_real(home(v), 0)
+    case (c_second)
+      call copy_real(home(v), 1)
+    case (c_lane)
+      call lanes_lane(home(v), fetch((x_of(v)), 0, table), int(n_of(v)))
+    case (c_reduce)
+      call lanes_reduce(home(v), fetch((x_of(v)), 0, table), int(n_of(v)), (type_of(v)), lanes_of(x_of(v)))
     case (o_negate, o_square_root)
       call write_single(v, table)
     case default
@@ -315,6 +403,68 @@ contains
     end select
     call settle(v)
   end subroutine write_value
+
+  subroutine write_lanes(v, table)                   ! an operation with several lanes
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: code, x, y, z, d, bytes, full
+    code = code_of(v)
+    bytes = type_bytes(type_of(v))
+    full = 0
+    if (lanes_of(v)*bytes > 8) full = 1
+    if (code == o_store) then
+      y = fetch((y_of(v)), 0, table)
+      call find_memory(v, table)
+      call access_bytes(lanes_of(v)*bytes, 0, .true., y)
+      return
+    end if
+    if (register_of(v) < 0 .and. slot_of(v) == 0) return
+    d = home(v)
+    if (code == o_load) then
+      call find_memory(v, table)
+      call access_bytes(lanes_of(v)*bytes, 1, .true., d)
+      call settle(v)
+      return
+    end if
+    x = fetch((x_of(v)), 0, table)
+    y = 1
+    if (y_of(v) > 0) y = fetch((y_of(v)), 1, table)
+    select case (code)
+    case (c_wide_call)
+      call lanes_copy(0, x)
+      if (y_of(v) > 0) call lanes_copy(1, y)
+      call call_name((a_of(v)), table)
+      call lanes_copy(d, 0)
+    case (c_bits)
+      call lanes_bits(d, x)
+    case (c_splat)
+      if (is_real(x_of(v))) call lanes_splat_real(d, x, bytes)
+      if (.not. is_real(x_of(v))) call lanes_splat(d, x, bytes)
+    case (c_pair)
+      call lanes_pair(d, x, y)
+    case (c_swap)
+      call lanes_swap(d, x)
+    case (c_fused)
+      z = fetch((z_of(v)), real_spare, table)
+      call lanes_fused(d, x, y, z, int(n_of(v)), full, (type_of(v)))
+    case (c_select)
+      z = fetch((z_of(v)), lanes_scratch, table)
+      call lanes_select(d, x, y, z)
+    case (o_convert)
+      call lanes_convert(d, x, (a_of(v)), (type_of(v)), lanes_of(v))
+    case (o_shift_left, o_shift_right)
+      call lanes_shift(code, full, d, x, (type_of(v)), int(n_of(v)))
+    case default
+      if (code >= o_equal .and. code <= o_greater_equal) then
+        call lanes_compare(code, full, d, x, y, (a_of(v)))
+      else if (code == o_multiply .and. bytes == 8 .and. .not. is_real(v)) then
+        call lanes_multiply_long(d, x, y, n_of(v) == 2)
+      else
+        call lanes_operation(code, full, d, x, y, (type_of(v)))
+      end if
+    end select
+    call settle(v)
+  end subroutine write_lanes
 
   subroutine find_memory(v, table)                   ! of a load or store. Spare: x1 and x2
     integer, intent(in) :: v
@@ -335,12 +485,15 @@ contains
 
   subroutine access_place(type, kind, r)             ! 0: store, 1: load
     integer, intent(in) :: type, kind, r
-    integer :: bytes, way
-    logical :: on_real
-    bytes = type_bytes(type)
-    on_real = type_is_real(type)
+    integer :: way
     way = kind
-    if (kind == 1 .and. bytes < 4 .and. type_is_signed(type)) way = 3
+    if (kind == 1 .and. type_bytes(type) < 4 .and. type_is_signed(type)) way = 3
+    call access_bytes(type_bytes(type), way, type_is_real(type), r)
+  end subroutine access_place
+
+  subroutine access_bytes(bytes, way, on_real, r)    ! way: as `access` has it
+    integer, intent(in) :: bytes, way, r
+    logical, intent(in) :: on_real
     if (m_index < 0) then
       call access(bytes, way, on_real, r, m_base, m_distance)
     else if (m_distance == 0 .and. (m_scale == 1 .or. m_scale == bytes)) then
@@ -349,7 +502,7 @@ contains
       call three(i_add + 1024*power_of(int(m_scale, int64)), 1, place_register, m_base, m_index)
       call access(bytes, way, on_real, r, place_register, m_distance)
     end if
-  end subroutine access_place
+  end subroutine access_bytes
 
   subroutine write_load(v, table)
     integer, intent(in) :: v
@@ -652,17 +805,24 @@ contains
       k = fetch((z_of(v)), call_register, table)
       call word(i_address_here + 96 + 9)             ! adr x9, behind the jump
       call word(i_push + 9)
-      call word(i_jump_register + 32*k)
+      if (makes_object) call word(i_call_register + 32*k)
+      if (.not. makes_object) call word(i_jump_register + 32*k)
     else
-      call put_text(a2_text, 'call ')
-      call put_name(a2_text, table, a_of(v))
-      call put_byte_to(a2_text, 10)
+      call call_name((a_of(v)), table)
     end if
     if (y_of(v) > 0) call add_number(stack_register, stack_register, 8_int64*y_of(v), 1)
     if (type_of(v) == t_none) return
     if (register_of(v) >= 0) call move_place(register_of(v), 8, class_of(type_of(v)))
     if (slot_of(v) > 0) call move_slot(0, .false., result_register, slot_of(v))
   end subroutine write_call
+
+  subroutine call_name(name, table)
+    integer, intent(in) :: name
+    type(name_table), intent(in) :: table
+    call put_text(a2_text, 'call ')
+    call put_name(a2_text, table, name)
+    call put_byte_to(a2_text, 10)
+  end subroutine call_name
 
   subroutine push_argument(v, table)
     integer, intent(in) :: v
@@ -787,6 +947,14 @@ contains
 
   ! ------ Ends of blocks
 
+  subroutine near(instruction, label)                ! an instruction with the distance to a label
+    integer(int64), intent(in) :: instruction
+    integer, intent(in) :: label
+    call put_text(a2_text, 'near ')
+    call put_hexadecimal(a2_text, instruction, 8)
+    call put_label(' ', label)
+  end subroutine near
+
   subroutine jump_to(b)
     integer, intent(in) :: b
     call put_label('jump ', block_labels + goal(b))
@@ -794,6 +962,10 @@ contains
 
   subroutine jump_on(condition, label)               ! the opposite condition jumps over the jump, which reaches farther
     integer, intent(in) :: condition, label
+    if (is_near) then
+      call near(i_jump_if - 64 + condition, label)
+      return
+    end if
     call word(i_jump_if + ieor(condition, 1))
     call put_label('jump ', label)
   end subroutine jump_on
@@ -884,7 +1056,7 @@ contains
       on_real = move_class(k) > 2
       if (way == way_ring) then
         spare = 0
-        if (move_from(k) >= 16 .and. move_from(k) < 32) spare = 16
+        if (holds_reals(move_from(k))) spare = 16
         call move((spare), (move_from(k)), (move_class(k)))
         move_from(k) = spare
         cycle
@@ -892,9 +1064,9 @@ contains
       if (way == way_made) then
         to = move_to(k)
         r = 0
-        if (to < 32) r = x_of_register(to)
+        if (to < first_slot) r = x_of_register(to)
         call make_again((move_value(k)), r, table)
-        if (to >= 32) call move_slot(0, on_real, r, to - 32)
+        if (to >= first_slot) call move_slot(0, on_real, r, to - first_slot)
       else
         call move((move_to(k)), (move_from(k)), (move_class(k)))
       end if
@@ -904,15 +1076,21 @@ contains
 
   subroutine move(to, from, class)                   ! places: registers, or 32 + slot
     integer, intent(in) :: to, from, class
-    if (to < 32 .and. from < 32) then
+    if (to < first_slot .and. from < first_slot) then
       call move_place(to, from, class)
-    else if (to < 32) then
-      call move_slot(1, to >= 16, x_of_register(to), from - 32)
-    else if (from < 32) then
-      call move_slot(0, from >= 16, x_of_register(from), to - 32)
+    else if (class == 5) then
+      if (to < first_slot) call move_wide_slot(1, x_of_register(to), from - first_slot)
+      if (to >= first_slot .and. from < first_slot) call move_wide_slot(0, x_of_register(from), to - first_slot)
+      if (to < first_slot .or. from < first_slot) return
+      call move_wide_slot(1, 1, from - first_slot)
+      call move_wide_slot(0, 1, to - first_slot)
+    else if (to < first_slot) then
+      call move_slot(1, holds_reals(to), x_of_register(to), from - first_slot)
+    else if (from < first_slot) then
+      call move_slot(0, holds_reals(from), x_of_register(from), to - first_slot)
     else
-      call move_slot(1, .false., 1, from - 32)
-      call move_slot(0, .false., 1, to - 32)
+      call move_slot(1, .false., 1, from - first_slot)
+      call move_slot(0, .false., 1, to - first_slot)
     end if
   end subroutine move
 

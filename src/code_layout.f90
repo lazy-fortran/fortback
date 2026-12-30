@@ -1,11 +1,12 @@
 ! What the machine code of every processor needs: where jumps lead, and the moves at the end of a block. Places are registers, 0 to 31,
-! or 32 + slot.
+! or first_slot + slot.
 module code_layout
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: o_constant, o_local, o_multiply
   use values, only: code_of, type_of, x_of, y_of, n_of, next_of, operand, operand_from, block_count, first_of, end_kind, to_1, &
                     order, order_count, class_of, lanes_of, is_constant, grow, c_phi, e_jump
   use registers, only: register_of, slot_of, is_made_again
+  use processor, only: first_slot
   implicit none
   private
   public :: goal, find_goals, following, needs_frame, known_zeros, power_of, has_register, place_or_none, stands_in_slot
@@ -126,7 +127,7 @@ contains
     integer, intent(in) :: v
     integer :: p
     p = register_of(v)
-    if (p < 0) p = 32 + slot_of(v)
+    if (p < 0) p = first_slot + slot_of(v)
   end function place_of
 
   subroutine list_moves(b, s)                        ! from block b to s
@@ -151,7 +152,7 @@ contains
     from = -1                                        ! made at this place
     if (.not. is_made_again(x)) then
       from = place_of(x)
-      if (from == 32) from = -1
+      if (from == first_slot) from = -1
     end if
     if (from == place_of(v)) return
     move_count = move_count + 1

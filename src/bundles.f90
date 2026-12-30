@@ -10,7 +10,7 @@ module bundles
                     same_as, wide_form, wide_used, grow, m_pure, c_phi, c_wide_call, c_pair, c_lane, c_swap, c_add_subtract
   use edges, only: sequence, reached_count
   use memory, only: open_memory, are_apart
-  use processor, only: has_avx2
+  use processor, only: has_avx2, is_arm64
   implicit none
   private
   public :: bundle_operations
@@ -45,7 +45,7 @@ contains
     logical, intent(out) :: is_changed
     integer :: i, v, k
     is_changed = .false.
-    if (.not. has_avx2) return
+    if (.not. (has_avx2 .or. is_arm64)) return
     call grow(uses, values_count + 1)
     call grow(bundle_of, values_count + 1)
     call grow(place, values_count + 1)
@@ -183,7 +183,7 @@ contains
     do k = x_of(v), x_of(v) + y_of(v) - 1
       if (type_of(operand(k)) /= t_f64) return
     end do
-    answer = wide_form((a_of(v)), 4) > 0
+    answer = wide_form((a_of(v)), merge(2, 4, is_arm64)) > 0
   end function is_function
 
   function touches_memory(v) result(answer)
@@ -519,7 +519,7 @@ contains
         if (fact_of(v) == fact_of(high(k))) fact_of(w) = fact_of(v)
       else if (code == o_call) then
         w = make_value(c_wide_call, t_f64, x, y, 0_int64)
-        a_of(w) = wide_form((a_of(v)), 4)
+        a_of(w) = wide_form((a_of(v)), merge(2, 4, is_arm64))
       else
         if (code_of(high(k)) /= code) code = c_add_subtract
         w = make_value(code, t_f64, x, y, 0_int64)

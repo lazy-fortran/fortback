@@ -7,7 +7,8 @@ module vectors
   use values, only: end_kind, to_1, to_2, wide_name, e_branch
   use edges, only: sequence, reached_count, loop_head
   use loops, only: front_of
-  use vector_loops, only: r_fixed, are_counted, rest, limit, find_counter, count_uses, role_of, find_roles
+  use processor, only: is_arm64
+  use vector_loops, only: widest, r_fixed, are_counted, rest, limit, find_counter, count_uses, role_of, find_roles
   use vector_lanes, only: choose_lanes
   use vector_places, only: find_dependences
   use vector_code, only: build
@@ -23,6 +24,8 @@ contains
     logical :: fits
     is_changed = .false.
     if (wide_name == 0) return
+    widest = 32
+    if (is_arm64) widest = 16
     are_counted = .false.
     count = reached_count
     do i = 1, count

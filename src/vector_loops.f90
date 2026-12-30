@@ -14,7 +14,8 @@ module vector_loops
   public :: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, role, need, lane, stride, twin, wide, uses, last_value, kept, &
             are_counted, rest, counter, limit, first_step, needs_last, steps, step_value, step_bytes
 
-  integer, parameter :: widest = 32                  ! bytes of a register
+  integer :: widest = 32                             ! bytes of a register
+  !$omp threadprivate(widest)
   integer, parameter :: r_other = 0, r_fixed = 1, r_linear = 2, r_vector = 3, r_mask = 4, r_control = 5, r_sum = 6
   integer, allocatable :: role(:), need(:), lane(:)  ! need: lowest bits that others look at, for a mask bytes. lane: bytes of one
   integer(int64), allocatable :: stride(:)           ! of a linear value: how much it grows in a round

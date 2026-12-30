@@ -10,7 +10,7 @@ module vector_code
                     c_wide_call, wide_form, e_jump, e_branch, stands_before
   use edges, only: add_from, add_operand
   use loops, only: front_of
-  use processor, only: has_avx2
+  use processor, only: has_avx2, is_arm64
   use number_ranges, only: find_range, is_never_negative, has_32_bits
   use vector_loops, only: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, role, need, lane, stride, twin, wide, uses, &
                           last_value, kept, rest, counter, limit, first_step, needs_last, steps, step_value, step_bytes, &
@@ -189,7 +189,7 @@ contains
     logical :: answer
     integer :: v, work
     answer = .false.
-    if (needs_last) return
+    if (needs_last .or. is_arm64) return             ! ARM has no loads and stores with masks
     work = 0
     v = first_of(h)
     do while (v > 0)
@@ -372,7 +372,7 @@ contains
   subroutine ask_memory(question, h, count)
     integer, intent(in) :: question, h, count
     integer :: i, s, m, a, b, c, d, answer, rounds
-    if (has_avx2) then
+    if (has_avx2 .or. is_arm64) then
       answer = whole(question, t_i32, 1_int64)
     else
       c = made(question, c_wide, t_i32, 0, 0)
