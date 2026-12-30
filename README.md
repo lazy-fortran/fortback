@@ -26,7 +26,7 @@ the sources of a front end. [docs/ir.md](docs/ir.md) defines the operations.
 | `object_file.f90` | program: assembled bytes to an ELF object file for x86-64 |
 
 ```sh
-make -j -O test    # needs gfortran and git, downloads FortOS at a fixed commit
+make -j -O test    # needs gfortran and git, downloads fortseed at a fixed commit
 ```
 
 The test compares the A2 written for `test/control.ir` with a regression golden. No Python and no Node are used anywhere.
