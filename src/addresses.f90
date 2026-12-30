@@ -138,7 +138,7 @@ contains
     same = start                                     ! the terms start to same - 1 are known in front
     if (h > 0) then
       do k = start, end_of_terms
-        if (is_outside((value(k)), h)) then
+        if (is_known_in_front(k, h)) then
           call exchange(k, same)
           same = same + 1
         end if
@@ -176,6 +176,13 @@ contains
     end if
     w = now
   end function sum_in
+
+  function is_known_in_front(k, h) result(answer)    ! both factors of the term. The second one can stand in a loop around the first
+    integer, intent(in) :: k, h
+    logical :: answer
+    answer = is_outside((value(k)), h)
+    if (answer .and. scale(k) > 0) answer = is_outside((scale(k)), h)
+  end function is_known_in_front
 
   function value_of(k, b, before) result(w)          ! of a term, with 64 bits
     integer, intent(in) :: k, b, before

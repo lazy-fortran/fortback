@@ -6,7 +6,7 @@ module wide_code
   implicit none
   private
   public :: scratch, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, wide_shift, wide_compare, &
-            wide_select, wide_convert, wide_multiply_long, wide_load_some, wide_store_some, wide_bits
+            wide_select, wide_convert, wide_multiply_long, write_fused, wide_load_some, wide_store_some, wide_bits
 
   integer, parameter :: scratch = 31, none = 16
 
@@ -119,6 +119,33 @@ contains
     call vex_two(1, 1, 0, 1, 244, d, x, y)
     call vex_two(1, 1, 0, 1, 212, d, d, scratch)
   end subroutine wide_multiply_long
+
+  ! d = x*y + z, signs = 1: -x*y + z, 2: x*y - z. Its instruction puts the result into one of its operands
+  subroutine write_fused(d, x, y, z, signs, bytes, is_wide)
+    integer, intent(in) :: d, x, y, z, signs, bytes
+    logical, intent(in) :: is_wide
+    integer :: code, double, long
+    code = 184                                       ! b8: d = x*y + d
+    if (signs == 1) code = 188
+    if (signs == 2) code = 186
+    double = 0
+    if (bytes == 8) double = 1
+    long = 1
+    if (.not. is_wide) then
+      code = code + 1
+      long = 0
+    end if
+    if (d == z) then
+      call vex_two(2, 1, double, long, code, d, x, y)
+    else if (d == x) then
+      call vex_two(2, 1, double, long, code - 16, d, y, z)                ! a8: d = x*d + y
+    else if (d == y) then
+      call vex_two(2, 1, double, long, code - 16, d, x, z)
+    else
+      call wide_copy(d, z)
+      call vex_two(2, 1, double, long, code, d, x, y)
+    end if
+  end subroutine write_fused
 
   subroutine wide_shift(code, d, x, type, n)         ! at least 2 bytes. The result is the second operand of the instruction
     integer, intent(in) :: code, d, x, type, n

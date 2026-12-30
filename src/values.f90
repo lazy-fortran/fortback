@@ -13,7 +13,7 @@ module values
   implicit none
   private
   public :: m_mark, m_complete_mark, m_take, m_release, add_variable
-  public :: lanes_of, wide_name, wide_used, c_splat, c_reduce, c_wide, c_quiet
+  public :: lanes_of, wide_name, wide_used, c_splat, c_reduce, c_wide, c_quiet, c_fused
   public :: c_phi, c_bits, c_select, e_none, e_jump, e_branch, e_switch, e_return
   public :: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, before_of, &
             same_as
@@ -30,7 +30,7 @@ module values
   public :: is_pure, has_effect, has_list, resolve, new_operands, class_of, is_commutative, is_constant, is_short
 
   integer, parameter :: c_phi = 60, c_bits = 61, c_select = 62       ! besides those of the IR
-  integer, parameter :: c_splat = 63, c_reduce = 64, c_wide = 65, c_quiet = 66
+  integer, parameter :: c_splat = 63, c_reduce = 64, c_wide = 65, c_quiet = 66, c_fused = 67
   ! c_bits: the same bits as another type of this size
 
   integer(int64), parameter :: m_mark = 1, m_complete_mark = 2, m_take = 3, m_release = 4      ! n of a call, otherwise 0
@@ -42,6 +42,8 @@ module values
   ! Values with several lanes, see vectors.f90: lanes_of is their number, the type that of one lane. A comparison has all bits of a
   ! lane or none. c_splat: x in all lanes. c_reduce: operation n of all lanes of x. c_wide: 2 if the processor has the instructions.
   ! c_quiet: none of them follow
+  !
+  ! c_fused, also with several lanes: x*y + z with one rounding. n = 1: -x*y + z, 2: x*y - z
   integer :: values_count
   integer, allocatable :: code_of(:), type_of(:), x_of(:), y_of(:), z_of(:), index_of(:), scale_of(:), a_of(:)
   integer(int64), allocatable :: n_of(:)
