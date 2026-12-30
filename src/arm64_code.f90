@@ -201,7 +201,7 @@ contains
     if (upper /= half .and. upper /= half - 1) return
     bits = int(iand(ishft(n, -place), 63_int64))
     if (upper == half - 1) bits = bits + 64
-    if (btest(n, 31 + 32*wide)) bits = bits + 128
+    if (iand(ishft(n, -31 - 32*wide), 1_int64) == 1) bits = bits + 128
   end function short_form
 
   function label_of_number(n) result(label)          ! the numbers stand behind the procedure
