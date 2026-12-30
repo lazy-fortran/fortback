@@ -3,7 +3,7 @@
 Every procedure takes the same way from the [operations](ir.md) to machine code. There is no second path without optimisation.
 
 ```text
-operations ── values ── edges ── copies, promotion ⇄ simplify, temporaries, branches ── loops, places, addresses ── vectors ── registers ── machine_code ── A2
+operations ── values ── edges ── copies, promotion ⇄ simplify, temporaries, branches ── loops, places, addresses ── vectors ── counters ── registers ── machine_code ── A2
 ```
 
 | File in `src` | Task |
@@ -21,6 +21,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `addresses.f90` | the parts of an address that stay the same in a loop are added up in front of it |
 | `strides.f90` | counter times a distance known only at run time becomes a counter of its own |
 | `vectors.f90` | several rounds of a loop at once with AVX2, see below |
+| `counters.f90` | one counter for the rounds and all addresses of a loop |
 | `fixed_data.f90` | loads from tables that no program changes are numbers |
 | `real_arithmetic.f90` | sums, products and quotients of real constants, rounded as the processor does |
 | `processor.f90` | what the processor of the program has, set by the front end |

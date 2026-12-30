@@ -17,6 +17,7 @@ module optimiser
   use places, only: keep_in_loops
   use addresses, only: add_addresses_in_front
   use vectors, only: make_vectors
+  use counters, only: drop_counters, share_counters
   use registers, only: choose_addresses, assign_registers, split_at_loops
   use machine_code, only: write_machine_code
   use a2_lines, only: a2_text, makes_object
@@ -109,6 +110,12 @@ contains
     end if
     call tidy_blocks()
     call find_dominators()
+    call remove_unused()
+    call find_loops()
+    call drop_counters(is_changed)
+    if (is_changed) call remove_unused()
+    call share_counters(is_changed)
+    if (is_changed) call simplify_values(is_changed)
     call remove_unused()
   end subroutine improve_loops
 

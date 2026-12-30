@@ -11,7 +11,7 @@ module registers
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, operand, &
                     same_as, final_value, unlink, make_value, link_first, link_last, operand_from, block_count, first_of, &
                     end_kind, end_value, order, order_count, is_reached, grow, grow_long, lanes_of, wide_used, has_list, &
-                    is_constant, is_short, is_commutative, returns_twice, c_phi, c_bits, c_select, c_quiet, e_branch
+                    is_constant, is_short, is_commutative, returns_twice, c_phi, c_bits, c_select, c_quiet, c_fused, e_branch
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_depth, loop_head, loop_before, successors, &
                    successor
   implicit none
@@ -528,6 +528,7 @@ contains
           do k = 1, used_count
             call count_use((used(k)), (place(v)), b)
           end do
+          if (code_of(v) == c_fused) heir(first_operand(v)) = v
           if ((code_of(v) >= o_add .and. code_of(v) <= o_convert .or. code_of(v) == c_select) .and. needs_place(v)) then
             heir(x_of(v)) = v
             if (is_commutative(code_of(v))) then
@@ -914,10 +915,18 @@ contains
     if (answer) answer = is_free(w, r)
   end function may_have
 
+  function first_operand(v) result(x)                ! whose register can become that of the result, 0: none
+    integer, intent(in) :: v
+    integer :: x
+    x = 0
+    if (.not. has_list(code_of(v))) x = x_of(v)
+    if (code_of(v) == c_fused) x = z_of(v)           ! mostly a sum in a loop
+  end function first_operand
+
   subroutine choose_register(w)
     integer, intent(in) :: w
     logical :: has_call, has_copy
-    integer :: k, r, v, step, suits, most, best
+    integer :: k, r, v, step, suits, most, best, x
     has_call = meets_call(w)
     has_copy = meets_copy(w)
     if (near(w) > 0) then
@@ -928,9 +937,10 @@ contains
       end if
     end if
     v = w                                            ! the register of the first operand saves a copy
-    if (x_of(v) > 0 .and. .not. has_list(code_of(v))) then
-      if (needs_place((x_of(v)))) then
-        r = web_register(web_of((x_of(v))))
+    x = first_operand(v)
+    if (x > 0) then
+      if (needs_place(x)) then
+        r = web_register(web_of(x))
         if (may_have(w, r, has_call, has_copy)) then
           call take(w, r)
           return
@@ -962,9 +972,10 @@ contains
       end do
       v = w
       do step = 1, 3
-        if (has_list(code_of(v)) .or. x_of(v) == 0) exit
-        if (.not. needs_place((x_of(v)))) exit
-        v = web_of((x_of(v)))
+        x = first_operand(v)
+        if (x == 0) exit
+        if (.not. needs_place(x)) exit
+        v = web_of(x)
         if (web_register(v) >= 0) exit
         if (.not. may_have(v, r, (meets_call(v)), (meets_copy(v)))) exit
         suits = suits + 1

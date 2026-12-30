@@ -27,6 +27,8 @@ module vectors
   integer(int64), allocatable :: stride(:)           ! of a linear value: how much it grows in a round
   integer, allocatable :: twin(:), wide(:)           ! of a value of the loop: the scalar and the vector value in the new one
   integer, allocatable :: uses(:), inner(:)
+  integer, allocatable :: last_value(:)              ! of a linear phi: behind the new loop
+  integer :: next_index                              ! what the counter that ends the new loop has in the next round
   integer :: known                                   ! values for which the arrays have room
   logical :: are_counted
   integer :: rest, next_rest                         ! the counter of the loop: phi and what follows. 0: it grows, and it is
@@ -159,6 +161,7 @@ contains
     call grow(twin, known + 1)
     call grow(wide, known + 1)
     call grow(uses, known + 1)
+    call grow(last_value, known + 1)
     call grow(inner, known + 1)
     do i = 1, known
       uses(i) = 0
@@ -317,7 +320,7 @@ contains
       if (x /= r_linear) return
       if (stride(x_of(v)) /= type_bytes(type_of(v))) return
       if (code == o_store) then
-        y = role_of((y_of(v)), h)
+        y = as_vector(role_of((y_of(v)), h))
         if (y /= r_vector .and. y /= r_fixed) return
       end if
       role(v) = r_vector
@@ -329,8 +332,10 @@ contains
     if (y_of(v) > 0) y = role_of((y_of(v)), h)
     if ((x == r_linear .or. y == r_linear) .and. (x == r_linear .or. x == r_fixed) .and. (y == r_linear .or. y == r_fixed)) then
       call find_stride(v, x, y)
-      return
+      if (role(v) /= r_other) return
     end if
+    x = as_vector(x)
+    y = as_vector(y)
     if (x /= r_vector .and. x /= r_fixed .and. x /= r_mask .or. y /= r_vector .and. y /= r_fixed .and. y /= r_mask) return
     if (code >= o_equal .and. code <= o_greater_equal) then
       if (x == r_mask .or. y == r_mask .or. x == r_fixed .and. y == r_fixed) return
@@ -353,6 +358,13 @@ contains
     end if
   end subroutine find_role_of
 
+  function as_vector(role) result(r)                 ! a linear value is also there in all lanes if an operation needs it so
+    integer, intent(in) :: role
+    integer :: r
+    r = role
+    if (role == r_linear) r = r_vector
+  end function as_vector
+
   function minus_zero(type) result(bits)
     integer, intent(in) :: type
     integer(int64) :: bits
@@ -370,7 +382,7 @@ contains
                code == o_convert .or. code == o_negate
     else
       answer = code == o_add .or. code == o_subtract .or. code == o_multiply .or. code == o_and .or. code == o_or .or. &
-               code == o_xor .or. code == o_convert
+               code == o_xor .or. code == o_convert .or. code == o_negate
       if (code == o_shift_left .or. code == o_shift_right) then
         if (.not. is_constant(y_of(v))) return
         answer = n_of(y_of(v)) > 0 .and. n_of(y_of(v)) < 8*type_bytes(type_of(v))
@@ -643,6 +655,9 @@ contains
         call find_lane_of_sum(v, h, fits)
       else if (role(v) == r_sum) then
         lane(v) = type_bytes(type_of(v))
+      else if (role_of(v, h) == r_linear .and. need(v) > 0) then
+        lane(v) = lane_for(v, (need(v)))
+        if (lane(v) > type_bytes(type_of(v))) fits = .false.
       end if
       v = before_of(v)
     end do
@@ -654,6 +669,13 @@ contains
       v = next_of(v)
     end do
     together = widest/most
+    v = first_of(h)
+    do while (v > 0)
+      if (role_of(v, h) == r_linear .and. lane(v) > 0) then    ! the distances of the lanes have to fit into one byte each
+        if (together > 8 .or. lane(v) < 4 .or. abs(stride(v)) > 15) fits = .false.
+      end if
+      v = next_of(v)
+    end do
   end subroutine find_lanes
 
   subroutine find_lane_of_sum(v, h, fits)
@@ -662,7 +684,7 @@ contains
     integer :: x
     x = x_of(v)
     if (role_of(x, h) == r_sum) x = y_of(v)
-    if (role_of(x, h) /= r_vector) fits = .false.
+    if (as_vector(role_of(x, h)) /= r_vector) fits = .false.
     if (fits) call ask(x, 8*type_bytes(type_of(v)), h)
   end subroutine find_lane_of_sum
 
@@ -709,7 +731,7 @@ contains
       lane(v) = lane_for(v, bits)
       call ask(x, bits, h)
       if (lane(v) == 8 .and. .not. is_never_negative(x, type)) fits = .false.
-    case (o_shift_left)
+    case (o_shift_left, o_negate)
       lane(v) = lane_for(v, n)
       call ask(x, n, h)
     case (o_and)
@@ -774,7 +796,7 @@ contains
     x = x_of(v)
     from = a_of(v)
     to = type_of(v)
-    if (role_of(x, h) /= r_vector) fits = .false.
+    if (as_vector(role_of(x, h)) /= r_vector) fits = .false.
     if (.not. fits) return
     if (type_is_real(from) .and. type_is_real(to)) then
       lane(v) = type_bytes(to)
@@ -917,7 +939,7 @@ contains
 
   subroutine build(h)
     integer, intent(in) :: h
-    integer :: front, question, prepare, loop, behind, exit_block, v, count, least, k, new_rest, now_rest, type
+    integer :: front, question, prepare, loop, behind, exit_block, v, count, least, k, new_rest, now_rest, type, left, index
     logical :: has_mask
     wide_used = .true.
     front = front_of(h)
@@ -946,7 +968,9 @@ contains
     to_2(question) = h
     end_kind(prepare) = e_jump
     to_1(prepare) = loop
+    call find_ends(h, prepare, count, left, index)
     call open_phis(h, prepare, loop)
+    call open_ramps(h, prepare, loop)
     if (rest > 0) then
       now_rest = twin(rest)
     else
@@ -955,23 +979,28 @@ contains
     masks = 0
     call write_round(loop, h)
     new_rest = made(loop, o_add, type, now_rest, whole(loop, type, int(-together, int64)))
-    call close_phis(h, loop, new_rest)
+    call close_phis(h, loop, new_rest, index)
+    call close_ramps(h, loop)
     if (rest == 0) call close_phi(now_rest, loop, new_rest)
     end_kind(loop) = e_branch
-    end_value(loop) = compared(loop, o_greater_equal, type, new_rest, whole(loop, type, int(least, int64)))
+    if (index > 0) then
+      end_value(loop) = compared(loop, o_not_equal, (type_of(index)), next_index, (last_value(index)))
+    else
+      end_value(loop) = compared(loop, o_greater_equal, type, new_rest, whole(loop, type, int(least, int64)))
+    end if
     to_1(loop) = loop
     to_2(loop) = behind
     if (has_mask) then
-      call write_rest(h, prepare, behind, exit_block, count, new_rest)
+      call write_rest(h, prepare, behind, exit_block, count, left)
       return
     end if
-    call leave_phis(h, front, behind, new_rest)
+    call leave_phis(h, front, behind, left)
     v = made(behind, c_quiet, t_i32, 0, 0)
     end_kind(behind) = e_jump
     to_1(behind) = h
     if (needs_last) return
     end_kind(behind) = e_branch
-    end_value(behind) = compared(behind, o_equal, type, new_rest, whole(behind, type, 0_int64))
+    end_value(behind) = compared(behind, o_equal, type, left, whole(behind, type, 0_int64))
     to_1(behind) = exit_block
     to_2(behind) = h
     k = 0
@@ -981,6 +1010,43 @@ contains
     end if
     if (k == 1) call add_from(exit_block, h, behind)
   end subroutine build
+
+  ! What is known in front of the loop: the rounds that it leaves over, last_value of each linear phi, and index: the one
+  ! whose last value ends the loop, so that no other counter is needed. 0: none
+  subroutine find_ends(h, b, count, left, index)
+    integer, intent(in) :: h, b, count
+    integer, intent(out) :: left, index
+    integer :: v, done, type, rounds
+    type = type_of(count)
+    left = count
+    if (needs_last) left = made(b, o_add, type, count, whole(b, type, -1_int64))
+    left = made(b, o_and, type, left, whole(b, type, int(together - 1, int64)))
+    if (needs_last) left = made(b, o_add, type, left, whole(b, type, 1_int64))
+    done = made(b, o_subtract, type, count, left)
+    index = 0
+    v = first_of(h)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) exit
+      if (v /= rest .and. role(v) /= r_sum) then
+        rounds = done
+        if (type_bytes(type_of(v)) == 8 .and. type_bytes(type) == 4) rounds = long(b, done)
+        if (type_bytes(type_of(v)) == 4 .and. type_bytes(type) == 8) then
+          rounds = made(b, o_convert, t_i32, done, 0)
+          a_of(rounds) = type
+        end if
+        rounds = made(b, o_multiply, type_of(v), rounds, whole(b, type_of(v), (stride(v))))
+        last_value(v) = made(b, o_add, type_of(v), rounds, from_front(v, h))
+        if (stride(v) > 0 .and. type_bytes(type_of(v)) == 8 .and. uses(v) > 1) then
+          if (index == 0) then
+            index = v
+          else if (uses(v) > uses(index)) then
+            index = v
+          end if
+        end if
+      end if
+      v = next_of(v)
+    end do
+  end subroutine find_ends
 
   subroutine write_round(b, h)                       ! of all lanes
     integer, intent(in) :: b, h
@@ -1029,8 +1095,8 @@ contains
     answer = work >= least_work
   end function takes_mask
 
-  subroutine write_rest(h, prepare, behind, exit_block, count, new_rest)
-    integer, intent(in) :: h, prepare, behind, exit_block, count, new_rest
+  subroutine write_rest(h, prepare, behind, exit_block, count, left)
+    integer, intent(in) :: h, prepare, behind, exit_block, count, left
     integer :: some, done, v, w, now, type, k
     type = type_of(count)
     call new_blocks(h, 2, some)
@@ -1039,7 +1105,7 @@ contains
     end_value(prepare) = compared(prepare, o_greater_equal, type, count, whole(prepare, type, int(together, int64)))
     to_2(prepare) = some
     end_kind(behind) = e_branch
-    end_value(behind) = compared(behind, o_equal, type, new_rest, whole(behind, type, 0_int64))
+    end_value(behind) = compared(behind, o_equal, type, left, whole(behind, type, 0_int64))
     to_1(behind) = done
     to_2(behind) = some
     now = 0
@@ -1048,10 +1114,10 @@ contains
       if (code_of(v) == c_phi) then
         w = new_phi(some, prepare, (type_of(v)), from_front(v, h))
         if (v == rest) then
-          call close_phi(w, behind, new_rest)
+          call close_phi(w, behind, left)
           now = w
         else
-          call close_phi(w, behind, (need(v)))
+          call close_phi(w, behind, (last_value(v)))
         end if
         twin(v) = w
       else
@@ -1060,9 +1126,14 @@ contains
       end if
       v = next_of(v)
     end do
+    v = first_of(h)
+    do while (v > 0)
+      if (is_ramp(v, h)) wide(v) = ramp(lanes_value(some, c_splat, (lane(v)), scalar(v, some, h), 0), v, some)
+      v = next_of(v)
+    end do
     if (now == 0) then
       now = new_phi(some, prepare, type, count)
-      call close_phi(now, behind, new_rest)
+      call close_phi(now, behind, left)
     end if
     call make_masks(some, now)
     call write_round(some, h)
@@ -1298,6 +1369,55 @@ contains
     end do
   end subroutine open_phis
 
+  ! ------ Linear values in lanes: i, i + 1, i + 2, ... They go on by a sum of their own
+
+  function is_ramp(v, h) result(answer)
+    integer, intent(in) :: v, h
+    logical :: answer
+    answer = role_of(v, h) == r_linear .and. lane(v) > 0
+  end function is_ramp
+
+  function ramp(first, v, b) result(w)               ! first: the value of the first lane in all lanes
+    integer, intent(in) :: first, v, b
+    integer :: w, k, bits
+    integer(int64) :: packed
+    packed = 0
+    do k = 0, together - 1                           ! the distances, one byte each
+      packed = ior(packed, ishft(iand(k*stride(v), 255_int64), 8*k))
+    end do
+    bits = lanes_value(b, c_bits, 1, whole(b, t_i64, packed), 0)
+    w = lanes_value(b, o_convert, (lane(v)), bits, 0)
+    a_of(w) = t_i8
+    w = lanes_value(b, o_add, (lane(v)), first, w)
+  end function ramp
+
+  subroutine open_ramps(h, prepare, loop)
+    integer, intent(in) :: h, prepare, loop
+    integer :: v, w
+    v = first_of(h)
+    do while (v > 0)
+      if (is_ramp(v, h)) then
+        w = ramp(splat(first_value(v, prepare, h), (lane(v))), v, prepare)
+        wide(v) = new_phi(loop, prepare, type_of_lane((lane(v)), .true.), w)
+        lanes_of(wide(v)) = together
+      end if
+      v = next_of(v)
+    end do
+  end subroutine open_ramps
+
+  subroutine close_ramps(h, loop)
+    integer, intent(in) :: h, loop
+    integer :: v, step
+    v = first_of(h)
+    do while (v > 0)
+      if (is_ramp(v, h)) then
+        step = splat(whole(prepare_block, t_i64, together*stride(v)), (lane(v)))
+        call close_phi((wide(v)), loop, lanes_value(loop, o_add, (lane(v)), (wide(v)), step))
+      end if
+      v = next_of(v)
+    end do
+  end subroutine close_ramps
+
   function phi_of_sum(v, h) result(p)
     integer, intent(in) :: v, h
     integer :: p
@@ -1305,8 +1425,8 @@ contains
     if (role_of(p, h) /= r_sum .or. code_of(p) /= c_phi) p = y_of(v)
   end function phi_of_sum
 
-  subroutine close_phis(h, loop, new_rest)           ! what the next round gets
-    integer, intent(in) :: h, loop, new_rest
+  subroutine close_phis(h, loop, new_rest, index)    ! what the next round gets
+    integer, intent(in) :: h, loop, new_rest, index
     integer :: v, w, next
     v = first_of(h)
     do while (v > 0)
@@ -1320,7 +1440,7 @@ contains
       else
         w = twin(v)
         next = made(loop, o_add, type_of(v), w, whole(loop, type_of(v), together*stride(v)))
-        need(v) = next
+        if (v == index) next_index = next
       end if
       call close_phi(w, loop, next)
       v = next_of(v)
@@ -1334,21 +1454,21 @@ contains
     y_of(v) = 2
   end subroutine close_phi
 
-  subroutine leave_phis(h, front, behind, new_rest)  ! where the loop h goes on
-    integer, intent(in) :: h, front, behind, new_rest
+  subroutine leave_phis(h, front, behind, left)  ! where the loop h goes on
+    integer, intent(in) :: h, front, behind, left
     integer :: v, x, next
     v = first_of(h)
     do while (v > 0)
       if (code_of(v) /= c_phi) exit
       if (v == rest) then
-        x = new_rest
+        x = left
       else if (role(v) == r_sum) then
         next = from_round(v, h)
         x = made(behind, c_reduce, type_of(v), wide(next), 0)
         n_of(x) = code_of(next)
         x = made(behind, code_of(next), type_of(v), start_from(v, front), x)
       else
-        x = need(v)
+        x = last_value(v)
       end if
       call add_operand(v, x, behind)
       v = next_of(v)
@@ -1492,6 +1612,10 @@ contains
       w = lanes_value(b, code, bytes, x, 0)
       n_of(w) = n_of(y_of(v))
       if (code == o_shift_right .and. is_never_negative((x_of(v)), type)) type_of(w) = type_of_lane(bytes, .false.)
+    else if (code == o_negate .and. .not. type_is_real(type)) then
+      x = splat(whole(prepare_block, t_i32, 0_int64), bytes)
+      y = in_lanes((x_of(v)), type, bytes, .false., b, h)
+      w = lanes_value(b, o_subtract, bytes, x, y)
     else if (code == o_negate) then                  ! -0.0 - x is -x for all numbers, also for both zeros
       x = splat(whole(prepare_block, type, minus_zero(type)), bytes)
       y = in_lanes((x_of(v)), type, bytes, .false., b, h)
