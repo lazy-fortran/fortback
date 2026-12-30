@@ -1,21 +1,22 @@
-! A variable whose address a procedure knows stands in memory. In a loop that loads and stores it alone it becomes a value all the
-! same: it is loaded in front and stored on each way out. For this the loop gets a variable of its own, which promotion replaces.
+! A variable whose address a procedure knows, or that belongs to its caller, stands in memory. In a loop that loads and stores it
+! alone it becomes a value all the same: it is loaded in front and stored on each way out. For this the loop gets a variable of
+! its own, which promotion replaces.
 module places
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_bytes, t_u64, o_call, o_load, o_store, o_local, o_address
+  use ir, only: type_bytes, t_u64, o_call, o_load, o_store, o_local, o_parameter
   use values, only: block_count, block_of, code_of, type_of, x_of, n_of, a_of, next_of, first_of, end_kind, to_1, &
                     order, order_count, variables, add_variable, frame_bytes, returns_twice, new_block, make_value, link_last, &
-                    final_value, has_effect, grow, fact_of, fact_scope, fact_outside, s_own, e_jump
-  use memory, only: is_named, are_apart
+                    final_value, has_effect, is_constant, grow, fact_of, fact_scope, fact_outside, s_own, e_jump
+  use memory, only: is_named, are_apart, is_private
   use edges, only: sequence, reached_count, loop_head, loop_before, successor, successors, set_successor, add_from, dominates, &
                    shorten_phis, find_blocks_before, find_dominators
-  use loops, only: front_of, is_in_loop
+  use loops, only: front_of, is_in_loop, is_outside
   implicit none
   private
   public :: keep_in_loops
 
   integer, parameter :: most = 200, most_exits = 6, most_kept = 12
-  integer, allocatable :: loud(:), blocks_in(:)      ! for the first block of a loop: 1 if it calls something, number of blocks
+  integer, allocatable :: loud(:), blocks_in(:)      ! for the first block of a loop: 1 calls, 2 other effects. Number of blocks
   integer :: count, access(most)                     ! the loads and stores of the loop
   integer :: exits, exit_from(most_exits), exit_way(most_exits), exit_block(most_exits)
   integer :: old_variables, old_blocks
@@ -34,7 +35,7 @@ contains
     do i = 1, total
       h = sequence(i)
       if (loop_head(h) /= h) cycle
-      if (loud(h) == 1 .or. front_of(h) == 0) cycle
+      if (loud(h) == 2 .or. front_of(h) == 0) cycle
       call look_at(h, i, total, is_changed)
     end do
     if (.not. is_changed) return
@@ -56,16 +57,17 @@ contains
       if (loop_head(b) == 0) cycle
       is_loud = 0
       v = first_of(b)
-      do while (v > 0 .and. is_loud == 0)
+      do while (v > 0 .and. is_loud < 2)
         code = code_of(v)
         if (has_effect(code) .and. code /= o_store) then
-          if (code /= o_call .or. n_of(v) == 0) is_loud = 1
+          if (code /= o_call) is_loud = 2
+          if (code == o_call .and. n_of(v) == 0) is_loud = max(is_loud, 1)
         end if
         v = next_of(v)
       end do
       h = loop_head(b)
       do while (h > 0)
-        if (is_loud == 1) loud(h) = 1
+        loud(h) = max(loud(h), is_loud)
         blocks_in(h) = blocks_in(h) + 1
         h = loop_before(h)
       end do
@@ -109,6 +111,7 @@ contains
     do i = 1, count
       if (access(i) == 0) cycle
       if (code_of(access(i)) /= o_store) cycle
+      if (loud(h) == 1 .and. .not. is_private(access(i))) cycle
       if (.not. is_alone(i, h)) cycle
       call keep((access(i)), h)
       is_changed = .true.
@@ -124,8 +127,11 @@ contains
     answer = .false.
     s = access(i)
     x = final_value(x_of(s))
-    if (.not. is_named(x)) return
-    if (code_of(x) == o_local .and. a_of(x) > old_variables) return
+    if (.not. is_named(x)) then
+      if (is_constant(x) .or. .not. is_outside(x, h)) return
+    else if (code_of(x) == o_local .and. a_of(x) > old_variables) then
+      return
+    end if
     is_always = .false.
     do k = 1, count
       m = access(k)
@@ -134,8 +140,8 @@ contains
       if (.not. are_apart(s, m, front_of(h))) return
     end do
     answer = .true.
-    if (code_of(x) /= o_address) return
-    ! Another thread can see this memory, so it is stored only if the loop does it in any case
+    if (code_of(x) == o_local) return
+    ! Another thread can see this memory and it may not be there, so it is stored only if the loop does it in any case
     do k = 1, count
       m = access(k)
       if (m == 0) cycle
@@ -164,6 +170,8 @@ contains
     integer :: x, y
     x = final_value(x_of(a))
     y = final_value(x_of(b))
+    answer = x == y .and. n_of(a) == n_of(b) .and. type_bytes(type_of(a)) == type_bytes(type_of(b))
+    if (answer) return
     answer = is_named(x) .and. code_of(x) == code_of(y) .and. a_of(x) == a_of(y) .and. &
              n_of(x) + n_of(a) == n_of(y) + n_of(b) .and. type_bytes(type_of(a)) == type_bytes(type_of(b))
   end function is_same_place
@@ -211,6 +219,8 @@ contains
   function address_like(b, x) result(w)
     integer, intent(in) :: b, x
     integer :: w
+    w = x
+    if (.not. is_named(x) .and. code_of(x) /= o_parameter) return
     w = make_value((code_of(x)), t_u64, 0, 0, (n_of(x)))
     a_of(w) = a_of(x)
     call link_last(b, w)

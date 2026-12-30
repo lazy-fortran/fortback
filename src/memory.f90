@@ -1,22 +1,26 @@
 ! What a load finds: which writing operations came before it, and which of them cannot have changed its place.
 module memory
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_bytes, o_load, o_store, o_call, o_copy_memory, o_clear_memory, o_local, o_parameter, o_address, o_constant
+  use ir, only: type_bytes, o_load, o_store, o_call, o_call_address, o_copy_memory, o_clear_memory, o_local, &
+                o_parameter, o_address, &
+                o_constant, o_add, t_u64
   use values, only: block_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, block_of, next_of, first_of, final_value, &
                     has_effect, is_constant, is_reached, unlink, grow, fact_of, fact_scope, fact_object, fact_outside, &
+                    values_count, has_list, operand, fact_base, &
                     scope_start, lanes_of, &
                     final_block, s_own
   use edges, only: sequence, reached_count, above, dominates, before_first, before_count, before
   implicit none
   private
   public :: remove_overwritten
+  public :: is_private
   public :: open_memory, start_state, note_effect, leave_state, state, state_before, made_by, state_block, passes, are_apart, &
             is_named, are_distinct
 
   ! Each writing operation makes a new state of the memory. Where ways meet, a new one begins, too: made_by is -b for the block b
   integer :: states
   integer :: state                                   ! the present one
-  integer, allocatable :: made_by(:), state_before(:)          ! the operation that made a state, 0: a call or the beginning
+  integer, allocatable :: made_by(:), state_before(:)          ! the operation that made a state, 0: not known
   integer, allocatable :: state_block(:)
   integer, allocatable :: state_at_end(:)            ! of each block
 
@@ -25,6 +29,13 @@ module memory
   integer, allocatable :: list(:), waiting(:), stamp(:)
   integer :: listed
   integer, parameter :: longest = 100
+
+  ! An argument belongs to this procedure alone while it runs, which Fortran guarantees if it is no target. As long as its
+  ! address goes nowhere else, no call changes it
+  integer, allocatable :: root(:)                    ! of an address: parameter that it comes from, 0: none
+  integer, allocatable :: is_given(:)                ! of each parameter: 1 if its address goes elsewhere
+  logical :: all_given                               ! others reach the parameters themselves
+  integer, parameter :: most_parameters = 60
 
 contains
 
@@ -41,7 +52,92 @@ contains
       list_count(b) = -2
       stamp(b) = 0
     end do
+    call find_given()
   end subroutine open_memory
+
+  subroutine find_given()
+    integer :: i, k, v, r
+    call grow(root, values_count + 1)
+    call grow(is_given, most_parameters + 1)
+    do i = 1, values_count
+      root(i) = 0
+    end do
+    do i = 1, most_parameters
+      is_given(i) = 0
+    end do
+    all_given = .false.
+    do i = 1, reached_count                          ! a phi in front of its operands has no root, and they count as given
+      v = first_of(sequence(i))
+      do while (v > 0)
+        r = 0
+        if (type_of(v) == t_u64) then
+          if (code_of(v) == o_load) then
+            k = final_value(x_of(v))
+            r = root(k)
+            if (code_of(k) == o_parameter .and. a_of(k) < most_parameters) r = a_of(k) + 1
+          else if (code_of(v) == o_add) then
+            r = max(root_of(x_of(v)), root_of(y_of(v)))
+          end if
+        end if
+        root(v) = r
+        v = next_of(v)
+      end do
+    end do
+    do i = 1, reached_count
+      v = first_of(sequence(i))
+      do while (v > 0)
+        if (has_list(code_of(v))) then
+          do k = x_of(v), x_of(v) + y_of(v) - 1
+            call give((operand(k)))
+          end do
+        else if (code_of(v) /= o_copy_memory .and. code_of(v) /= o_clear_memory) then
+          if (code_of(v) /= o_load .and. code_of(v) /= o_store .and. root(v) == 0) call give((x_of(v)))
+          if (root(v) == 0) call give((y_of(v)))
+          if (code_of(v) == o_store) call give_parameter((x_of(v)))
+        end if
+        call give((z_of(v)))
+        v = next_of(v)
+      end do
+    end do
+  end subroutine find_given
+
+  function root_of(x) result(r)
+    integer, intent(in) :: x
+    integer :: r
+    r = 0
+    if (x > 0) r = root(final_value(x))
+  end function root_of
+
+  subroutine give(x)
+    integer, intent(in) :: x
+    if (x == 0) return
+    if (root_of(x) > 0) is_given(root_of(x)) = 1
+    call give_parameter(x)
+  end subroutine give
+
+  subroutine give_parameter(x)
+    integer, intent(in) :: x
+    if (x == 0) return
+    if (code_of(final_value(x)) == o_parameter) all_given = .true.
+  end subroutine give_parameter
+
+  function is_private(v) result(answer)              ! what this load or store finds is out of reach for calls
+    integer, intent(in) :: v
+    logical :: answer
+    integer :: f, r
+    answer = .false.
+    if (all_given) return
+    f = fact_of(v)
+    do while (f > 0)
+      if (fact_scope(f) == s_own .and. fact_base(f) > 0 .and. fact_object(f) > 0 .and. iand(fact_object(f), 3) /= 2) then
+        r = 0
+        if (fact_base(f) <= size(root)) r = root_of((fact_base(f)))
+        if (r > 0) answer = is_given(r) == 0
+        return
+      end if
+      f = fact_outside(f)
+    end do
+  end function is_private
 
   subroutine new_state(b, by)
     integer, intent(in) :: b, by
@@ -73,8 +169,10 @@ contains
     if (.not. has_effect(code)) return
     if (code == o_store .or. code == o_copy_memory .or. code == o_clear_memory) then
       call new_state((block_of(v)), v)
-    else if (code /= o_call .or. n_of(v) == 0) then  ! mark, take, release and pure functions change nothing
+    else if (.not. is_call(code)) then
       call new_state((block_of(v)), 0)
+    else if (n_of(v) == 0) then                      ! mark, take, release and pure functions change nothing
+      call new_state((block_of(v)), v)
     end if
   end subroutine note_effect
 
@@ -89,9 +187,18 @@ contains
     logical :: answer
     integer :: b, k, x, c
     answer = .false.
-    if (made_by(s) == 0) return
+    if (state_before(s) == 0) return
+    if (never_changes(v)) then
+      answer = .true.
+      return
+    end if
+    if (made_by(s) == 0) then
+      answer = is_fixed_object(v, s)
+      return
+    end if
     if (made_by(s) > 0) then
       answer = are_apart((made_by(s)), v, 0)
+      if (.not. answer .and. is_call(code_of(made_by(s)))) answer = is_fixed_object(v, s)
       return
     end if
     b = -made_by(s)
@@ -104,10 +211,50 @@ contains
     if (list_count(b) < 0) return
     do k = list_first(b), list_first(b) + list_count(b) - 1
       c = list(k)
-      if (.not. are_apart(c, v, above(b))) return
+      if (are_apart(c, v, above(b))) cycle
+      if (.not. is_call(code_of(c))) return
+      if (.not. is_fixed_object(v, s)) return
     end do
     answer = .true.
   end function passes
+
+  function is_call(code) result(answer)
+    integer, intent(in) :: code
+    logical :: answer
+    answer = code == o_call .or. code == o_call_address
+  end function is_call
+
+  function never_changes(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    integer :: f
+    f = fact_of(v)
+    do while (f > 0)
+      if (fact_object(f) == 3) exit
+      f = fact_outside(f)
+    end do
+    answer = f > 0
+  end function never_changes
+
+  ! No call changes what the load v finds between state s and the one before. If a descriptor stays only while an inlined procedure
+  ! runs, the state must have been made after its start. The procedure itself can write its descriptor once, at its start
+  function is_fixed_object(v, s) result(answer)
+    integer, intent(in) :: v, s
+    logical :: answer
+    integer :: f, b, start
+    answer = .false.
+    b = state_block(s)
+    if (made_by(s) < 0) b = above(b)
+    f = fact_of(v)
+    do while (f > 0 .and. .not. answer)
+      if (iand(fact_object(f), 3) == 3) then
+        answer = fact_scope(f) == s_own
+        start = final_block((scope_start(fact_scope(f))))
+        if (.not. answer .and. is_reached(start) .and. (made_by(s) < 0 .or. b /= start)) answer = dominates(start, b)
+      end if
+      f = fact_outside(f)
+    end do
+  end function is_fixed_object
 
   function bytes_of(v) result(bytes)                 ! that a load or store touches
     integer, intent(in) :: v
@@ -135,13 +282,14 @@ contains
         v = first_of(before(k))
         do while (v > 0)
           code = code_of(v)
-          if (code == o_store .or. code == o_copy_memory .or. code == o_clear_memory) then
+          if (code == o_store .or. code == o_copy_memory .or. code == o_clear_memory .or. &
+              is_call(code) .and. n_of(v) == 0) then
             if (listed - list_first(b) + 1 >= longest) return
             listed = listed + 1
             call grow(list, listed)
             list(listed) = v
-          else if (has_effect(code)) then
-            if (code /= o_call .or. n_of(v) == 0) return
+          else if (has_effect(code) .and. .not. is_call(code)) then
+            return
           end if
           v = next_of(v)
         end do
@@ -150,12 +298,16 @@ contains
     list_count(b) = listed - list_first(b) + 1
   end subroutine find_list
 
-  ! Writing operation c and load, store v have no byte in common. from: 0, or a block that has to lie in the same run of a scope
+  ! Writing operation or call c and load, store v have no byte in common. from: 0, or a block that has to lie in the same run of a scope
   function are_apart(c, v, from) result(answer)
     integer, intent(in) :: c, v, from
     logical :: answer
     integer :: x, y
     integer(int64) :: first, second, bytes
+    if (is_call(code_of(c))) then
+      answer = is_private(v)
+      return
+    end if
     answer = are_distinct((fact_of(c)), (fact_of(v)), from)
     if (answer) return
     x = final_value(x_of(c))
@@ -252,12 +404,13 @@ contains
   end function are_distinct
 
   ! Numbers of objects: 4*k + kind. Kind 0: a variable or a part with its own memory, 1: its descriptor, 2: as 0, but pointers can
-  ! reach it. Number 2 is everything that a pointer reaches
+  ! reach it. Number 2 is everything that a pointer reaches. 3: a descriptor that stays as it is while the procedure runs. Number 3 is
+  ! memory that never changes
   function are_others(a, b) result(answer)
     integer, intent(in) :: a, b
     logical :: answer
     if (a/4 == b/4) then
-      answer = (iand(a, 3) == 1) .neqv. (iand(b, 3) == 1)
+      answer = iand(a, 1) /= iand(b, 1)
     else if (a == 2 .or. b == 2) then
       answer = iand(a, 3) /= 2 .or. iand(b, 3) /= 2
     else

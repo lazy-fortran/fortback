@@ -57,6 +57,7 @@ module registers
 
   integer :: calls, quiet_loops
   integer, allocatable :: calls_at(:), calls_until(:)          ! calls in front of each value, and in front of its last use
+  integer, allocatable :: meets(:)                   ! 1: this value, or one that phis join with it, is needed behind a call
   integer, allocatable :: block_calls(:), loop_calls(:), loop_first_calls(:)  ! first: in front of it
   integer, allocatable :: quiet_loop(:), loud(:)
   integer, allocatable :: loop_front(:), loop_exit(:)          ! for the first block of a loop: the one block in front, or behind
@@ -1210,6 +1211,7 @@ contains
     call find_quiet_loops()
     if (quiet_loops == 0) return
     call find_last_uses()
+    call find_meeting()
     call grow(copies, values_count + 1)
     do i = 1, values_count
       copies(i) = 0
@@ -1227,8 +1229,8 @@ contains
           do k = x_of(v), x_of(v) + y_of(v) - 1
             h = quiet_loop(operand_from(k))
             if (quiet_loop(b) == b) h = b            ! the first value of a counter, too
-            crosses = calls_until(v) > calls_at(v)   ! values that phis join get one place
-            if (h == b) crosses = code_of(operand(k)) == c_phi
+            crosses = meets(v) == 1                  ! values that phis join get one place
+            if (h == b) crosses = code_of(operand(k)) == c_phi .or. meets(operand(k)) == 1
             operand(k) = near_copy((operand(k)), h, crosses)
           end do
         else
@@ -1378,6 +1380,48 @@ contains
       call note_last((end_value(b)), b, (block_calls(b)))
     end do
   end subroutine find_last_uses
+
+  subroutine find_meeting()                          ! from each value to those that phis join with it, until nothing changes
+    integer :: i, k, v, x, some, others, round
+    logical :: is_changed
+    call grow(meets, values_count + 1)
+    do i = 1, values_count
+      meets(i) = 0
+    end do
+    do i = 1, order_count
+      v = first_of(order(i))
+      do while (v > 0)
+        if (calls_until(v) > calls_at(v)) meets(v) = 1
+        v = next_of(v)
+      end do
+    end do
+    do round = 1, 10
+      is_changed = .false.
+      do i = 1, order_count
+        v = first_of(order(i))
+        do while (v > 0)
+          if (code_of(v) /= c_phi) exit
+          some = meets(v)
+          others = 1 - some
+          do k = x_of(v), x_of(v) + y_of(v) - 1
+            x = operand(k)
+            if (code_of(x) == o_constant) cycle      ! it joins nothing
+            some = some + meets(x)
+            others = others + 1 - meets(x)
+          end do
+          if (some > 0 .and. others > 0) then
+            is_changed = .true.
+            meets(v) = 1
+            do k = x_of(v), x_of(v) + y_of(v) - 1
+              if (code_of(operand(k)) /= o_constant) meets(operand(k)) = 1
+            end do
+          end if
+          v = next_of(v)
+        end do
+      end do
+      if (.not. is_changed) exit
+    end do
+  end subroutine find_meeting
 
   subroutine note_uses_of(v, b, now)
     integer, intent(in) :: v, b, now

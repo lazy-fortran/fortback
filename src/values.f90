@@ -10,7 +10,7 @@ module values
                 o_negate, o_equal, o_not_equal, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, &
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
                 o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere, o_shared, &
-                o_any_order, o_pure
+                o_any_order, o_pure, o_candidate
   implicit none
   private
   public :: stands_before
@@ -28,7 +28,7 @@ module values
   public :: open_inlining, close_inlining, read_procedure, make_value, link_last, link_first, link_before, unlink, &
             final_value, new_block, grow, grow_long, only_variable_at, whole_type
   public :: fact_of, fact_scope, fact_object, fact_outside, fact_base, fact_bytes, scope_start, joined_to, final_block
-  public :: s_all, s_own, s_nothing
+  public :: s_all, s_own, s_nothing, facts, add_fact, scopes
   public :: is_pure, has_effect, has_list, resolve, new_operands, class_of, is_commutative, is_constant, is_short
 
   integer, parameter :: c_phi = 60, c_bits = 61, c_select = 62       ! besides those of the IR
@@ -113,7 +113,7 @@ module values
   logical :: knows_procedures = .false.
   integer, parameter :: f_unknown = 0, f_good = 1, f_bad = 2
   integer, parameter :: always_length = 20, local_length = 40, loop_length = 200, single_length = 1000
-  integer, parameter :: deepest = 8, most_values = 20000
+  integer, parameter :: deepest = 8, most_values = 20000, most_kept = 60
   integer(int64), parameter :: largest_frame = 4096
   integer :: level                                   ! of procedures within procedures now
   integer :: inside(deepest)                         ! their names
@@ -133,6 +133,7 @@ module values
   integer, allocatable :: nest_code(:), nest_start(:), nest_end(:), nest_depth(:), nest_type(:), nest_test(:), &
                           nest_last(:), nest_value(:)
   integer, allocatable :: label_block(:)
+  integer :: labels, label_shift                     ! of all procedures read here. The shift is that of the present one
   logical :: is_correct
   integer, parameter :: longest_test = 30            ! operations of a loop's test that are written twice
 
@@ -504,10 +505,11 @@ contains
       if (code == o_call .and. list%op(i)%a == save_name) returns_twice = .true.
     end do
     call grow(label_block, highest + 1)
-    do i = first, last
-      code = list%op(i)%code
-      if (code == o_label .or. code == o_jump .or. code == o_case) label_block(list%op(i)%a) = 0
+    do i = 1, highest
+      label_block(i) = 0
     end do
+    labels = highest
+    label_shift = 0
     call start_block(new_block())
     call grow(scope_start, 16)
     scope_start(s_all) = here
@@ -526,7 +528,7 @@ contains
   recursive subroutine read_operation(list, i)
     type(code_list), intent(in) :: list
     integer, intent(inout) :: i                      ! behind a test or cases that are read with it: the last of them
-    integer :: code, type, v, x, y, z, k, count, fact, second
+    integer :: code, type, v, x, y, z, count, fact, second
     integer(int64) :: n
     code = list%op(i)%code
     type = list%op(i)%type
@@ -561,7 +563,9 @@ contains
       x = fitted(x, t_u64)
       v = add_value(code, type, x, 0, 0_int64)
       fact_of(v) = fact
-      call push_address(v, fact_in(kept_in(x, type)))
+      second = fact_in(kept_in(x, type))
+      if (second == 0 .and. type == t_u64) call find_data(fact, x, v, second)
+      call push_address(v, second)
     case (o_store, o_assign)
       y = pop()
       second = popped
@@ -570,6 +574,7 @@ contains
       x = fitted(x, t_u64)
       y = fitted(y, type)
       call keep_fact(x, type, second)
+      call note_box_use(y)
       v = add_value(o_store, type, x, y, 0_int64)
       fact_of(v) = fact
       if (code == o_assign) call push(y)
@@ -600,26 +605,14 @@ contains
         is_correct = .false.
         return
       end if
-      if (code == o_call) then
-        if (is_inlined(list, i)) then
-          call read_inside(list, i)
-          return
-        end if
+      if (code == o_call_address .and. knows_procedures .and. list%op(i - 1)%code == o_candidate) then
+        call choose_call(list, i, z)
+      else
+        call read_call(list, i, code, z)
       end if
-      x = new_operands(count)
-      do k = 1, count
-        operand(x + k - 1) = stack(depth - count + k)
-        call note_other_use((stack(depth - count + k)))
-      end do
-      depth = depth - count
-      v = add_value(code, type, x, count, 0_int64)
-      z_of(v) = z
-      a_of(v) = list%op(i)%a
-      if (list%op(i - 1)%code == o_pure) n_of(v) = m_pure
-      if (type /= t_none) call push(v)
     case (o_object)
       call note_object(n, int(list%op(i)%a))
-    case (o_elsewhere, o_any_order)
+    case (o_elsewhere, o_any_order, o_candidate)
     case (o_pure)
       call note_pure(list, i)
     case (o_vectors)
@@ -651,10 +644,12 @@ contains
       z_of(v) = z
       fact_of(v) = fact
       a_of(v) = second
+      call note_box_use(x)
     case (o_clear_memory)
       y = fitted(pop(), t_i64)
       x = pop()
       fact = popped
+      call note_box_use(x)
       v = add_value(code, t_none, x, y, 0_int64)
       fact_of(v) = fact
     case default
@@ -666,6 +661,8 @@ contains
         if (code == o_add) fact = better_fact(popped, second)  ! only one of them is an address
         x = fitted(x, type)
         y = fitted(y, type)
+        call note_box_use(x)
+        call note_box_use(y)
         n = 0
         if (code == o_add .and. type_is_real(type) .and. list%op(i - 1)%code == o_any_order) n = 1     ! see vectors.f90
         call push_address(add_value(code, type, x, y, n), fact)
@@ -682,6 +679,93 @@ contains
       end if
     end select
   end subroutine read_operation
+
+  recursive subroutine read_call(list, i, code, address)               ! of the procedure that operation i names, or of an address
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: i, code, address
+    integer :: k, v, x, count
+    if (code == o_call) then
+      if (is_inlined(list, i)) then
+        call read_inside(list, i)
+        return
+      end if
+    end if
+    count = int(list%op(i)%n)
+    x = new_operands(count)
+    do k = 1, count
+      operand(x + k - 1) = stack(depth - count + k)
+      call note_other_use((stack(depth - count + k)))
+    end do
+    depth = depth - count
+    v = add_value(code, list%op(i)%type, x, count, 0_int64)
+    z_of(v) = address
+    a_of(v) = list%op(i)%a
+    if (list%op(i - 1)%code == o_pure) n_of(v) = m_pure
+    if (list%op(i)%type /= t_none) call push(v)
+  end subroutine read_call
+
+  ! The program knows procedures that this address can have: each gets a comparison and a call of its own, which can then become its
+  ! operations
+  recursive subroutine choose_call(list, i, address)
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: i, address
+    integer :: k, count, type, v, behind, direct, next, own, kept(most_kept), kept_facts(most_kept)
+    integer(int64) :: place
+    count = int(list%op(i)%n)
+    if (count > most_kept) then
+      call read_call(list, i, o_call_address, address)
+      return
+    end if
+    do k = 1, count
+      kept(k) = stack(depth - count + k)
+      kept_facts(k) = stack_fact(depth - count + k)
+    end do
+    depth = depth - count
+    type = list%op(i)%type
+    place = iand(frame_bytes + 7, -8_int64)
+    frame_bytes = place + 8
+    call add_variable(place, 8_int64)
+    own = variables
+    behind = new_block()
+    k = i - 1
+    do while (list%op(k)%code == o_candidate)
+      v = add_value(o_procedure_address, t_u64, 0, 0, 0_int64)
+      a_of(v) = list%op(k)%a
+      v = add_value(o_equal, t_i32, address, v, 0_int64)
+      a_of(v) = t_u64
+      direct = new_block()
+      next = new_block()
+      call end_block(e_branch, v, direct, next)
+      call start_block(direct)
+      call call_kept(list, k, o_call, 0, count, kept, kept_facts, own, behind)
+      call start_block(next)
+      k = k - 1
+    end do
+    call call_kept(list, i, o_call_address, address, count, kept, kept_facts, own, behind)
+    call start_block(behind)
+    if (type == t_none) return
+    v = add_value(o_local, t_u64, 0, 0, place)
+    a_of(v) = own
+    call push(add_value(o_load, type, v, 0, 0_int64))
+
+  end subroutine choose_call
+
+  recursive subroutine call_kept(list, i, code, address, count, kept, kept_facts, own, behind)
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: i, code, address, count, kept(:), kept_facts(:), own, behind
+    integer :: k, v, x
+    do k = 1, count
+      call push_address((kept(k)), (kept_facts(k)))
+    end do
+    call read_call(list, i, code, address)
+    if (list%op(i)%type /= t_none) then
+      v = pop()
+      x = add_value(o_local, t_u64, 0, 0, variable_offset(own))
+      a_of(x) = own
+      x = add_value(o_store, list%op(i)%type, x, v, 0_int64)
+    end if
+    call end_block(e_jump, 0, behind, 0)
+  end subroutine call_kept
 
   subroutine note_pure(list, i)                      ! the function of the call behind it, and the forms with registers
     type(code_list), intent(in) :: list
@@ -749,14 +833,14 @@ contains
     fact_bytes(fact) = bytes
   end subroutine add_fact
 
-  function kept_in(x, type) result(k)                ! the variable for one address whose place x is, otherwise 0
+  function kept_in(x, type) result(k)                ! the variable that begins with the address at place x, otherwise 0
     integer, intent(in) :: x, type
     integer :: k
     k = 0
     if (code_of(x) /= o_local .or. type /= t_u64) return
     k = a_of(x)
     if (k == 0) return
-    if (variable_offset(k) /= n_of(x) .or. variable_bytes(k) /= 8) k = 0
+    if (variable_offset(k) /= n_of(x) .or. variable_bytes(k) < 8) k = 0
   end function kept_in
 
   function fact_in(k) result(fact)
@@ -774,12 +858,27 @@ contains
     fact = waiting_fact(k)
   end function fact_in
 
+  ! A descriptor of kind 3 begins with the address of its object, which has the same number with kind 0
+  recursive subroutine find_data(fact, x, v, data)   ! fact: of the address x, where the load v found an address
+    integer, intent(in) :: fact, x, v
+    integer, intent(out) :: data
+    integer :: outside
+    data = 0
+    if (fact == 0) return
+    call find_data((fact_outside(fact)), x, v, data)
+    if (fact_object(fact) <= 3 .or. iand(fact_object(fact), 3) /= 3 .or. fact_base(fact) /= x) return
+    outside = data
+    call add_fact((fact_scope(fact)), fact_object(fact) - 3, outside, 0, data)
+    fact_base(data) = v
+  end subroutine find_data
+
   subroutine keep_fact(x, type, fact)                ! fact: of the address that is stored at x
     integer, intent(in) :: x, type, fact
     integer :: k
     if (code_of(x) /= o_local) return
     k = a_of(x)
     if (k == 0) return
+    if (n_of(x) >= variable_offset(k) + 8) return    ! the rest of a box
     if (kept_in(x, type) == 0 .or. fact == 0) then
       kept_fact(k) = -1
     else if (fact == waiting_fact(k)) then           ! the variable moves within the same object
@@ -803,6 +902,13 @@ contains
     if (code_of(v) /= o_local) return
     if (a_of(v) > 0) kept_fact(a_of(v)) = -1
   end subroutine note_other_use
+
+  subroutine note_box_use(v)                         ! the same for a variable that is more than one address
+    integer, intent(in) :: v
+    if (code_of(v) /= o_local) return
+    if (a_of(v) == 0) return
+    if (variable_bytes(a_of(v)) /= 8) call note_other_use(v)
+  end subroutine note_box_use
 
   function whole_type(bytes) result(type)            ! of a number with so many bytes, if there is one
     integer(int64), intent(in) :: bytes
@@ -984,7 +1090,7 @@ contains
     end do
     do i = 1, list%count
       if (list%op(i)%code == o_procedure) procedure_at(list%op(i)%a) = i
-      if (list%op(i)%code == o_call) calls_of(list%op(i)%a) = calls_of(list%op(i)%a) + 1
+      if (list%op(i)%code == o_call .or. list%op(i)%code == o_candidate) calls_of(list%op(i)%a) = calls_of(list%op(i)%a) + 1
     end do
     knows_procedures = .true.
   end subroutine open_inlining
@@ -1037,7 +1143,6 @@ contains
     i = i + 1
     do while (list%op(i)%code /= o_end_procedure)
       code = list%op(i)%code
-      if (code == o_label .or. code == o_jump .or. code == o_switch) return
       if (code == o_call .and. list%op(i)%a == name) return
       if (code == o_local .and. list%op(i)%n < 8) return       ! the address of the whole local memory
       if (code == o_parameter .and. list%op(i + 1)%code /= o_load) return
@@ -1100,7 +1205,7 @@ contains
   recursive subroutine read_inside(list, call_place)
     type(code_list), intent(in) :: list
     integer, intent(in) :: call_place
-    integer :: i, k, count, name, type, x, old_given, old_nest, old_depth, old_scope
+    integer :: i, k, count, name, type, x, old_given, old_nest, old_depth, old_scope, old_shift
     integer(int64) :: old_base, old_result, bytes
     name = list%op(call_place)%a
     type = list%op(call_place)%type
@@ -1135,7 +1240,9 @@ contains
     return_nest = nested
     nest_code(nested) = o_block
     nest_end(nested) = new_block()
+    old_shift = label_shift
     i = procedure_at(name) + 1
+    call shift_labels(list, i)
     do while (list%op(i)%code /= o_end_procedure)
       call read_operation(list, i)
       if (.not. is_correct) return
@@ -1153,6 +1260,7 @@ contains
     end if
     level = level - 1
     scope = old_scope
+    label_shift = old_shift
     given_count = given - 1
     given = old_given
     return_nest = old_nest
@@ -1160,14 +1268,40 @@ contains
     result_place = old_result
   end subroutine read_inside
 
+  subroutine shift_labels(list, first)               ! of the procedure whose operations begin here
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: first
+    integer :: i, code, lowest, highest
+    lowest = 0
+    highest = 0
+    i = first
+    do while (list%op(i)%code /= o_end_procedure)
+      code = list%op(i)%code
+      if (code == o_label .or. code == o_jump .or. code == o_case) then
+        highest = max(highest, list%op(i)%a)
+        if (lowest == 0) lowest = highest
+        lowest = min(lowest, list%op(i)%a)
+      end if
+      i = i + 1
+    end do
+    label_shift = labels + 1 - lowest
+    if (highest == 0) return
+    call grow(label_block, highest + label_shift)
+    do i = labels + 1, highest + label_shift
+      label_block(i) = 0
+    end do
+    labels = highest + label_shift
+  end subroutine shift_labels
+
   function block_of_label(label) result(b)
     integer, intent(in) :: label
-    integer :: b
-    if (label_block(label) == 0) then
+    integer :: b, k
+    k = label + label_shift
+    if (label_block(k) == 0) then
       b = new_block()                                ! grows arrays, so not directly
-      label_block(label) = b
+      label_block(k) = b
     end if
-    b = label_block(label)
+    b = label_block(k)
   end function block_of_label
 
   ! A loop that begins with its test gets the test a second time at its end, where it starts again. Each round then has one jump,

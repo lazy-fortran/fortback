@@ -46,6 +46,7 @@ Operations take their operands from a stack of values and put the result there. 
 | `fence` | | loads behind it read memory again |
 | `any_order` | | the `add` of real numbers behind it belongs to a sum whose terms can be added in any order |
 | `pure NAME n` | | the function of the call behind it depends only on its operands and changes no memory. `NAME` does the same for `n` numbers at once, in `ymm0`, `ymm1` and `ymm0`, or for `n = 1` in the lowest lane of `xmm0`, `xmm1` and `xmm0`. `n = -1` and `n = -2`: `NAME` gives this function in `xmm0` or `xmm1` and at the same time its partner, the function with the other of the two numbers, such as sine and cosine. Several lines can stand in front of one call. `n = 0`: there is none |
+| `candidate NAME n T` | | in front of `call_address n T`: its address can be that of `NAME`. A comparison then leads to a direct call. Several lines can stand there, and other addresses stay possible |
 | `vectors NAME` | | loops of this procedure can use AVX2 if the procedure `NAME` returns 2, see [optimiser](optimiser.md) |
 | `object k n` | address | the same address. It belongs to object k of this procedure, and n bytes exist behind it, 0: not known |
 
@@ -57,6 +58,7 @@ arguments and allocatable components. The number is 4 i + kind:
 | 0 | variable i, or an allocatable component i of any variable. Components have negative numbers, which mean the same in every procedure |
 | 1 | the descriptor of variable i |
 | 2 | as kind 0, but a pointer can reach it. Number 2 itself is everything that a pointer reaches |
+| 3 | as kind 1, but no call changes the descriptor while the procedure runs. Number 3 itself is memory that never changes |
 
 An address without `object` can belong to anything. Where memory passes from one object to another, as in `move_alloc`, stands a `fence`.
 
