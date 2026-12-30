@@ -429,13 +429,16 @@ contains
   ! ------ Counters
 
   ! A counter with 32 bits that is needed with 64 gets a second one with 64 bits. The first often becomes unused
-  subroutine widen_counters(is_changed)
+  subroutine widen_counters(is_first, is_changed)    ! is_first: of this procedure. Later, a wide counter can be there already
+    logical, intent(in) :: is_first
     logical, intent(out) :: is_changed
-    integer :: i, b, v, next
+    integer :: i, b, v, next, first
     is_changed = .false.
     call grow(wide_of, values_count + 1)
+    first = widened + 1
+    if (is_first) first = 1
     widened = values_count
-    do i = 1, values_count
+    do i = first, values_count
       wide_of(i) = 0
     end do
     do i = 1, reached_count
@@ -459,10 +462,13 @@ contains
     i = x_of(v)
     if (code_of(i) /= c_phi .or. i > widened) return
     if (wide_of(i) > 0) then                         ! both types have the same bits
-      w = wide_of(i)
-      same_as(v) = w
-      call unlink(v)
-      return
+      w = final_value((wide_of(i)))
+      if (block_of(w) == block_of(i)) then
+        same_as(v) = w
+        call unlink(v)
+        is_changed = .true.
+        return
+      end if
     end if
     h = block_of(i)
     if (loop_head(h) /= h .or. y_of(i) /= 2) return

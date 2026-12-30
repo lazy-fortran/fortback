@@ -87,13 +87,15 @@ contains
       call simplify_until_stable()
       call open_loops()
     end if
-    call widen_counters(is_changed)
+    call widen_counters(.true., is_changed)
     if (is_changed) call simplify_values(is_changed)
     call move_out_of_loops()
     call simplify_values(is_changed)
     call move_out_of_loops()                         ! what has become simpler
     call add_addresses_in_front()
     call simplify_values(is_changed)                 ! equal sums become one
+    call widen_counters(.false., is_changed)
+    if (is_changed) call simplify_values(is_changed)
     call count_in_strides(is_changed)
     if (is_changed) call simplify_values(is_changed)
     call remove_unused()
