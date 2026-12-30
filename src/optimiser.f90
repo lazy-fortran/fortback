@@ -16,7 +16,8 @@ module optimiser
   use loops, only: unroll_short_loops, open_loops, move_out_of_loops, widen_counters
   use places, only: keep_in_loops
   use addresses, only: add_addresses_in_front
-  use vectors, only: make_vectors, call_in_registers
+  use vectors, only: make_vectors
+  use register_calls, only: call_in_registers
   use counters, only: drop_counters, share_counters
   use registers, only: choose_addresses, assign_registers, split_at_loops
   use machine_code, only: write_machine_code
