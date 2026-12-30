@@ -107,10 +107,11 @@ module values
 
   ! Small procedures are read in place of their call. For each name: its operation o_procedure in the list, and if it is small and
   ! simple enough
-  integer, allocatable :: procedure_at(:), fitness(:)
+  integer, allocatable :: procedure_at(:), fitness(:), calls_of(:)
   logical :: knows_procedures = .false.
   integer, parameter :: f_unknown = 0, f_good = 1, f_bad = 2
-  integer, parameter :: always_length = 20, local_length = 40, loop_length = 200, deepest = 8, most_values = 20000
+  integer, parameter :: always_length = 20, local_length = 40, loop_length = 200, single_length = 1000
+  integer, parameter :: deepest = 8, most_values = 20000
   integer(int64), parameter :: largest_frame = 4096
   integer :: level                                   ! of procedures within procedures now
   integer :: inside(deepest)                         ! their names
@@ -973,12 +974,15 @@ contains
     integer :: i
     call grow(procedure_at, names + 1)
     call grow(fitness, names + 1)
+    call grow(calls_of, names + 1)
     do i = 1, names
       procedure_at(i) = 0
       fitness(i) = f_unknown
+      calls_of(i) = 0
     end do
     do i = 1, list%count
       if (list%op(i)%code == o_procedure) procedure_at(list%op(i)%a) = i
+      if (list%op(i)%code == o_call) calls_of(list%op(i)%a) = calls_of(list%op(i)%a) + 1
     end do
     knows_procedures = .true.
   end subroutine open_inlining
@@ -1006,11 +1010,18 @@ contains
       i = procedure_at(name) + 1
       do while (list%op(i)%code /= o_end_procedure)
         if (is_counted((list%op(i)%code))) length = length + 1
-        if (length > loop_length) return
+        if (length > longest_of(name)) return
         i = i + 1
       end do
     end if
   end function length_of
+
+  function longest_of(name) result(length)           ! in a loop, a longer procedure can stand in place of its only call
+    integer, intent(in) :: name
+    integer :: length
+    length = loop_length
+    if (calls_of(name) == 1) length = single_length
+  end function longest_of
 
   subroutine judge(list, name)
     type(code_list), intent(in) :: list
@@ -1029,7 +1040,7 @@ contains
       if (code == o_local .and. list%op(i)%n < 8) return       ! the address of the whole local memory
       if (code == o_parameter .and. list%op(i + 1)%code /= o_load) return
       if (is_counted(code)) length = length + 1
-      if (length > loop_length) return
+      if (length > longest_of(name)) return
       i = i + 1
     end do
     fitness(name) = f_good
@@ -1047,7 +1058,7 @@ contains
       if (inside(k) == name) return
     end do
     length = length_of(list, name)
-    if (length > loop_length) return
+    if (length > longest_of(name)) return
     if (length > always_length) then
       do k = 1, nested
         if (nest_code(k) == o_loop) answer = .true.
