@@ -3,19 +3,23 @@
 Every procedure takes the same way from the [operations](ir.md) to machine code. There is no second path without optimisation.
 
 ```text
-operations ── values ── edges ── promotion ⇄ simplify, temporaries, branches ── loops ── vectors ── registers ── machine_code ── A2
+operations ── values ── edges ── copies, promotion ⇄ simplify, temporaries, branches ── loops, places, addresses ── vectors ── registers ── machine_code ── A2
 ```
 
 | File in `src` | Task |
 | --- | --- |
 | `values.f90` | operations of a stack become numbered values in blocks (SSA form). Small procedures are read in place of their calls. A loop that begins with its test gets the test again at its end |
 | `edges.f90` | reached blocks, blocks before each one, dominators, loops, fewer blocks |
+| `copies.f90` | a copy of up to 64 bytes from or to a local variable becomes loads and stores of its parts, such as the two of a complex number |
 | `promotion.f90` | local variables, their components and parameters become values if their address only serves to load and store |
 | `simplify.f90` | constants, sums with the number at the end, equal values and loads once, division by constants as multiplication, unused values gone |
 | `memory.f90` | which stores a load can see, by address and by `object`. Stores that a later one overwrites are gone |
 | `branches.f90` | a jump over a known condition leads directly to its target, a choice between two whole numbers needs no jump |
 | `temporaries.f90` | small memory for the length of a statement becomes a local variable |
 | `loops.f90` | loops of up to 8 rounds are written out, equal calculations and loads stand in front of the loop, counters have the width of addresses |
+| `places.f90` | a variable whose address is known elsewhere is a value during a loop without calls, loaded in front and stored on each way out |
+| `addresses.f90` | the parts of an address that stay the same in a loop are added up in front of it |
+| `strides.f90` | counter times a distance known only at run time becomes a counter of its own |
 | `vectors.f90` | several rounds of a loop at once with AVX2, see below |
 | `registers.f90` | time in which each value is alive, one place for the values that a phi joins, registers by use for the time they are needed |
 | `machine_code.f90` | instructions of x86-64 as bytes |
@@ -74,6 +78,9 @@ run time move by one element.
 - **Signs:** a narrow value widens by its own type up to the width of this type, and beyond it as the operation reads it.
 - **Operations:** loads, stores, sums, products, shifts by constants, logic, comparisons, `c_select`, conversions, square roots.
   Sums over the rounds only with whole numbers, because the order changes the result of real ones.
+
+While the upper halves of the registers are in use, single real numbers get the AVX forms of their instructions as well. The older
+forms keep the upper half, which costs up to 250 cycles each on Zen 3.
 
 ## What a front end has to give
 

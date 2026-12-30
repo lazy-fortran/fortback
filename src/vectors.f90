@@ -259,7 +259,10 @@ contains
     do while (w > 0)
       if (code_of(w) == o_load .or. code_of(w) == o_store) then
         x = x_of(w)
-        if (code_of(x) == o_add .and. x /= v) x = x_of(x)
+        if (code_of(x) == o_add .and. x /= v) then
+          if (y_of(x) == v) x = v
+          if (x /= v) x = x_of(x)
+        end if
         if (x == v) bytes = type_bytes(type_of(w))
         if (x == v) return
       end if

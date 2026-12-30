@@ -5,12 +5,16 @@ module optimiser
   use ir, only: code_list, o_call
   use values, only: read_procedure
   use edges, only: tidy_blocks, find_blocks_before, find_dominators, find_loops, split_edges
+  use copies, only: split_short_copies
+  use strides, only: count_in_strides
   use promotion, only: promote_variables
   use simplify, only: simplify_values, remove_unused
   use temporaries, only: place_temporaries
   use memory, only: remove_overwritten
   use branches, only: simplify_branches
   use loops, only: unroll_short_loops, open_loops, move_out_of_loops, widen_counters
+  use places, only: keep_in_loops
+  use addresses, only: add_addresses_in_front
   use vectors, only: make_vectors
   use registers, only: choose_addresses, assign_registers, split_at_loops
   use machine_code, only: write_machine_code
@@ -27,7 +31,7 @@ contains
     type(code_list), intent(in) :: list
     integer, intent(in) :: first, last
     type(name_table), intent(in) :: table
-    logical :: is_correct, is_changed
+    logical :: is_correct, is_changed, is_split
     integer :: round, i, save_name
     if (makes_object) call put_text(a2_text, '.procedure ')
     if (.not. makes_object) call put_text(a2_text, ':')
@@ -43,6 +47,7 @@ contains
     call tidy_blocks()
     call find_dominators()
     do round = 1, 12
+      call split_short_copies(.false., is_changed)
       call simplify_until_stable()
       call promote_variables(is_changed)
       if (is_changed) cycle
@@ -59,7 +64,8 @@ contains
       call find_dominators()
       if (.not. is_changed) exit
     end do
-    if (is_changed) call simplify_until_stable()     ! 12 rounds were not enough
+    call split_short_copies(.true., is_split)
+    if (is_changed .or. is_split) call simplify_until_stable()         ! is_changed: 12 rounds were not enough
     call improve_loops()
     call choose_addresses()
     call remove_unused()
@@ -75,11 +81,21 @@ contains
     logical :: is_changed
     call remove_overwritten()
     call open_loops()
+    call keep_in_loops(is_changed)
+    if (is_changed) then
+      call promote_variables(is_changed)
+      call simplify_until_stable()
+      call open_loops()
+    end if
     call widen_counters(is_changed)
     if (is_changed) call simplify_values(is_changed)
     call move_out_of_loops()
     call simplify_values(is_changed)
     call move_out_of_loops()                         ! what has become simpler
+    call add_addresses_in_front()
+    call simplify_values(is_changed)                 ! equal sums become one
+    call count_in_strides(is_changed)
+    if (is_changed) call simplify_values(is_changed)
     call remove_unused()
     call make_vectors(is_changed)
     if (is_changed) then
