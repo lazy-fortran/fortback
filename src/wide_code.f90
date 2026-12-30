@@ -2,13 +2,13 @@
 module wide_code
   use ir, only: type_bytes, type_is_real, type_is_signed, t_f32, o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, &
                 o_shift_left, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_square_root
-  use instructions, only: vex_two, vex_number, vex_place, vex_masked
+  use instructions, only: vex_two, vex_number, vex_place, vex_masked, vex_operand
   implicit none
   private
-  public :: scratch, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, wide_shift, wide_compare, &
-            wide_select, wide_convert, wide_multiply_long, write_fused, wide_load_some, wide_store_some, wide_bits
+  public :: scratch, in_memory, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, wide_shift, &
+            wide_compare, wide_select, wide_convert, wide_multiply_long, write_fused, wide_load_some, wide_store_some, wide_bits
 
-  integer, parameter :: scratch = 31, none = 16
+  integer, parameter :: scratch = 31, none = 16, in_memory = -1            ! in_memory: an operand at the present place
 
 contains
 
@@ -83,7 +83,13 @@ contains
     if (code == o_multiply .and. k == 1) c = 213
   end function whole_code
 
-  subroutine wide_operation(code, d, x, y, type)
+  subroutine operate(group, prefix, wide, size, code, d, x, y)           ! y: a register or in_memory
+    integer, intent(in) :: group, prefix, wide, size, code, d, x, y
+    if (y == in_memory) call vex_operand(group, prefix, wide, size, code, d, x)
+    if (y /= in_memory) call vex_two(group, prefix, wide, size, code, d, x, y)
+  end subroutine operate
+
+  subroutine wide_operation(code, d, x, y, type)     ! y: also in_memory
     integer, intent(in) :: code, d, x, y, type
     integer :: c, prefix
     if (type_is_real(type)) then
@@ -97,11 +103,11 @@ contains
       if (code == o_multiply) c = 89
       if (code == o_subtract) c = 92
       if (code == o_divide) c = 94
-      call vex_two(1, prefix, 0, 1, c, d, x, y)
+      call operate(1, prefix, 0, 1, c, d, x, y)
     else if (code == o_multiply .and. type_bytes(type) == 4) then
-      call vex_two(2, 1, 0, 1, 64, d, x, y)          ! vpmulld
+      call operate(2, 1, 0, 1, 64, d, x, y)          ! vpmulld
     else
-      call vex_two(1, 1, 0, 1, whole_code(code, power_of(type_bytes(type))), d, x, y)
+      call operate(1, 1, 0, 1, whole_code(code, power_of(type_bytes(type))), d, x, y)
     end if
   end subroutine wide_operation
 
@@ -120,7 +126,7 @@ contains
     call vex_two(1, 1, 0, 1, 212, d, d, scratch)
   end subroutine wide_multiply_long
 
-  ! d = x*y + z, signs = 1: -x*y + z, 2: x*y - z. Its instruction puts the result into one of its operands
+  ! d = x*y + z, signs = 1: -x*y + z, 2: x*y - z. Its instruction puts the result into one of its operands. y or z can be in_memory
   subroutine write_fused(d, x, y, z, signs, bytes, is_wide)
     integer, intent(in) :: d, x, y, z, signs, bytes
     logical, intent(in) :: is_wide
@@ -135,7 +141,19 @@ contains
       code = code + 1
       long = 0
     end if
-    if (d == z) then
+    if (z == in_memory) then                         ! a8: d = d*y + place
+      if (d == y) then
+        call vex_operand(2, 1, double, long, code - 16, d, x)
+      else
+        call wide_copy(d, x)
+        call vex_operand(2, 1, double, long, code - 16, d, y)
+      end if
+    else if (y == in_memory .and. d == x) then       ! 98: d = d*place + z
+      call vex_operand(2, 1, double, long, code - 32, d, z)
+    else if (y == in_memory) then
+      call wide_copy(d, z)
+      call vex_operand(2, 1, double, long, code, d, x)
+    else if (d == z) then
       call vex_two(2, 1, double, long, code, d, x, y)
     else if (d == x) then
       call vex_two(2, 1, double, long, code - 16, d, y, z)                ! a8: d = x*d + y

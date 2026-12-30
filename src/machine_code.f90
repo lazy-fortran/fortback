@@ -16,11 +16,11 @@ module machine_code
   use edges, only: successors, successor
   use a2_lines, only: a2_text, line, put_label, labels, write_address
   use instructions, only: m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
-                          place_bytes, at_place, with_memory, is_wide_now, second_now, vex_fused_place, &
+                          place_bytes, at_place, with_memory, is_wide_now, second_now, vex_operand, &
                           vex_fused_constant
   use processor, only: has_avx2
-  use wide_code, only: scratch, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, wide_shift, &
-                       wide_compare, wide_select, wide_convert, wide_load_some, wide_store_some, wide_bits, &
+  use wide_code, only: scratch, in_memory, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, &
+                       wide_shift, wide_compare, wide_select, wide_convert, wide_load_some, wide_store_some, wide_bits, &
                        wide_multiply_long, write_fused
   implicit none
   private
@@ -477,9 +477,9 @@ contains
     else
       x = fetch((x_of(v)), xmm0, table)
       y = xmm1
-      if (y_of(v) > 0) y = fetch((y_of(v)), xmm1, table)
+      if (y_of(v) > 0) y = fetch_or_place((y_of(v)), xmm1, table)
       if (code == c_fused) then
-        z = fetch((z_of(v)), scratch, table)
+        z = fetch_or_place((z_of(v)), scratch, table)
         call write_fused(d, x, y, z, int(n_of(v)), bytes, .true.)
       else if (code == c_select) then
         z = fetch((z_of(v)), scratch, table)
@@ -498,6 +498,18 @@ contains
     end if
     call settle(v)
   end subroutine write_wide
+
+  function fetch_or_place(v, spare, table) result(r)           ! in_memory: a load within the operation, now the present place
+    integer, intent(in) :: v, spare
+    type(name_table), intent(in) :: table
+    integer :: r
+    if (is_folded(v)) then
+      call find_memory(v, table)
+      r = in_memory
+    else
+      r = fetch(v, spare, table)
+    end if
+  end function fetch_or_place
 
   function spare_of(v) result(r)
     integer, intent(in) :: v
@@ -651,7 +663,14 @@ contains
       if (has_number) then
         call with_constant(code, wide, d, x, n)
       else
-        if (stands_in_slot(y)) then
+        if (is_folded(y)) then
+          call find_memory(y, table)
+          y = d
+          if (d /= x .and. (d == m_base .or. d == m_index)) y = rax
+          call copy(y, x, 1 + wide)
+          call at_place(0, wide, byte_of(code), y)
+          call copy(d, y, 1 + wide)
+        else if (stands_in_slot(y)) then
           call copy(d, x, 1 + wide)
           call with_memory(0, wide, byte_of(code), d, r15, slot_place(slot_of(y)))
         else
@@ -826,6 +845,13 @@ contains
     d = home(v)
     x = x_of(v)
     y = y_of(v)
+    if (is_folded(y)) then
+      x = fetch(x, xmm0, table)
+      call find_memory(y, table)
+      call set_first(d, x)
+      call at_place(prefix, 0, code, d)
+      return
+    end if
     if (is_in_table(x) .and. .not. is_in_table(y) .and. (code_of(v) == o_add .or. code_of(v) == o_multiply)) then
       x = y
       y = x_of(v)
@@ -865,6 +891,16 @@ contains
     type(name_table), intent(in) :: table
     integer :: x, y, z, d, slot, wide, code
     d = home(v)
+    if (is_folded(y_of(v)) .or. is_folded(z_of(v))) then
+      x = fetch((x_of(v)), xmm0, table)
+      y = fetch_or_place((y_of(v)), xmm1, table)
+      z = xmm0
+      if (x == xmm0) z = xmm1
+      if (d /= x .and. y == in_memory) z = d
+      z = fetch_or_place((z_of(v)), z, table)
+      call write_fused(d, x, y, z, int(n_of(v)), type_bytes(type_of(v)), .false.)
+      return
+    end if
     if (.not. (has_register(x_of(v)) .or. has_register(y_of(v)) .or. has_register(z_of(v)) .or. has_register(v))) then
       x = x_of(v)                                    ! two spare registers have to do: one factor is read where it stands
       y = y_of(v)
@@ -887,7 +923,7 @@ contains
           call put_label('>', slot)
         else
           call find_slot(slot)
-          call vex_fused_place(wide, code, xmm0, y)
+          call vex_operand(2, 1, wide, 0, code, xmm0, y)
         end if
         return
       end if

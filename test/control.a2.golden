@@ -77,8 +77,7 @@ stack_to t7
 49 8b 7f 10 
 8b 37 
 03 f6 
-8b 3f 
-0f af f7 
+0f af 37 
 4c 63 c6 
 stack_from t7
 pop t7
