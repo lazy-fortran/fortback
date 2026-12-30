@@ -56,7 +56,7 @@ The other compilers serve only as a comparison in measurements.
         program tells at its start if the processor has less.
   - [ ] AVX-512, the level x86-64-v4. Measurements on Zen 5 and Skylake-X decide between 32 and 64 bytes at once.
   - [ ] Costs of instructions for each family of processors, `-mtune`.
-  - [ ] ARM.
+  - [ ] Other processors, see below.
 - [ ] A binary pipe form of the IR for compilers outside this program, so no text is parsed.
 - [ ] `module_output.f90` and `ir_to_module.f90` move here once their dependence on the
       WebAssembly module writer of FortOS is solved.
@@ -64,6 +64,44 @@ The other compilers serve only as a comparison in measurements.
       reference values computed in Fortran instead of Python. Node leaves the tests with them.
 - [ ] Fast mode: one pass to machine code, one thread per procedure, results kept per procedure
       under their hash, so an edit relinks nothing.
+
+## Other processors
+
+About four fifths of the code do not depend on the processor. `machine_code.f90`, `instructions.f90`, `wide_code.f90` and the
+output exist once for each processor. The rest asks `processor.f90`.
+
+- [ ] **P1 Description.** Registers and which of them a call keeps, bytes of a vector register or none fixed, number of lanes that
+      a mask can switch off, fused products, address forms, comparison with or without flags, order of memory accesses.
+      x86-64 at the levels v2, v3, v4 and `native` is the first user, and its programs stay the same byte for byte.
+- [ ] **P2 IR without x86-64.** `pure NAME n` names lanes and not `ymm0`, `vectors NAME` asks for a feature by its name, and the
+      convention of calls belongs to the target. Atomic operations and `fence` say which order they need, because ARM and RISC-V
+      reorder more than x86-64.
+- [ ] **P3 ARM with NEON**, 16 bytes at once, first on Linux in QEMU, then on Macs with their own object files.
+- [ ] **P4 RISC-V** RV64GC without vectors, in QEMU, the same way that FortOS starts there.
+- [ ] **P5 Vectors whose length only the processor knows**, SVE and RVV: the loop asks in each round how many lanes it gets, and
+      the last round is not special. The number of rounds at once becomes a value instead of a constant.
+
+Each step runs the same suites as x86-64. A pass that needs the name of a processor is a defect of the description.
+
+## Graphics processors
+
+One path for all kernels: ffc translates Fortran to PTX for NVIDIA and to Metal source text for Macs. fortgen writes Fortran and
+not PTX, so there is one optimiser. The driver compiles both texts, and no toolkit is needed. It starts when the vectors
+of x86-64 are done, because both need the same proof that rounds are independent.
+
+- [ ] **G1 PTX for `do concurrent`** with `local` and `reduce`. Three kernels decide: a sum of arrays, a stencil and the midpoint step
+      of [SIMPLE](https://github.com/itpplasma/SIMPLE). Measure: its generated CUDA, 1.8 s for 16384 particles on an RTX 5060 Ti,
+      where OpenACC with nvfortran took 4.9 s.
+- [ ] **G2 Few values alive at once.** Registers decided that comparison. The order of operations keeps their number low, and short
+      calculations are repeated instead of stored.
+- [ ] **G3 Library in fortrt:** kernels, memory, copies and waiting through the driver, and elementary functions with 64 bits in
+      Fortran, because PTX has only approximate ones with 32.
+- [ ] **G4 OpenMP `target` and OpenACC** lead to the same kernels. They also say where data stay.
+- [ ] **G5 Metal.** It has no numbers with 64 bits. `real(8)` becomes a pair of 32-bit numbers with 48 bits of precision, as in
+      SIMPLE, and the documentation says so.
+- [ ] **G6 ffc as a library:** source text and result in memory, errors returned, several calls in one process, results kept by
+      the hash of source and target. fortsym and fortgen can then compile a kernel while a program runs. Stable kernels stay in Git as
+      generated Fortran with a test that compares them with their generator.
 
 ## Rules
 
