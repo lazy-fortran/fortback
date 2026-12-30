@@ -70,7 +70,7 @@ contains
     if (is_changed .or. is_split) call simplify_until_stable()         ! is_changed: 12 rounds were not enough
     call improve_loops()
     call call_in_registers(is_changed)
-    if (is_changed) call simplify_values(is_changed)         ! equal ones become one
+    if (is_changed) call simplify_values(is_changed)         ! what uses their results
     call fuse_products()
     call choose_addresses()
     call remove_unused()
