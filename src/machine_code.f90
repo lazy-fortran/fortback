@@ -11,15 +11,17 @@ module machine_code
   use values, only: grow_long, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, operand_from, &
                     block_count, first_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
                     case_to, order, order_count, frame_bytes, class_of, lanes_of, wide_name, c_splat, c_reduce, c_wide, c_quiet, &
-                    c_fused, c_wide_call, c_second, wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, &
+                    c_fused, c_wide_call, c_second, c_pair, c_lane, c_swap, &
+                    wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, &
                     e_jump, e_branch, e_switch, e_return
   use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, uses_rbx, uses_rbp
   use edges, only: successors, successor, loop_depth
   use a2_lines, only: a2_text, line, put_label, labels, write_address
-  use instructions, only: m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
+  use instructions, only: vex, m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
                           place_bytes, at_place, with_memory, is_wide_now, second_now, vex_operand, &
                           vex_fused_constant
   use processor, only: has_avx2
+  use wide_code, only: long_now, wide_pair, wide_twice, wide_swap, wide_lane
   use wide_code, only: scratch, in_memory, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, &
                        wide_shift, wide_compare, wide_select, wide_convert, wide_load_some, wide_store_some, wide_bits, &
                        wide_multiply_long, write_fused
@@ -125,16 +127,45 @@ contains
         return
       end if
     end do
+    label = new_number(v)
+  end function label_of_number
+
+  function new_number(v) result(label)
+    integer, intent(in) :: v
+    integer :: label
     numbers = numbers + 1
     call grow_long(number_of, numbers)
     call grow(number_bytes_of, numbers)
     call grow(number_label, numbers)
     labels = labels + 1
     number_of(numbers) = n_of(v)
-    number_bytes_of(numbers) = bytes
+    number_bytes_of(numbers) = type_bytes(type_of(v))
     number_label(numbers) = labels
     label = labels
-  end function label_of_number
+  end function new_number
+
+  function label_of_pair(v, w) result(label)         ! two numbers of 8 bytes, one behind the other
+    integer, intent(in) :: v, w
+    integer :: label, i
+    integer, parameter :: looked_at = 64
+    do i = numbers - 1, max(1, numbers - looked_at), -1
+      if (number_of(i) == n_of(v) .and. number_of(i + 1) == n_of(w) .and. number_bytes_of(i) + number_bytes_of(i + 1) == 16) then
+        label = number_label(i)
+        return
+      end if
+    end do
+    label = new_number(v)
+    i = new_number(w)
+  end function label_of_pair
+
+  subroutine load_pair(d, v, w)                      ! two constants into the lanes of d
+    integer, intent(in) :: d, v, w
+    integer :: label
+    label = label_of_pair(v, w)
+    call vex(1, 1, 0, 0, 16, d, 16, -1, 0)           ! vmovupd
+    call byte(5 + 8*iand(d, 7))
+    call put_label('>', label)
+  end subroutine load_pair
 
   function is_in_table(v) result(answer)
     integer, intent(in) :: v
@@ -391,7 +422,9 @@ contains
     code = code_of(v)
     if (is_folded(v)) return
     if (lanes_of(v) > 0) then
+      if (lanes_of(v) == 2) long_now = 0
       call write_wide(v, table)
+      long_now = 1
       return
     end if
     select case (code)
@@ -438,6 +471,8 @@ contains
       call put_name(a2_text, table, (a_of(v)))
       call put_byte_to(a2_text, 10)
       call copy(home(v), xmm0, class_of(type_of(v)))
+    case (c_lane)
+      call wide_lane(home(v), fetch((x_of(v)), xmm0, table), int(n_of(v)))
     case (c_second)
       call copy(home(v), xmm1, class_of(type_of(v)))
     case (c_reduce)
@@ -484,6 +519,8 @@ contains
     else if (code == c_splat) then
       x = fetch((x_of(v)), spare_of((x_of(v))), table)
       call wide_splat(d, x, bytes)
+    else if (code == c_pair .and. is_constant(x_of(v)) .and. is_constant(y_of(v))) then
+      call load_pair(d, (x_of(v)), (y_of(v)))
     else
       x = fetch((x_of(v)), xmm0, table)
       y = xmm1
@@ -491,15 +528,25 @@ contains
         call wide_copy(xmm0, x)
         if (y_of(v) > 0) y = fetch((y_of(v)), xmm1, table)
         call wide_copy(xmm1, y)
+        if (lanes == 2) call wide_twice(xmm0)        ! the form for four numbers, which gets no others that could take long
+        if (lanes == 2 .and. y_of(v) > 0) call wide_twice(xmm1)
         call put_text(a2_text, 'call ')
         call put_name(a2_text, table, (a_of(v)))
         call put_byte_to(a2_text, 10)
+        if (lanes == 2) call line('c5 f8 77')        ! vzeroupper
         call wide_copy(d, xmm0)
         call settle(v)
         return
       end if
+      if (code == c_pair) then
+        call wide_pair(d, x, fetch((y_of(v)), xmm1, table))
+        call settle(v)
+        return
+      end if
       if (y_of(v) > 0 .and. code /= c_fused) y = fetch_or_place((y_of(v)), xmm1, table)
-      if (code == c_fused) then
+      if (code == c_swap) then
+        call wide_swap(d, x)
+      else if (code == c_fused) then
         call fetch_factor_and_term(v, scratch, y, z, table)
         call write_fused(d, x, y, z, int(n_of(v)), bytes, .true.)
       else if (code == c_select) then

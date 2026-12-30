@@ -7,14 +7,14 @@ module register_calls
   use edges, only: dominates
   implicit none
   private
-  public :: call_in_registers
+  public :: call_in_registers, join_functions
 
 contains
 
   subroutine call_in_registers(is_changed)           ! functions with a form for one number get it there and not on the stack
     logical, intent(out) :: is_changed
     integer :: v, x, y
-    call join_pairs(is_changed)
+    is_changed = .false.
     do v = 1, values_count
       if (code_of(v) /= o_call .or. block_of(v) == 0) cycle
       if (n_of(v) /= m_pure .or. y_of(v) > 2) cycle
@@ -33,7 +33,7 @@ contains
   end subroutine call_in_registers
 
   ! Two functions of the same number that one call gives, such as sin and cos. The call stands where the first of them stood
-  subroutine join_pairs(is_changed)
+  subroutine join_functions(is_changed)
     logical, intent(out) :: is_changed
     integer, parameter :: most = 200
     integer :: found, call_of(most), i, k, v, w, first, second, both, other
@@ -73,7 +73,7 @@ contains
         is_changed = .true.
       end do
     end do
-  end subroutine join_pairs
+  end subroutine join_functions
 
   function is_known_at(a, b) result(answer)          ! value a at the place of value b
     integer, intent(in) :: a, b

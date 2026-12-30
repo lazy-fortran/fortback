@@ -8,7 +8,7 @@ module simplify
   use values, only: values_count, block_count, code_of, type_of, x_of, y_of, z_of, index_of, n_of, a_of, block_of, next_of, &
                     same_as, operand, first_of, end_kind, end_value, to_1, to_2, final_value, make_value, link_before, link_first, &
                     order, unlink, grow, has_list, has_effect, is_pure, is_commutative, is_constant, is_short, resolve, &
-                    only_variable_at, lanes_of, c_phi, c_bits, c_select, e_jump, e_branch
+                    only_variable_at, lanes_of, m_pure, c_phi, c_bits, c_select, e_jump, e_branch
   use edges, only: sequence, reached_count, dominates
   use fixed_data, only: find_fixed_number
   use real_arithmetic, only: calculate_real, inverse_power_of_2
@@ -91,6 +91,9 @@ contains
       w = simpler_load(v)
       if (w /= v) call replace(v, w)
       if (w == v) call treat_load(v)
+    else if (code_of(v) == o_call .and. n_of(v) == m_pure) then
+      call find_equal(v, w)
+      call replace(v, w)
     else if (is_pure(code_of(v))) then
       w = simpler(v)
       if (w == v) call find_equal(v, w)
@@ -122,10 +125,16 @@ contains
   subroutine find_equal(v, w)                        ! w = v: there is none, and later ones find v
     integer, intent(in) :: v
     integer, intent(out) :: w
-    integer :: place
+    integer :: place, k
     logical :: is_near, is_free
     place = code_of(v) + 64*type_of(v)               ! below 2**24 after each step, so that nothing overflows
-    place = iand(31*place + x_of(v), 16777215)
+    if (code_of(v) == o_call) then
+      do k = x_of(v), x_of(v) + y_of(v) - 1
+        place = iand(31*place + operand(k), 16777215)
+      end do
+    else
+      place = iand(31*place + x_of(v), 16777215)
+    end if
     place = iand(31*place + y_of(v), 16777215)
     place = iand(31*place + iand(a_of(v), 1048575), 16777215)
     place = iand(31*place + int(iand(n_of(v), 1048575_int64)), 16777215)
@@ -157,8 +166,17 @@ contains
   function is_equal(v, w) result(answer)
     integer, intent(in) :: v, w
     logical :: answer
-    answer = code_of(v) == code_of(w) .and. type_of(v) == type_of(w) .and. x_of(v) == x_of(w) .and. y_of(v) == y_of(w) .and. &
-             a_of(v) == a_of(w) .and. n_of(v) == n_of(w) .and. z_of(v) == z_of(w) .and. block_of(w) > 0
+    integer :: k
+    answer = code_of(v) == code_of(w) .and. type_of(v) == type_of(w) .and. y_of(v) == y_of(w) .and. a_of(v) == a_of(w) .and. &
+             n_of(v) == n_of(w) .and. z_of(v) == z_of(w) .and. block_of(w) > 0
+    if (.not. answer) return
+    if (code_of(v) == o_call) then
+      do k = 0, y_of(v) - 1
+        if (operand(x_of(v) + k) /= operand(x_of(w) + k)) answer = .false.
+      end do
+      return
+    end if
+    answer = x_of(v) == x_of(w)
     if (.not. answer .or. code_of(v) /= o_load) return
     answer = state_of(v) == state_of(w)
   end function is_equal

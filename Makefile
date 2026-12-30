@@ -8,7 +8,7 @@ vpath %.f90 src
 .DELETE_ON_ERROR:
 
 SHARED := $(FORTFRONT)/buffers.f90 $(FORTFRONT)/names.f90
-IR := ir.f90 ir_text.f90 processor.f90 real_arithmetic.f90 fixed_data.f90 values.f90 edges.f90 memory.f90 branches.f90 copies.f90 promotion.f90 simplify.f90 temporaries.f90 loops.f90 fixed_conditions.f90 places.f90 addresses.f90 strides.f90 number_ranges.f90 vector_loops.f90 vector_lanes.f90 vector_places.f90 vector_code.f90 vectors.f90 register_calls.f90 counters.f90 fused.f90 registers.f90 a2_lines.f90 instructions.f90 wide_code.f90 machine_code.f90 optimiser.f90 a2_output.f90
+IR := ir.f90 ir_text.f90 processor.f90 real_arithmetic.f90 fixed_data.f90 values.f90 edges.f90 memory.f90 branches.f90 copies.f90 promotion.f90 simplify.f90 temporaries.f90 loops.f90 fixed_conditions.f90 places.f90 addresses.f90 strides.f90 number_ranges.f90 vector_loops.f90 vector_lanes.f90 vector_places.f90 vector_code.f90 vectors.f90 bundles.f90 register_calls.f90 counters.f90 fused.f90 registers.f90 a2_lines.f90 instructions.f90 wide_code.f90 machine_code.f90 optimiser.f90 a2_output.f90
 
 all: $(B)/host-ir_to_a2 $(B)/host-object_file
 

@@ -12,7 +12,7 @@ module registers
                     same_as, final_value, unlink, make_value, link_first, link_last, operand_from, block_count, first_of, &
                     end_kind, end_value, order, order_count, is_reached, grow, grow_long, lanes_of, wide_used, has_list, &
                     is_constant, is_short, is_commutative, returns_twice, c_phi, c_bits, c_select, c_quiet, c_fused, &
-                    c_wide_call, e_branch
+                    c_wide_call, c_add_subtract, e_branch
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_depth, loop_head, loop_before, successors, &
                    successor
   implicit none
@@ -458,7 +458,7 @@ contains
     logical :: answer
     integer :: code
     code = code_of(v)
-    answer = code == o_add .or. code == o_subtract .or. code == o_multiply
+    answer = code == o_add .or. code == o_subtract .or. code == o_multiply .or. code == c_add_subtract
     if (type_of(v) == t_none) return
     if (type_is_real(type_of(v))) then
       answer = answer .or. code == o_divide
@@ -478,7 +478,7 @@ contains
     if (uses(w) /= 1 .or. place(w) < last_change .or. a_of(w) /= 0 .or. z_of(w) /= 0) return
     if (lanes_of(w) /= lanes_of(v) .or. type_bytes(type_of(w)) /= type_bytes(type_of(v))) return
     if (lanes_of(w) > 0) then
-      answer = lanes_of(w)*type_bytes(type_of(w)) == 32
+      answer = lanes_of(w)*type_bytes(type_of(w)) == 32 .or. lanes_of(w) == 2
     else
       answer = type_is_real(type_of(w)) .eqv. type_is_real(type_of(v))
     end if
