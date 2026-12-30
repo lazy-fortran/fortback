@@ -13,6 +13,7 @@ module values
                 o_any_order, o_pure
   implicit none
   private
+  public :: stands_before
   public :: m_mark, m_complete_mark, m_take, m_release, m_pure, add_variable, wide_form
   public :: lanes_of, wide_name, wide_used, c_splat, c_reduce, c_wide, c_quiet, c_fused, c_wide_call, c_second
   public :: c_phi, c_bits, c_select, e_none, e_jump, e_branch, e_switch, e_return
@@ -1376,5 +1377,18 @@ contains
       k = i
     end do
   end function only_variable_at
+
+  function stands_before(a, b) result(answer)        ! in the same block
+    integer, intent(in) :: a, b
+    logical :: answer
+    integer :: v
+    answer = .true.
+    v = next_of(a)
+    do while (v > 0)
+      if (v == b) return
+      v = next_of(v)
+    end do
+    answer = .false.
+  end function stands_before
 
 end module values

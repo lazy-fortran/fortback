@@ -20,7 +20,13 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `places.f90` | a variable whose address is known elsewhere is a value during a loop without calls, loaded in front and stored on each way out |
 | `addresses.f90` | the parts of an address that stay the same in a loop are added up in front of it |
 | `strides.f90` | counter times a distance known only at run time becomes a counter of its own |
-| `vectors.f90` | several rounds of a loop at once with AVX2, see below |
+| `vectors.f90` | several rounds of a loop at once with AVX2, see below. It asks the next five one after the other |
+| `vector_loops.f90` | which loops fit, and what each value is in a round: fixed, linear, a sum, one per lane |
+| `number_ranges.f90` | which numbers a whole number can be, and how many bits show it |
+| `vector_lanes.f90` | how many bytes each number gets |
+| `vector_places.f90` | which memory the rounds share, and what the program has to ask itself |
+| `vector_code.f90` | the new loop |
+| `register_calls.f90` | functions with a form for one number get it in a register, sine and cosine of the same number come from one call |
 | `counters.f90` | one counter for the rounds and all addresses of a loop |
 | `fixed_data.f90` | loads from tables that no program changes are numbers |
 | `real_arithmetic.f90` | sums, products and quotients of real constants, rounded as the processor does |

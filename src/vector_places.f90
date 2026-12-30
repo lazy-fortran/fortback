@@ -1,0 +1,110 @@
+! Which memory the rounds of a loop share. What is not known here becomes a question that the program answers itself.
+module vector_places
+  use, intrinsic :: iso_fortran_env, only: int64
+  use ir, only: type_bytes, o_load, o_store, o_add
+  use values, only: code_of, type_of, x_of, a_of, n_of, block_of, next_of, first_of, fact_of, c_phi, stands_before
+  use memory, only: are_distinct, is_named
+  use vector_loops, only: widest, steps, from_front
+  implicit none
+  private
+  public :: find_dependences
+  public :: checks, check_store, check_other, is_strict
+
+  integer, parameter :: most_checks = 6
+  integer :: checks, check_store(most_checks), check_other(most_checks)
+  logical :: is_strict(most_checks)                  ! the other place can be neither shortly in front nor behind
+
+contains
+
+  subroutine find_dependences(h, fits)
+    integer, intent(in) :: h
+    logical, intent(out) :: fits
+    integer :: v, w
+    fits = .true.
+    checks = 0
+    v = first_of(h)
+    do while (v > 0)
+      if (code_of(v) == o_store) then
+        w = first_of(h)
+        do while (w > 0)
+          if (code_of(w) == o_load) then
+            call compare_places(v, w, h, fits)
+          else if (code_of(w) == o_store .and. w /= v) then
+            if (stands_before(v, w)) call compare_places(v, w, h, fits)
+          end if
+          if (.not. fits) return
+          w = next_of(w)
+        end do
+      end if
+      v = next_of(v)
+    end do
+  end subroutine find_dependences
+
+  subroutine compare_places(s, m, h, fits)           ! store s and another load or store
+    integer, intent(in) :: s, m, h
+    logical, intent(inout) :: fits
+    integer(int64) :: distance
+    integer :: x, y
+    if (are_distinct((fact_of(s)), (fact_of(m)), h)) return
+    if (x_of(s) == x_of(m)) then
+      distance = n_of(m) - n_of(s)
+      if (abs(distance) >= widest) return
+      if (code_of(m) == o_load .and. type_bytes(type_of(m)) == type_bytes(type_of(s))) then
+        if (distance == 0) return                    ! each lane gets what its own round has stored
+        if (distance > 0 .and. stands_before(m, s)) return
+      end if
+      fits = .false.
+      return
+    end if
+    x = start_of(x_of(s), h)
+    y = start_of(x_of(m), h)
+    if (is_named(x) .and. is_named(y)) then
+      if (code_of(x) /= code_of(y) .or. a_of(x) /= a_of(y)) return
+    end if
+    if (is_asked(s, m)) return
+    if (checks == most_checks) then
+      fits = .false.
+      return
+    end if
+    checks = checks + 1
+    check_store(checks) = s
+    check_other(checks) = m
+    is_strict(checks) = .false.
+  end subroutine compare_places
+
+  ! A load and a store of the same place need only one question, then for both orders
+  function is_asked(s, m) result(answer)
+    integer, intent(in) :: s, m
+    logical :: answer
+    integer :: k
+    answer = .true.
+    do k = 1, checks
+      is_strict(k) = .true.
+      if (are_same_places(s, (check_store(k))) .and. are_same_places(m, (check_other(k)))) return
+      if (are_same_places(m, (check_store(k))) .and. are_same_places(s, (check_other(k)))) return
+    end do
+    answer = .false.
+  end function is_asked
+
+  function are_same_places(a, b) result(answer)
+    integer, intent(in) :: a, b
+    logical :: answer
+    answer = x_of(a) == x_of(b) .and. n_of(a) == n_of(b) .and. type_bytes(type_of(a)) == type_bytes(type_of(b))
+  end function are_same_places
+
+  function start_of(v, h) result(x)                  ! behind sums and counters: the address in front of the loop
+    integer, intent(in) :: v, h
+    integer :: x, steps
+    x = v
+    do steps = 1, 20
+      if (code_of(x) == c_phi .and. block_of(x) == h) then
+        x = from_front(x, h)
+      else if (code_of(x) == o_add) then
+        x = x_of(x)
+      else
+        return
+      end if
+    end do
+  end function start_of
+
+end module vector_places
