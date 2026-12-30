@@ -40,9 +40,15 @@ $(B)/test-real_arithmetic: src/ir.f90 src/real_arithmetic.f90 test/real_arithmet
 
 # Regression golden: written with the first optimiser, for which test-ir of ffc ran the same program with the expected
 # output. It changes only with a stated reason.
-test: $(B)/host-ir_to_a2 $(B)/test-real_arithmetic
+test: $(B)/host-ir_to_a2 $(B)/test-real_arithmetic $(B)/test-eu_instructions
 	$(B)/test-real_arithmetic && echo "real arithmetic has the bits of the processor"
 	$(B)/host-ir_to_a2 < test/control.ir > $(B)/control.a2
 	cmp $(B)/control.a2 test/control.a2.golden && echo "ir_to_a2 writes the golden A2"
+	$(B)/test-eu_instructions && echo "EU instructions have the bytes of the assembler"
+
+# The encoder of the EU against the bytes of an independent assembler
+$(B)/test-eu_instructions: src/eu_instructions.f90 test/eu_instructions.f90
+	@mkdir -p $@-files
+	gfortran -std=f2018 -Wall -Werror -O1 -g -fcheck=all -J $@-files -o $@ $^
 
 .PHONY: all test
