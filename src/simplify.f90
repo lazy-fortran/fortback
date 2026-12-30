@@ -24,6 +24,7 @@ module simplify
   logical :: is_changed
 
   integer, allocatable :: state_of(:)                ! of the memory that a load finds, as early as possible
+  !$omp threadprivate(bucket, bucket_next, buckets, waiting, is_used, is_changed, state_of)
 
 contains
 

@@ -16,6 +16,7 @@ module instructions
   ! them, which costs up to 250 cycles each on Zen 3, so the forms of AVX are written then
   logical :: is_wide_now = .false.
   integer :: second_now = -1                         ! first operand of the next such instruction that calculates with two, -1: r
+  !$omp threadprivate(m_base, m_index, m_scale, m_distance, is_wide_now, second_now)
 
 contains
 

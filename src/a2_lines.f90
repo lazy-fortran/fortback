@@ -6,14 +6,15 @@ module a2_lines
   use ir, only: o_address
   implicit none
   private
-  public :: a2_text, is_library, makes_object, labels, label_base, line, put_label, write_address
+  public :: a2_text, is_library, makes_object, labels, label_base, procedure_number, line, put_label, write_address
   public :: empty_place, foreign_limit, foreign_name, foreign_label, foreign_count, foreign_offset, has_underscore, &
             foreign_rows, foreign_uses, is_empty, foreign_number, distance_behind_data, add_foreign_data
 
   type(buffer) :: a2_text                            ! the output
   logical :: is_library = .false.                    ! labels and names differ from those of a program
   logical :: makes_object = .false.                  ! the text is for object_writer.f90, which has more statements
-  integer :: labels, label_base                      ! labels made here, first label of the present list
+  integer :: labels, label_base                      ! labels made in this procedure, first label of the present list
+  integer :: procedure_number = 0                    ! of the one that is written. From the second on, it is a part of each label
 
   ! Large data without any value stand behind the others, see place_empty_data
   integer(int64), allocatable :: empty_place(:)      ! for each name: distance from the end of the other data, -1: not such data
@@ -25,6 +26,7 @@ module a2_lines
   logical :: has_underscore(foreign_limit)           ! behind the name in C
   type(buffer) :: foreign_rows                       ! places for the object file, as in c_calls
   integer :: foreign_uses
+  !$omp threadprivate(a2_text, labels, procedure_number, foreign_rows, foreign_uses)
 
 contains
 
@@ -46,9 +48,17 @@ contains
     integer, intent(in) :: n
     call put_text(a2_text, word)
     call put_decimal(a2_text, int(n, int64))
+    call put_procedure_number(a2_text)
     if (is_library) call put_text(a2_text, 'x')
     call put_byte_to(a2_text, 10)
   end subroutine put_label
+
+  subroutine put_procedure_number(out)               ! behind numbers that begin anew with each procedure
+    type(buffer), intent(inout) :: out
+    if (procedure_number == 1) return
+    call put_text(out, '.')
+    call put_decimal(out, int(procedure_number, int64))
+  end subroutine put_procedure_number
 
   function is_empty(name) result(answer)
     integer, intent(in) :: name
@@ -141,10 +151,12 @@ contains
     foreign_uses = foreign_uses + 1
     call put_text(a2_text, ':foreign_data.')
     call put_decimal(a2_text, int(foreign_uses, int64))
+    call put_procedure_number(a2_text)
     call put_byte_to(a2_text, 10)
     call line('00 00 00 00')
     call put_text(foreign_rows, '01 >foreign_data.')
     call put_decimal(foreign_rows, int(foreign_uses, int64))
+    call put_procedure_number(foreign_rows)
     call put_text(foreign_rows, ' "')
     call put_name(foreign_rows, table, foreign_label(i))
     if (has_underscore(i)) call put_text(foreign_rows, '_')

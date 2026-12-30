@@ -15,6 +15,7 @@ module vector_lanes
 
   integer :: together                                ! rounds at once
   integer :: floor_of_lanes                          ! bytes that no lane goes below
+  !$omp threadprivate(together, floor_of_lanes)
 
 contains
 

@@ -26,6 +26,8 @@ module fixed_conditions
   integer :: uses, used(most_uses), use_way(most_uses), use_value(most_uses), use_place(most_uses)
   integer :: use_phi(most_uses)
   integer :: new_values
+  !$omp threadprivate(is_member, block_copy, copy_of, fact_copy, scope_copy, members, member_count, first_new, first_fact)
+  !$omp threadprivate(first_scope, ways, way, is_own, uses, used, use_way, use_value, use_place, use_phi, new_values)
   integer, parameter :: at_x = -1, at_y = -2, at_z = -3, at_end = -4   ! places of a use, otherwise the number of an operand
 
 contains

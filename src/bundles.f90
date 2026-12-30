@@ -36,6 +36,8 @@ module bundles
   logical :: is_possible
   integer :: accesses                                ! operations with memory, in their order
   integer, allocatable :: access(:)
+  !$omp threadprivate(bundles_count, kind, low, high, from_x, from_y, users, made, uses, bundle_of, place, mark, state, marks)
+  !$omp threadprivate(members, member, new_order, ordered, is_possible, accesses, access)
 
 contains
 

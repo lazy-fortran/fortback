@@ -9,7 +9,7 @@ module translated_files
   use eu_code, only: write_kernel, no_problem
   implicit none
   private
-  public :: a2_of, kernel_code, kernel_problem, file_content, next_byte
+  public :: a2_of, a2_of_text, kernel_code, kernel_problem, file_content, next_byte
 
   character(len=:), allocatable :: input
   integer :: place = 0
@@ -56,14 +56,20 @@ contains
   function a2_of(name) result(text)
     character(len=*), intent(in) :: name
     character(len=:), allocatable :: text
+    text = a2_of_text(file_content(name))
+  end function a2_of
+
+  function a2_of_text(program_text) result(text)
+    character(len=*), intent(in) :: program_text
+    character(len=:), allocatable :: text
     type(code_list) :: list
     type(name_table) :: table
-    call read_text(file_content(name), list, table)
+    call read_text(program_text, list, table)
     call open_a2()
     call write_a2(list, table)
     call close_a2()
     text = text_in(a2_text)
-  end function a2_of
+  end function a2_of_text
 
   subroutine translate_kernel(text, code, problem)
     character(len=*), intent(in) :: text

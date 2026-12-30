@@ -22,6 +22,8 @@ module edges
   integer, allocatable :: loop_before(:)             ! for the first block of a loop: head of the loop around it
   integer, allocatable :: loop_depth(:)
   integer, allocatable :: waiting(:), step(:), child(:), sister(:), mark(:), more(:), behind(:)
+  !$omp threadprivate(before_first, before_count, before, sequence, position, reached_count, before_total, above, enter, leave)
+  !$omp threadprivate(loop_head, loop_before, loop_depth, waiting, step, child, sister, mark, more, behind)
 
 contains
 

@@ -36,6 +36,8 @@ module memory
   integer :: rooted                                  ! values with a root, not those made later
   integer, allocatable :: is_given(:)                ! of each parameter: 1 if its address goes elsewhere
   logical :: all_given                               ! others reach the parameters themselves
+  !$omp threadprivate(states, state, made_by, state_before, state_block, state_at_end, list_first, list_count, list, waiting)
+  !$omp threadprivate(stamp, listed, root, rooted, is_given, all_given)
   integer, parameter :: most_parameters = 60
 
 contains

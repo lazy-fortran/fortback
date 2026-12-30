@@ -7,9 +7,9 @@ module a2_output
   use ir, only: operation, code_list, type_bytes, o_procedure, o_end_procedure, o_data, o_end_data, o_zeros, o_constant, &
                 o_address, o_procedure_address, o_elsewhere, o_fixed
   use fixed_data, only: note_fixed_data
-  use a2_lines, only: a2_text, makes_object, labels, label_base, line, empty_place, foreign_name, foreign_count, foreign_rows, &
-                      foreign_uses, is_empty, foreign_number
-  use values, only: open_inlining, close_inlining
+  use a2_lines, only: a2_text, makes_object, label_base, line, empty_place, foreign_name, foreign_count, foreign_rows, &
+                      procedure_number, is_empty, foreign_number
+  use values, only: open_inlining, close_inlining, is_ready_for_threads
   use optimiser, only: write_procedure
   implicit none
   private
@@ -20,6 +20,11 @@ module a2_output
   type(buffer) :: data_text, relocations             ! written behind all procedures
   integer(int64) :: data_bytes
   logical :: in_data
+  integer :: procedures                              ! so many are written
+
+  ! Several threads share a program with many procedures. Few of them, because a build translates several files at once
+  integer, parameter :: most_threads = 8
+  integer, parameter :: enough_operations = 20000    ! for a second thread, which takes about 0.1 ms to start
 
   ! Large data without any value need not stand in the program. They follow the other data in memory, which is zero there
   integer(int64), parameter :: large = 4096
@@ -31,7 +36,7 @@ contains
     call open_buffer(a2_text, 65536)
     call open_buffer(data_text, 65536)
     call open_buffer(relocations, 65536)
-    labels = 0
+    procedures = 0
     label_base = 0
     in_data = .false.
     if (makes_object) return
@@ -40,7 +45,6 @@ contains
     data_bytes = 0
     call put_zeros(8_int64)                          ! the address of the table of operations
     empty_bytes = 0
-    foreign_uses = 0
     call open_buffer(foreign_rows, 1000)
   end subroutine open_a2
 
@@ -126,8 +130,15 @@ contains
     type(code_list), intent(in) :: list
     integer, intent(in) :: first, last
     type(name_table), intent(in) :: table
-    integer :: i, start
+    integer, allocatable :: starts(:), ends(:)
+    integer :: i, start, count
     logical :: skipped
+    count = 0
+    do i = first, last
+      if (list%op(i)%code == o_procedure) count = count + 1
+    end do
+    allocate (starts(count), ends(count))
+    count = 0
     skipped = .false.
     start = first
     do i = first, last
@@ -140,11 +151,62 @@ contains
       else if (list%op(i)%code == o_procedure) then
         start = i
       else if (list%op(i)%code == o_end_procedure) then
-        if (list%op(start + 1)%code /= o_elsewhere) call write_procedure(list, start, i, table)
+        if (list%op(start + 1)%code /= o_elsewhere) then
+          count = count + 1
+          starts(count) = start
+          ends(count) = i
+        end if
       end if
       if (list%op(i)%code == o_end_data) in_data = .false.
     end do
+    if (last - first < enough_operations .or. count == 1 .or. .not. is_ready_for_threads()) then
+      do i = 1, count
+        procedure_number = procedures + i
+        call write_procedure(list, starts(i), ends(i), table)
+      end do
+    else
+      call write_together(list, starts, ends, count, table)
+    end if
+    procedures = procedures + count
   end subroutine write_unit
+
+  !> Each thread writes the next procedure into a text of its own. These follow each other as if one thread had written them
+  subroutine write_together(list, starts, ends, count, table)
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: starts(:), ends(:), count
+    type(name_table), intent(in) :: table
+    type(buffer), allocatable :: texts(:), rows(:)
+    type(buffer) :: all_text, all_rows
+    integer :: i
+    allocate (texts(count), rows(count))
+    call move_text(a2_text, all_text)
+    call move_text(foreign_rows, all_rows)
+    !$omp parallel do schedule(dynamic) num_threads(most_threads)
+    do i = 1, count
+      call open_buffer(a2_text, 65536)
+      call open_buffer(foreign_rows, 1000)
+      procedure_number = procedures + i
+      call write_procedure(list, starts(i), ends(i), table)
+      call move_text(a2_text, texts(i))
+      call move_text(foreign_rows, rows(i))
+    end do
+    !$omp end parallel do
+    call move_text(all_text, a2_text)
+    call move_text(all_rows, foreign_rows)
+    do i = 1, count
+      call put_buffer(a2_text, texts(i))
+      if (rows(i)%length > 0) call put_buffer(foreign_rows, rows(i))
+    end do
+  end subroutine write_together
+
+  subroutine move_text(from, to)
+    type(buffer), intent(inout) :: from, to
+    to%length = 0
+    if (.not. allocated(from%c)) return                ! there are no rows for an object file
+    call move_alloc(from%c, to%c)
+    to%length = from%length
+    from%length = 0
+  end subroutine move_text
 
   ! ------ Data
 

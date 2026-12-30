@@ -26,6 +26,7 @@ module values
   public :: variable_is_shared
   public :: returns_twice, order, order_count, is_reached, variables, variable_offset, variable_bytes, own_bytes, &
             frame_bytes
+  public :: is_ready_for_threads
   public :: open_inlining, close_inlining, read_procedure, make_value, link_last, link_first, link_before, unlink, &
             final_value, new_block, grow, grow_long, only_variable_at, whole_type
   public :: fact_of, fact_scope, fact_object, fact_outside, fact_base, fact_bytes, scope_start, joined_to, final_block
@@ -115,6 +116,8 @@ module values
 
   ! Small procedures are read in place of their call. For each name: its operation o_procedure in the list, and if it is small and
   ! simple enough
+  integer :: readings = 0                            ! so many programs had their procedures looked up here
+  integer :: judged_reading = 0                      ! the one that fitness is for
   integer, allocatable :: procedure_at(:), fitness(:), calls_of(:)
   logical :: knows_procedures = .false.
   integer, parameter :: f_unknown = 0, f_good = 1, f_bad = 2
@@ -141,6 +144,16 @@ module values
   integer, allocatable :: label_block(:)
   integer :: labels, label_shift                     ! of all procedures read here. The shift is that of the present one
   logical :: is_correct
+  !$omp threadprivate(values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, a_of, n_of, lanes_of, wide_name)
+  !$omp threadprivate(wide_used, block_of, next_of, before_of, same_as, operand, operand_from, operands, fact_of, facts)
+  !$omp threadprivate(fact_waited, has_waiting, fact_scope, fact_outside, fact_object, fact_base, fact_bytes, kept_fact)
+  !$omp threadprivate(waiting_fact, scopes, scope_start, joined_to, block_count, first_of, last_of, end_kind, end_value)
+  !$omp threadprivate(end_type, to_1, to_2, case_first, case_count, case_number, case_to, case_total, order, order_count)
+  !$omp threadprivate(is_reached, variables, variable_offset, variable_bytes, variable_is_shared, known, known_count, own_bytes)
+  !$omp threadprivate(frame_bytes, returns_twice, fitness, judged_reading, level, inside, given, given_value, given_fact, scope, given_count)
+  !$omp threadprivate(local_base, result_place, return_nest, here, stack, stack_fact, popped, depth, nested, nest_code)
+  !$omp threadprivate(nest_start, nest_end, nest_depth, nest_type, nest_test, nest_last, nest_value, label_block, labels)
+  !$omp threadprivate(label_shift, is_correct)
   integer, parameter :: longest_test = 30            ! operations of a loop's test that are written twice
 
 contains
@@ -1087,19 +1100,24 @@ contains
     integer, intent(in) :: names
     integer :: i
     call grow(procedure_at, names + 1)
-    call grow(fitness, names + 1)
     call grow(calls_of, names + 1)
     do i = 1, names
       procedure_at(i) = 0
-      fitness(i) = f_unknown
       calls_of(i) = 0
     end do
     do i = 1, list%count
       if (list%op(i)%code == o_procedure) procedure_at(list%op(i)%a) = i
       if (list%op(i)%code == o_call .or. list%op(i)%code == o_candidate) calls_of(list%op(i)%a) = calls_of(list%op(i)%a) + 1
+      if (list%op(i)%code == o_pure) call note_pure(list, i)         ! now, because later threads only read it
     end do
+    readings = readings + 1
     knows_procedures = .true.
   end subroutine open_inlining
+
+  function is_ready_for_threads() result(answer)     ! what the procedures share is known and no longer changes
+    logical :: answer
+    answer = knows_procedures
+  end function is_ready_for_threads
 
   subroutine close_inlining()
     knows_procedures = .false.
@@ -1113,10 +1131,20 @@ contains
              code /= o_block .and. code /= o_loop .and. code /= o_end .and. code /= o_convert
   end function is_counted
 
+  subroutine open_fitness()                          ! each thread finds it out on its own
+    integer :: i
+    call grow(fitness, size(procedure_at))
+    do i = 1, size(fitness)
+      fitness(i) = f_unknown
+    end do
+    judged_reading = readings
+  end subroutine open_fitness
+
   function length_of(list, name) result(length)      ! of a procedure that is there and fit
     type(code_list), intent(in) :: list
     integer, intent(in) :: name
     integer :: length, i
+    if (judged_reading /= readings) call open_fitness()
     if (fitness(name) == f_unknown) call judge(list, name)
     length = 1000000
     if (fitness(name) == f_good) then

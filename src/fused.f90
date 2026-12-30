@@ -11,6 +11,7 @@ module fused
   public :: fuse_products
 
   integer, allocatable :: uses(:), sums(:)           ! of each product: all uses, and those that can take it in
+  !$omp threadprivate(uses, sums)
 
 contains
 
