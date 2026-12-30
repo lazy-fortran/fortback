@@ -8,11 +8,13 @@ module vectors
   use ir, only: t_f32, type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u32, t_u64, &
                 o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, o_subtract, o_multiply, &
                 o_divide, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_equal, o_not_equal, &
-                o_greater_equal, o_greater, o_less, o_less_equal, o_convert, o_square_root, o_negate
+                o_greater_equal, o_greater, o_less, o_less_equal, o_convert, o_square_root, o_negate, &
+                o_call
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, before_of, operand, &
                     operand_from, order, order_count, first_of, last_of, end_kind, end_value, to_1, to_2, has_list, new_block, &
                     new_operands, make_value, link_last, is_constant, grow, grow_long, fact_of, lanes_of, wide_name, wide_used, &
-                    c_phi, c_bits, c_select, c_splat, c_reduce, c_wide, c_quiet, e_jump, e_branch
+                    c_phi, c_bits, c_select, c_splat, c_reduce, c_wide, c_quiet, c_wide_call, &
+                    wide_form, m_pure, e_jump, e_branch
   use edges, only: sequence, reached_count, loop_head, add_from, add_operand
   use loops, only: front_of
   use memory, only: are_distinct, is_named
@@ -329,6 +331,10 @@ contains
       role(v) = r_vector
       return
     end if
+    if (code == o_call) then
+      call find_role_of_call(v, h)
+      return
+    end if
     if (has_list(code) .or. x_of(v) == 0 .or. type_of(v) == t_none) return
     x = role_of((x_of(v)), h)
     y = r_fixed
@@ -360,6 +366,21 @@ contains
       role(v) = r_vector
     end if
   end subroutine find_role_of
+
+  subroutine find_role_of_call(v, h)                 ! there has to be a function for a whole register
+    integer, intent(in) :: v, h
+    integer :: k, r, vectors
+    if (n_of(v) /= m_pure .or. .not. type_is_real(type_of(v))) return
+    if (wide_form((a_of(v)), widest/type_bytes(type_of(v))) == 0 .or. y_of(v) > 2) return
+    vectors = 0
+    do k = x_of(v), x_of(v) + y_of(v) - 1
+      if (type_of(operand(k)) /= type_of(v)) return
+      r = as_vector(role_of((operand(k)), h))
+      if (r /= r_vector .and. r /= r_fixed) return
+      if (r == r_vector) vectors = vectors + 1
+    end do
+    if (vectors > 0) role(v) = r_vector
+  end subroutine find_role_of_call
 
   function as_vector(role) result(r)                 ! a linear value is also there in all lanes if an operation needs it so
     integer, intent(in) :: role
@@ -674,6 +695,7 @@ contains
     together = widest/most
     v = first_of(h)
     do while (v > 0)
+      if (code_of(v) == o_call .and. lane(v)*together /= widest) fits = .false.
       if (role_of(v, h) == r_linear .and. lane(v) > 0) then    ! the distances of the lanes have to fit into one byte each
         if (together > 8 .or. lane(v) < 4 .or. abs(stride(v)) > 15) fits = .false.
       end if
@@ -1590,6 +1612,13 @@ contains
       call link_last(b, w)
     else if (code == o_convert) then
       call write_vector_convert(v, b, h, w)
+    else if (code == o_call) then                    ! the last operand is the first argument
+      x = in_lanes((operand(x_of(v) + y_of(v) - 1)), type, bytes, .false., b, h)
+      y = 0
+      if (y_of(v) == 2) y = in_lanes((operand(x_of(v))), type, bytes, .false., b, h)
+      w = lanes_value(b, c_wide_call, bytes, x, y)
+      type_of(w) = type
+      a_of(w) = wide_form((a_of(v)), together)
     else if (code >= o_equal .and. code <= o_greater_equal) then
       x = in_lanes((x_of(v)), (a_of(v)), bytes, .false., b, h)
       y = in_lanes((y_of(v)), (a_of(v)), bytes, .false., b, h)

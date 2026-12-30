@@ -11,7 +11,8 @@ module registers
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, operand, &
                     same_as, final_value, unlink, make_value, link_first, link_last, operand_from, block_count, first_of, &
                     end_kind, end_value, order, order_count, is_reached, grow, grow_long, lanes_of, wide_used, has_list, &
-                    is_constant, is_short, is_commutative, returns_twice, c_phi, c_bits, c_select, c_quiet, c_fused, e_branch
+                    is_constant, is_short, is_commutative, returns_twice, c_phi, c_bits, c_select, c_quiet, c_fused, &
+                    c_wide_call, e_branch
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_depth, loop_head, loop_before, successors, &
                    successor
   implicit none
@@ -228,6 +229,12 @@ contains
       end do
     end do
   end subroutine choose_addresses
+
+  function is_call(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = code_of(v) == o_call .or. code_of(v) == o_call_address .or. code_of(v) == c_wide_call
+  end function is_call
 
   function is_frame(v) result(answer)
     integer, intent(in) :: v
@@ -534,7 +541,7 @@ contains
           place(v) = count
           count = count + 2
           kind = 0
-          if (code_of(v) == o_call .or. code_of(v) == o_call_address) kind = 1
+          if (is_call(v)) kind = 1
           if (code_of(v) == o_copy_memory .or. code_of(v) == o_clear_memory) kind = 2
           if (kind > 0) then
             events = events + 1
@@ -1260,7 +1267,7 @@ contains
       loop_first_calls(b) = calls
       v = first_of(b)
       do while (v > 0)
-        if (code_of(v) == o_call .or. code_of(v) == o_call_address) calls = calls + 1
+        if (is_call(v)) calls = calls + 1
         calls_at(v) = calls
         calls_until(v) = calls
         v = next_of(v)
@@ -1363,7 +1370,7 @@ contains
           end do
         else
           k = calls_at(v)
-          if (code_of(v) == o_call .or. code_of(v) == o_call_address) k = k - 1
+          if (is_call(v)) k = k - 1
           call note_uses_of(v, b, k)
         end if
         v = next_of(v)

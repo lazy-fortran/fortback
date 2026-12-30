@@ -11,7 +11,8 @@ module machine_code
   use values, only: grow_long, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, operand_from, &
                     block_count, first_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
                     case_to, order, order_count, frame_bytes, class_of, lanes_of, wide_name, c_splat, c_reduce, c_wide, c_quiet, &
-                    c_fused, wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return
+                    c_fused, c_wide_call, wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, e_jump, e_branch, &
+                    e_switch, e_return
   use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, uses_rbx, uses_rbp
   use edges, only: successors, successor
   use a2_lines, only: a2_text, line, put_label, labels, write_address
@@ -477,6 +478,17 @@ contains
     else
       x = fetch((x_of(v)), xmm0, table)
       y = xmm1
+      if (code == c_wide_call) then
+        call wide_copy(xmm0, x)
+        if (y_of(v) > 0) y = fetch((y_of(v)), xmm1, table)
+        call wide_copy(xmm1, y)
+        call put_text(a2_text, 'call ')
+        call put_name(a2_text, table, (a_of(v)))
+        call put_byte_to(a2_text, 10)
+        call wide_copy(d, xmm0)
+        call settle(v)
+        return
+      end if
       if (y_of(v) > 0) y = fetch_or_place((y_of(v)), xmm1, table)
       if (code == c_fused) then
         z = fetch_or_place((z_of(v)), scratch, table)

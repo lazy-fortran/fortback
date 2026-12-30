@@ -5,7 +5,7 @@ module temporaries
   use ir, only: t_u64, o_call, o_local
   use values, only: values_count, code_of, x_of, y_of, n_of, a_of, block_of, next_of, same_as, operand, first_of, variables, &
                     frame_bytes, make_value, link_before, unlink, resolve, add_variable, is_constant, grow, returns_twice, &
-                    m_mark, m_complete_mark, m_take, m_release
+                    m_mark, m_complete_mark, m_take, m_release, m_pure
   use edges, only: sequence, reached_count, dominates, loop_head, find_loops
   implicit none
   private
@@ -57,7 +57,7 @@ contains
       at = 0
       v = first_of(sequence(i))
       do while (v > 0)
-        if (code_of(v) == o_call .and. n_of(v) > 0) then
+        if (code_of(v) == o_call .and. n_of(v) > 0 .and. n_of(v) /= m_pure) then
           call resolve(v)
           at = at + 1
           position(v) = at
