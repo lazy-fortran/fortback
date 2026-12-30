@@ -16,7 +16,7 @@ module arm64_code
                          move_to, move_from, move_value, move_class, way_none, way_ring, way_made
   use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, is_used
   use edges, only: loop_depth
-  use a2_lines, only: a2_text, line, put_label, labels, is_empty, distance_behind_data
+  use a2_lines, only: a2_text, line, put_label, labels, is_empty, distance_behind_data, makes_object
   use arm64_instructions, only: word, three, two_reals, three_reals, add_number, set_number, copy, access, access_at, bit_field, &
                                 choose, set_from_condition, x_of_register, place_register, second_register, call_register, &
                                real_spare
@@ -173,6 +173,15 @@ contains
     type(name_table), intent(in) :: table
     integer(int64) :: more
     more = n_of(v)
+    if (makes_object) then                           ! the data stand where the linker puts them
+      call put_text(a2_text, 'address_in ')
+      call put_hexadecimal(a2_text, int(r, int64), 0)
+      call put_byte_to(a2_text, 32)
+      call put_name(a2_text, table, a_of(v))
+      call put_byte_to(a2_text, 10)
+      call add_number(r, r, more, 1)
+      return
+    end if
     call word(i_address_here + 160 + r)              ! adr r, behind the distance
     call access(4, 2, .false., second_register, r, -4_int64)
     call three(i_add, 1, r, r, second_register)
