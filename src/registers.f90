@@ -5,9 +5,9 @@
 ! operation, rsp, r14 and r15 have their fixed tasks. A call changes all but rbx and rbp.
 module registers
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_is_real, type_bytes, t_none, t_i32, t_i64, t_u32, t_u64, o_convert, o_constant, o_local, o_parameter, o_load, &
-                o_store, o_add, o_multiply, o_call, o_call_address, o_copy_memory, o_clear_memory, o_equal, o_not_equal, &
-                o_greater_equal, o_address, o_procedure_address
+  use ir, only: type_is_real, type_bytes, t_none, t_i32, t_i64, t_u32, t_u64, o_convert, o_constant, o_local, o_parameter, &
+                o_load, o_store, o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, o_fence, o_call, o_call_address, &
+                o_copy_memory, o_clear_memory, o_equal, o_not_equal, o_greater_equal, o_address, o_procedure_address
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, operand, &
                     same_as, final_value, unlink, make_value, link_first, link_last, operand_from, block_count, first_of, &
                     end_kind, end_value, order, order_count, is_reached, grow, grow_long, lanes_of, wide_used, has_list, &
@@ -301,6 +301,19 @@ contains
     used(used_count) = v
   end subroutine add_used
 
+  subroutine add_operand(v)                          ! of a load within the operation: its address
+    integer, intent(in) :: v
+    if (v == 0) return
+    if (code_of(v) == o_load) then
+      if (folded(v)) then
+        call add_used((x_of(v)))
+        call add_used((index_of(v)))
+        return
+      end if
+    end if
+    call add_used(v)
+  end subroutine add_operand
+
   subroutine list_used(v)                            ! by the operation v, which is no phi
     integer, intent(in) :: v
     integer :: k
@@ -311,11 +324,13 @@ contains
         call add_used((operand(k)))
       end do
     else
-      call add_used((x_of(v)))
-      call add_used((y_of(v)))
+      call add_operand((x_of(v)))
+      call add_operand((y_of(v)))
     end if
     if (z_of(v) > 0) then
-      if (folded(z_of(v))) then                      ! a comparison for c_select
+      if (code_of(z_of(v)) == o_load) then
+        call add_operand((z_of(v)))
+      else if (folded(z_of(v))) then                 ! a comparison for c_select
         call add_used((x_of(z_of(v))))
         call add_used((y_of(z_of(v))))
       else
@@ -385,6 +400,81 @@ contains
     if (type_is_real(a_of(v)) .and. (code_of(v) == o_equal .or. code_of(v) == o_not_equal)) return
     folded(v) = uses(v) == 1 .and. block_of(v) == b
   end subroutine fold_condition
+
+  ! A load whose number only one operation needs is done by this operation, if nothing between them can change the memory. That is
+  ! its second operand, or one of the three of c_fused
+  subroutine fold_loads()
+    integer :: i, b, v, code, last_change
+    do i = 1, order_count
+      b = order(i)
+      last_change = -1
+      v = first_of(b)
+      do while (v > 0)
+        code = code_of(v)
+        if (code == c_fused) then
+          if (can_fold((y_of(v)), v, last_change)) then
+            folded(y_of(v)) = .true.
+          else if (can_fold((x_of(v)), v, last_change)) then
+            call exchange_operands(v)
+            folded(y_of(v)) = .true.
+          else if (can_fold((z_of(v)), v, last_change)) then
+            folded(z_of(v)) = .true.
+          end if
+        else if (reads_memory(v)) then
+          if (can_fold((y_of(v)), v, last_change)) then
+            folded(y_of(v)) = .true.
+          else if (is_commutative(code) .and. .not. is_constant(y_of(v))) then
+            if (can_fold((x_of(v)), v, last_change)) then
+              call exchange_operands(v)
+              folded(y_of(v)) = .true.
+            end if
+          end if
+        end if
+        if (code == o_store .or. code == o_call .or. code == o_call_address .or. code == o_copy_memory .or. &
+            code == o_clear_memory .or. code == o_fence) last_change = place(v)
+        v = next_of(v)
+      end do
+    end do
+  end subroutine fold_loads
+
+  subroutine exchange_operands(v)
+    integer, intent(in) :: v
+    integer :: x
+    x = x_of(v)
+    x_of(v) = y_of(v)
+    y_of(v) = x
+  end subroutine exchange_operands
+
+  function reads_memory(v) result(answer)            ! the instruction for v can take its second operand from memory
+    integer, intent(in) :: v
+    logical :: answer
+    integer :: code
+    code = code_of(v)
+    answer = code == o_add .or. code == o_subtract .or. code == o_multiply
+    if (type_of(v) == t_none) return
+    if (type_is_real(type_of(v))) then
+      answer = answer .or. code == o_divide
+    else
+      answer = answer .or. code == o_and .or. code == o_or .or. code == o_xor
+      if (type_bytes(type_of(v)) < 4 .and. lanes_of(v) == 0) answer = .false.
+      if (code == o_multiply .and. lanes_of(v) > 0) answer = type_bytes(type_of(v)) == 4
+    end if
+    if (y_of(v) == 0) answer = .false.
+  end function reads_memory
+
+  function can_fold(w, v, last_change) result(answer)
+    integer, intent(in) :: w, v, last_change
+    logical :: answer
+    answer = .false.
+    if (code_of(w) /= o_load .or. block_of(w) /= block_of(v)) return
+    if (uses(w) /= 1 .or. place(w) < last_change .or. a_of(w) /= 0 .or. z_of(w) /= 0) return
+    if (lanes_of(w) /= lanes_of(v) .or. type_bytes(type_of(w)) /= type_bytes(type_of(v))) return
+    if (lanes_of(w) > 0) then
+      answer = lanes_of(w)*type_bytes(type_of(w)) == 32
+    else
+      answer = type_is_real(type_of(w)) .eqv. type_is_real(type_of(v))
+    end if
+  end function can_fold
 
   subroutine make_room()
     integer :: i
@@ -920,7 +1010,9 @@ contains
     integer :: x
     x = 0
     if (.not. has_list(code_of(v))) x = x_of(v)
-    if (code_of(v) == c_fused) x = z_of(v)           ! mostly a sum in a loop
+    if (code_of(v) == c_fused) then                  ! mostly a sum in a loop
+      if (.not. folded(z_of(v))) x = z_of(v)
+    end if
   end function first_operand
 
   subroutine choose_register(w)
@@ -1065,6 +1157,7 @@ contains
     call make_room()
     call fold_comparisons()
     call number_places()
+    call fold_loads()
     call find_frequencies()
     call find_uses()
     parts = 0
