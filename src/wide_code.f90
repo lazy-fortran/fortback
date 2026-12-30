@@ -2,13 +2,17 @@
 module wide_code
   use ir, only: type_bytes, type_is_real, type_is_signed, t_f32, o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, &
                 o_shift_left, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_square_root
+  use values, only: c_add_subtract
   use instructions, only: vex_two, vex_number, vex_place, vex_masked, vex_operand
   implicit none
   private
   public :: scratch, in_memory, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, wide_shift, &
+            long_now, wide_pair, wide_twice, wide_swap, wide_lane, &
             wide_compare, wide_select, wide_convert, wide_multiply_long, write_fused, wide_load_some, wide_store_some, wide_bits
 
   integer, parameter :: scratch = 31, none = 16, in_memory = -1            ! in_memory: an operand at the present place
+
+  integer :: long_now = 1                            ! 0: instructions for 16 bytes, which take less time on some processors
 
 contains
 
@@ -23,7 +27,7 @@ contains
 
   subroutine wide_copy(d, x)
     integer, intent(in) :: d, x
-    if (d /= x) call vex_two(1, 1, 0, 1, 111, d, none, x)                 ! vmovdqa
+    if (d /= x) call vex_two(1, 1, 0, long_now, 111, d, none, x)          ! vmovdqa
   end subroutine wide_copy
 
   subroutine wide_load(d, bytes)                     ! from the present place
@@ -70,6 +74,27 @@ contains
     call vex_two(2, 1, 0, 1, codes(1 + power_of(bytes)), d, none, from)       ! vpbroadcast
   end subroutine wide_splat
 
+  subroutine wide_pair(d, x, y)                      ! two real numbers of 8 bytes
+    integer, intent(in) :: d, x, y
+    call vex_two(1, 1, 0, 0, 20, d, x, y)            ! vunpcklpd
+  end subroutine wide_pair
+
+  subroutine wide_lane(d, x, lane)                   ! lane 0 or 1 of two as a number
+    integer, intent(in) :: d, x, lane
+    if (lane == 1) call vex_two(1, 1, 0, 0, 21, d, x, x)                  ! vunpckhpd
+    if (lane == 0 .and. d /= x) call vex_two(1, 1, 0, 0, 40, d, none, x)  ! vmovapd
+  end subroutine wide_lane
+
+  subroutine wide_swap(d, x)                         ! two lanes
+    integer, intent(in) :: d, x
+    call vex_number(1, 1, 0, 0, 198, d, x, x, 1)     ! vshufpd
+  end subroutine wide_swap
+
+  subroutine wide_twice(d)                           ! the lower 16 bytes also as the upper ones
+    integer, intent(in) :: d
+    call vex_number(3, 1, 0, 1, 24, d, d, d, 1)      ! vinsertf128
+  end subroutine wide_twice
+
   function whole_code(code, k) result(c)             ! of an operation with whole numbers, k: power_of(bytes)
     integer, intent(in) :: code, k
     integer :: c
@@ -96,14 +121,15 @@ contains
       prefix = 1
       if (type == t_f32) prefix = 0
       if (code == o_square_root) then
-        call vex_two(1, prefix, 0, 1, 81, d, none, x)
+        call vex_two(1, prefix, 0, long_now, 81, d, none, x)
         return
       end if
       c = 88
       if (code == o_multiply) c = 89
       if (code == o_subtract) c = 92
       if (code == o_divide) c = 94
-      call operate(1, prefix, 0, 1, c, d, x, y)
+      if (code == c_add_subtract) c = 208
+      call operate(1, prefix, 0, long_now, c, d, x, y)
     else if (code == o_multiply .and. type_bytes(type) == 4) then
       call operate(2, 1, 0, 1, 64, d, x, y)          ! vpmulld
     else
@@ -136,7 +162,8 @@ contains
     if (signs == 2) code = 186
     double = 0
     if (bytes == 8) double = 1
-    long = 1
+    if (signs == 3) code = 182
+    long = long_now
     if (.not. is_wide) then
       code = code + 1
       long = 0

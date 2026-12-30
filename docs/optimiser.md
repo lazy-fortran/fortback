@@ -27,6 +27,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `vector_lanes.f90` | how many bytes each number gets |
 | `vector_places.f90` | which memory the rounds share, and what the program has to ask itself |
 | `vector_code.f90` | the new loop |
+| `bundles.f90` | two equal operations of one block become one with two lanes, see below |
 | `register_calls.f90` | functions with a form for one number get it in a register, sine and cosine of the same number come from one call |
 | `counters.f90` | one counter for the rounds and all addresses of a loop |
 | `fixed_data.f90` | loads from tables that no program changes are numbers |
@@ -101,6 +102,18 @@ run time move by one element.
 
 While the upper halves of the registers are in use, single real numbers get the AVX forms of their instructions as well. The older
 forms keep the upper half, which costs up to 250 cycles each on Zen 3.
+
+## Bundles
+
+Outside of loops over elements, equal operations on `f64` often stand side by side: real and imaginary part, the components of a state, the same function of two
+numbers. With `has_avx2`, `bundles.f90` puts two of them into one register of 16 bytes.
+
+- **Beginning:** two stores to neighbouring places, then two quotients, two roots or two calls of one function that has a form for several numbers.
+- **Growth:** the operands are taken in as long as they are equal operations. A sum beside a difference becomes `vaddsubpd` or `vfmaddsub`. Neighbouring loads are one load, also in reverse order.
+- **Gain:** each pair saves one instruction, a quotient, a root or a call saves more. Two single values joined, two lanes exchanged and a lane that is needed alone cost one each. Without a gain nothing changes.
+- **Order:** the block is written again. Accesses to memory keep their order unless `are_apart` shows that they do not meet. If a bundle would need itself, it is not made.
+
+Sine and cosine of the same number are joined before, and equal calls of functions without effects are one call.
 
 ## Processors
 

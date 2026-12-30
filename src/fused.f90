@@ -3,7 +3,7 @@
 module fused
   use ir, only: type_is_real, o_add, o_subtract, o_multiply, o_fence, o_call, o_call_address
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, block_of, first_of, next_of, lanes_of, end_value, &
-                    operand, operand_from, has_list, unlink, resolve, final_value, grow, c_fused, c_phi
+                    operand, operand_from, has_list, unlink, resolve, final_value, grow, c_fused, c_phi, c_add_subtract
   use edges, only: sequence, reached_count
   use processor, only: has_fma
   implicit none
@@ -76,7 +76,7 @@ contains
   function is_sum(v) result(answer)
     integer, intent(in) :: v
     logical :: answer
-    answer = (code_of(v) == o_add .or. code_of(v) == o_subtract) .and. type_is_real(type_of(v))
+    answer = (code_of(v) == o_add .or. code_of(v) == o_subtract .or. code_of(v) == c_add_subtract) .and. type_is_real(type_of(v))
   end function is_sum
 
   function fits(m, v) result(answer)                 ! is m a product that the sum v can take in?
@@ -85,7 +85,7 @@ contains
     integer :: w
     answer = .false.
     if (code_of(m) /= o_multiply .or. block_of(m) /= block_of(v) .or. lanes_of(m) /= lanes_of(v)) return
-    if (x_of(v) == y_of(v)) return
+    if (x_of(v) == y_of(v) .or. (code_of(v) == c_add_subtract .and. m == y_of(v))) return
     w = x_of(v) + y_of(v) - m
     if (is_waiting_for(w, v)) return
     w = next_of(m)                                   ! the way of rounding can change between them
@@ -122,6 +122,7 @@ contains
     signs = 0
     if (code_of(v) == o_subtract .and. is_second) signs = 1
     if (code_of(v) == o_subtract .and. .not. is_second) signs = 2
+    if (code_of(v) == c_add_subtract) signs = 3
     code_of(v) = c_fused
     n_of(v) = signs
     z_of(v) = other

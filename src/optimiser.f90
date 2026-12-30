@@ -15,9 +15,10 @@ module optimiser
   use branches, only: simplify_branches
   use loops, only: unroll_short_loops, open_loops, move_out_of_loops, widen_counters
   use places, only: keep_in_loops
+  use bundles, only: bundle_operations
   use addresses, only: add_addresses_in_front
   use vectors, only: make_vectors
-  use register_calls, only: call_in_registers
+  use register_calls, only: call_in_registers, join_functions
   use fixed_conditions, only: split_loops
   use counters, only: drop_counters, share_counters
   use registers, only: choose_addresses, assign_registers, split_at_loops
@@ -35,7 +36,7 @@ contains
     type(code_list), intent(in) :: list
     integer, intent(in) :: first, last
     type(name_table), intent(in) :: table
-    logical :: is_correct, is_changed, is_split
+    logical :: is_correct, is_changed, is_split, is_joined
     integer :: round, i, save_name
     if (makes_object) call put_text(a2_text, '.procedure ')
     if (.not. makes_object) call put_text(a2_text, ':')
@@ -71,8 +72,11 @@ contains
     call split_short_copies(.true., is_split)
     if (is_changed .or. is_split) call simplify_until_stable()         ! is_changed: 12 rounds were not enough
     call improve_loops()
+    call join_functions(is_joined)
+    call bundle_operations(is_changed)
+    if (is_changed) call remove_unused()
     call call_in_registers(is_changed)
-    if (is_changed) call simplify_values(is_changed)         ! what uses their results
+    if (is_changed .or. is_joined) call simplify_values(is_changed)    ! what uses their results
     call fuse_products()
     call choose_addresses()
     call remove_unused()
