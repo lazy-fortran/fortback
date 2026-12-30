@@ -1,0 +1,15 @@
+name = "fortback"
+version = "0.1.0"
+license = "MIT"
+description = "Back end of the lazy-fortran compilers: intermediate representation, optimiser, machine code"
+
+[build]
+auto-executables = true
+auto-tests = true
+auto-examples = false
+
+[fortran]
+implicit-external = true
+
+[dependencies]
+fortfront = { git = "https://github.com/lazy-fortran/fortfront.git", rev = "fdfefa3d9c4b7ff37c420cbc2b5d1a9209b3769d" }
