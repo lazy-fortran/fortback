@@ -90,23 +90,27 @@ Each step runs the same suites as x86-64. A pass that needs the name of a proces
 
 ## Graphics processors
 
-One path for all kernels: ffc translates Fortran to PTX for NVIDIA and to Metal source text for Macs. fortgen writes Fortran and
-not PTX, so there is one optimiser. The driver compiles both texts, and no toolkit is needed. It starts when the vectors
-of x86-64 are done, because both need the same proof that rounds are independent.
+One path for all kernels: ffc translates Fortran to the IR, and fortback writes the machine code of the GPU itself, for Intel and NVIDIA. Macs get Metal source text. fortgen writes Fortran, so there is one optimiser, and no toolkit
+is needed. Shaders come in as IR from [fortshade](https://github.com/lazy-fortran/fortshade). [docs/graphics.md](docs/graphics.md) has the reasons, what the IR learns, and the plan for NVIDIA.
 
-- [ ] **G1 PTX for `do concurrent`** with `local` and `reduce`. Three kernels decide: a sum of arrays, a stencil and the midpoint step
-      of [SIMPLE](https://github.com/itpplasma/SIMPLE). Measure: its generated CUDA, 1.8 s for 16384 particles on an RTX 5060 Ti,
-      where OpenACC with nvfortran took 4.9 s.
-- [ ] **G2 Few values alive at once.** Registers decided that comparison. The order of operations keeps their number low, and short
-      calculations are repeated instead of stored.
-- [ ] **G3 Library in fortrt:** kernels, memory, copies and waiting through the driver, and elementary functions with 64 bits in
-      Fortran, because PTX has only approximate ones with 32.
-- [ ] **G4 OpenMP `target` and OpenACC** lead to the same kernels. They also say where data stay.
-- [ ] **G5 Metal.** It has no numbers with 64 bits. `real(8)` becomes a pair of 32-bit numbers with 48 bits of precision, as in
+- [ ] **G0 Kernels in the IR:** the operation `round`, then groups, kinds of memory, barriers, atomic operations. The x86-64 output runs a kernel as loops and is the reference for all others.
+      Done when a sum of arrays, a stencil and a histogram give the same bits as the loops in Fortran.
+- [ ] **G1 Machine code for Intel Gen9.5** (HD 620), from `do concurrent` with `local` and `reduce`: numbers with 16, 32 and 64 bits, branches, memory, barriers.
+      Done when the kernels of G0 give the same bits on the GPU under Linux as on x86-64.
+- [ ] **G2 Few values alive at once.** The order of operations keeps their number low, and short calculations are repeated instead of stored. Registers decided the comparison of G4 with OpenACC.
+      Done when a kernel with 100 values alive runs with 8 lanes on Gen9.5 without slow memory.
+- [ ] **G3 Library in fortrt:** kernels, memory, copies and waiting, above the library of [fortgpu](https://github.com/lazy-fortran/fortgpu), and elementary functions with 64 bits in
+      Fortran, because the processors have only approximate ones with 32. Done when one program runs unchanged on Linux and FortOS.
+- [ ] **G4 Machine code for NVIDIA Blackwell** (RTX 5060 Ti), steps N1 to N4 of [the plan](docs/graphics.md#nvidia). The midpoint step of [SIMPLE](https://github.com/itpplasma/SIMPLE) decides. Measure: its generated CUDA, 1.8 s for
+      16384 particles on this card, where OpenACC with nvfortran took 4.9 s. Done when the kernels of G0 give the same bits and SIMPLE takes at most 1.25 times as long as its CUDA.
+- [ ] **G5 OpenMP `target` and OpenACC** lead to the same kernels. They also say where data stay. Done when one program with each gives the bits of `do concurrent`.
+- [ ] **G6 Metal.** It has no numbers with 64 bits. `real(8)` becomes a pair of 32-bit numbers with 48 bits of precision, as in
       SIMPLE, and the documentation says so.
-- [ ] **G6 ffc as a library:** source text and result in memory, errors returned, several calls in one process, results kept by
+- [ ] **G7 ffc as a library:** source text and result in memory, errors returned, several calls in one process, results kept by
       the hash of source and target. fortsym and fortgen can then compile a kernel while a program runs. Stable kernels stay in Git as
       generated Fortran with a test that compares them with their generator.
+
+G0 needs the proof that rounds are independent, as the vectors of x86-64 do. N1 and N2 of G4 need no card and can begin after G1.
 
 ## Rules
 
