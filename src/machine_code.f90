@@ -496,9 +496,9 @@ contains
         call settle(v)
         return
       end if
-      if (y_of(v) > 0) y = fetch_or_place((y_of(v)), xmm1, table)
+      if (y_of(v) > 0 .and. code /= c_fused) y = fetch_or_place((y_of(v)), xmm1, table)
       if (code == c_fused) then
-        z = fetch_or_place((z_of(v)), scratch, table)
+        call fetch_factor_and_term(v, scratch, y, z, table)
         call write_fused(d, x, y, z, int(n_of(v)), bytes, .true.)
       else if (code == c_select) then
         z = fetch((z_of(v)), scratch, table)
@@ -529,6 +529,19 @@ contains
       r = fetch(v, spare, table)
     end if
   end function fetch_or_place
+
+  subroutine fetch_factor_and_term(v, spare, y, z, table)      ! of x*y + z. The one in memory last: the present place is its own
+    integer, intent(in) :: v, spare
+    integer, intent(out) :: y, z
+    type(name_table), intent(in) :: table
+    if (is_folded(y_of(v))) then
+      z = fetch((z_of(v)), spare, table)
+      y = fetch_or_place((y_of(v)), xmm1, table)
+    else
+      y = fetch((y_of(v)), xmm1, table)
+      z = fetch_or_place((z_of(v)), spare, table)
+    end if
+  end subroutine fetch_factor_and_term
 
   function spare_of(v) result(r)
     integer, intent(in) :: v
@@ -908,15 +921,14 @@ contains
   subroutine write_fused_real(v, table)
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
-    integer :: x, y, z, d, slot, wide, code
+    integer :: x, y, z, d, spare, slot, wide, code
     d = home(v)
     if (is_folded(y_of(v)) .or. is_folded(z_of(v))) then
       x = fetch((x_of(v)), xmm0, table)
-      y = fetch_or_place((y_of(v)), xmm1, table)
-      z = xmm0
-      if (x == xmm0) z = xmm1
-      if (d /= x .and. y == in_memory) z = d
-      z = fetch_or_place((z_of(v)), z, table)
+      spare = xmm0
+      if (x == xmm0) spare = xmm1
+      if (d /= x .and. is_folded(y_of(v))) spare = d
+      call fetch_factor_and_term(v, spare, y, z, table)
       call write_fused(d, x, y, z, int(n_of(v)), type_bytes(type_of(v)), .false.)
       return
     end if
