@@ -16,7 +16,8 @@ module processor
   integer, parameter :: last_real = 47
   integer, parameter, public :: first_slot = 64      ! places for values: registers, and from here on slots in memory
   integer, parameter, public :: most_candidates = 26           ! of one kind
-  integer, parameter :: whole_choice(19) = [6, 7, 8, 9, 10, 11, 12, 13, 3, 5, 48, 49, 50, 51, 52, 53, 54, 55, 56]
+  integer, parameter :: whole_of_arm64 = 19
+  integer, parameter :: whole_choice(whole_of_arm64) = [6, 7, 8, 9, 10, 11, 12, 13, 3, 5, 48, 49, 50, 51, 52, 53, 54, 55, 56]
   integer, parameter :: whole_of_x86 = 10, real_of_x86 = 14    ! how many of them, in the order in which they are tried
 
 contains
@@ -25,7 +26,7 @@ contains
     integer, intent(in) :: k
     integer :: r
     r = -1
-    if (k <= merge(size(whole_choice), whole_of_x86, is_arm64)) r = whole_choice(k)
+    if (k <= whole_of_x86 .or. is_arm64 .and. k <= whole_of_arm64) r = whole_choice(k)
   end function whole_register
 
   pure function real_register(k, has_lanes) result(r)          ! has_lanes: the last one serves operations with several lanes

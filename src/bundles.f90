@@ -183,8 +183,14 @@ contains
     do k = x_of(v), x_of(v) + y_of(v) - 1
       if (type_of(operand(k)) /= t_f64) return
     end do
-    answer = wide_form((a_of(v)), merge(2, 4, is_arm64)) > 0
+    answer = wide_form((a_of(v)), lanes_of_call()) > 0
   end function is_function
+
+  function lanes_of_call() result(count)             ! of the smallest register for which C has such functions
+    integer :: count
+    count = 4
+    if (is_arm64) count = 2
+  end function lanes_of_call
 
   function touches_memory(v) result(answer)
     integer, intent(in) :: v
@@ -519,7 +525,7 @@ contains
         if (fact_of(v) == fact_of(high(k))) fact_of(w) = fact_of(v)
       else if (code == o_call) then
         w = make_value(c_wide_call, t_f64, x, y, 0_int64)
-        a_of(w) = wide_form((a_of(v)), merge(2, 4, is_arm64))
+        a_of(w) = wide_form((a_of(v)), lanes_of_call())
       else
         if (code_of(high(k)) /= code) code = c_add_subtract
         w = make_value(code, t_f64, x, y, 0_int64)
