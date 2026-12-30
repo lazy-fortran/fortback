@@ -5,7 +5,7 @@ module instructions
   use a2_lines, only: a2_text
   implicit none
   private
-  public :: vex_masked, vex_fused_place, is_wide_now, second_now
+  public :: vex_masked, vex_fused_place, vex_fused_constant, is_wide_now, second_now
   public :: m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, place_bytes, &
             at_place, with_memory, vex, vex_two, vex_number, vex_place
 
@@ -202,6 +202,12 @@ contains
     call vex(2, 1, wide, 0, code, r, second, m_index, m_base)
     call place_bytes(r)
   end subroutine vex_fused_place
+
+  subroutine vex_fused_constant(wide, code, r, second)         ! up to the distance of the constant, [rip + distance]
+    integer, intent(in) :: wide, code, r, second
+    call vex(2, 1, wide, 0, code, r, second, -1, 0)
+    call byte(5 + 8*iand(r, 7))
+  end subroutine vex_fused_constant
 
   subroutine vex_masked(wide, size, code, r, mask)   ! as vex_place, for the lanes whose first bit the register mask has
     integer, intent(in) :: wide, size, code, r, mask

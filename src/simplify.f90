@@ -10,6 +10,8 @@ module simplify
                     order, unlink, grow, has_list, has_effect, is_pure, is_commutative, is_constant, is_short, resolve, &
                     only_variable_at, lanes_of, c_phi, c_bits, c_select, e_jump, e_branch
   use edges, only: sequence, reached_count, dominates
+  use fixed_data, only: find_fixed_number
+  use real_arithmetic, only: calculate_real, inverse_power_of_2
   use memory, only: open_memory, start_state, note_effect, leave_state, state, state_before, made_by, passes
   implicit none
   private
@@ -85,7 +87,10 @@ contains
       call treat_phi(v)
     else if (code_of(v) == o_load .or. code_of(v) == o_store) then
       call treat_access(v)
-      if (code_of(v) == o_load) call treat_load(v)
+      if (code_of(v) == o_store) return
+      w = simpler_load(v)
+      if (w /= v) call replace(v, w)
+      if (w == v) call treat_load(v)
     else if (is_pure(code_of(v))) then
       w = simpler(v)
       if (w == v) call find_equal(v, w)
@@ -349,7 +354,10 @@ contains
       w = simpler_compare(v)
       return
     end if
-    if (type_is_real(type)) return
+    if (type_is_real(type)) then
+      w = simpler_real(v)
+      return
+    end if
     if (code == o_negate) then
       if (is_constant(x_of(v))) then
         if (is_calm(n_of(x_of(v)))) w = build_constant(type, -n_of(x_of(v)), v)
@@ -367,6 +375,53 @@ contains
     end if
     if (code_of(v) == o_add .or. code_of(v) == o_subtract) w = simpler_sum(v)
   end function simpler
+
+  recursive function simpler_load(v) result(w)                 ! from a table that no program changes
+    integer, intent(in) :: v
+    integer :: w, x
+    integer(int64) :: n
+    logical :: is_known
+    w = v
+    x = x_of(v)
+    if (code_of(x) /= o_address .or. lanes_of(v) > 0) return
+    call find_fixed_number((a_of(x)), n_of(x) + n_of(v), (type_of(v)), n, is_known)
+    if (is_known) w = build_constant((type_of(v)), n, v)
+  end function simpler_load
+
+  recursive function simpler_real(v) result(w)
+    integer, intent(in) :: v
+    integer :: w, code, type
+    integer(int64) :: n
+    logical :: is_known
+    w = v
+    code = code_of(v)
+    type = type_of(v)
+    if (code == o_negate) return
+    if (.not. is_constant(y_of(v))) then
+      if (code /= o_multiply .or. .not. is_constant(x_of(v))) return
+      if (is_one(x_of(v))) w = y_of(v)
+      return
+    end if
+    if (is_constant(x_of(v))) then
+      call calculate_real(code, type, (n_of(x_of(v))), (n_of(y_of(v))), n, is_known)
+      if (is_known) w = build_constant(type, n, v)
+      return
+    end if
+    if (code /= o_multiply .and. code /= o_divide) return
+    if (is_one(y_of(v))) then
+      w = x_of(v)
+    else if (code == o_divide) then
+      call inverse_power_of_2(type, (n_of(y_of(v))), n, is_known)
+      if (is_known) w = build(o_multiply, type, x_of(v), build_constant(type, n, v), 0_int64, 0, v)
+    end if
+  end function simpler_real
+
+  function is_one(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = n_of(v) == ishft(1023_int64, 52)
+    if (type_of(v) == t_f32) answer = n_of(v) == 1065353216
+  end function is_one
 
   ! The second operand is a number
   recursive function with_number(v) result(w)

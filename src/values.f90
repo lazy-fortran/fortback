@@ -536,6 +536,7 @@ contains
       v = add_value(code, t_u64, 0, 0, local_base + n)
       a_of(v) = variable_at(local_base + n)
       call push(v)
+      if (list%op(i - 1)%code == o_fence) x = add_value(o_fence, t_none, v, 0, 0_int64)      ! volatile: it stays in memory
     case (o_parameter)
       if (level > 0) then                            ! with the load behind it
         i = i + 1

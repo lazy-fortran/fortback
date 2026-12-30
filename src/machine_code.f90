@@ -16,7 +16,8 @@ module machine_code
   use edges, only: successors, successor
   use a2_lines, only: a2_text, line, put_label, labels, write_address
   use instructions, only: m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
-                          place_bytes, at_place, with_memory, is_wide_now, second_now, vex_fused_place
+                          place_bytes, at_place, with_memory, is_wide_now, second_now, vex_fused_place, &
+                          vex_fused_constant
   use processor, only: has_avx2
   use wide_code, only: scratch, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, wide_shift, &
                        wide_compare, wide_select, wide_convert, wide_load_some, wide_store_some, wide_bits, &
@@ -872,16 +873,22 @@ contains
         y = x_of(v)
       end if
       slot = slot_of(x)
-      if (slot > 0 .and. .not. is_made_again(x)) then
+      wide = 0
+      if (type_bytes(type_of(v)) == 8) wide = 1
+      code = 185                                     ! xmm0 = x*y + xmm0
+      if (n_of(v) == 1) code = 189
+      if (n_of(v) == 2) code = 187
+      if (is_constant(x) .or. slot > 0) then
         y = fetch(y, xmm1, table)
         z = fetch((z_of(v)), xmm0, table)
-        call find_slot(slot)
-        wide = 0
-        if (type_bytes(type_of(v)) == 8) wide = 1
-        code = 185                                   ! xmm0 = x*y + xmm0
-        if (n_of(v) == 1) code = 189
-        if (n_of(v) == 2) code = 187
-        call vex_fused_place(wide, code, xmm0, y)
+        if (is_constant(x)) then
+          slot = label_of_number(x)
+          call vex_fused_constant(wide, code, xmm0, y)
+          call put_label('>', slot)
+        else
+          call find_slot(slot)
+          call vex_fused_place(wide, code, xmm0, y)
+        end if
         return
       end if
     end if
