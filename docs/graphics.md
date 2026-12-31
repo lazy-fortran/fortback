@@ -104,10 +104,11 @@ Its last part writes a number into memory: this is the completion, without help 
 | N2 registers, barriers, clocks with a margin | the checker and the small machine accept the kernels of G0 | no |
 | N3 QMD and queue, submitted through NVIDIA's module on Linux | **the sum of two arrays is right on the RTX 5060 Ti** | yes |
 | N4 clocks measured and lowered | 1,000,000 runs with random data without an error. Speed as in G4 | yes |
-| N5 the driver starts the card in FortOS | the same kernel natively | yes |
-| N6 `fortai` on it, then both cards | first the small model, then the one of its published table | yes |
+| N5 shaders: inputs from the stage before, derivatives, images with samplers, `discard`, outputs | a set of 20 shaders gives the pictures of Mesa within one level for each colour | yes |
+| N6 the driver starts the card in FortOS | the same kernel natively | yes |
+| N7 `fortai` on it, then both cards | first the small model, then the one of its published table | yes |
 
-- N1 and N2 can begin after G1, without a card. N3 tests encoder and QMD on Linux, where start and reset are solved.
+- **NVIDIA does not wait for Intel.** N1 and N2 can begin after G0, without a card. N3 tests encoder and QMD on Linux, where start and reset are solved.
 - The version of the firmware and of our messages must match. We take one version and stay with it. tinygrad keeps tables for five versions [tinygrad], which shows how much changes.
 - Not available natively: CUDA, cuBLAS, NVML, unified memory with moving pages. CUDA programs need Linux.
 - Licence of the firmware and of the tools: both stay where their maker installs them, and nothing of them is passed on.
