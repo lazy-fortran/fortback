@@ -813,8 +813,21 @@ contains
     extension = 6
     if (type_is_signed(type_of(v))) then
       extension = 7
-      if (wide == 1) call line('48 99')              ! the sign into rdx
-      if (wide == 0) call line('99')
+      call with_number(0, wide, 7, y, -1_int64)      ! the smallest number has no positive one, and the processor would stop there
+      if (wide == 1) then
+        call line('75 07')
+        call line('48 f7 d8')                        ! negate rax
+        call line('31 d2')
+        call line('eb 05')
+        call line('48 99')                           ! the sign into rdx
+      else
+        call line('75 06')
+        call line('f7 d8')
+        call line('31 d2')
+        if (y >= 8) call line('eb 04')
+        if (y < 8) call line('eb 03')
+        call line('99')
+      end if
     else
       call two(0, 0, 49, rdx, rdx)
     end if

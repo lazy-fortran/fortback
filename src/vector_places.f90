@@ -21,19 +21,22 @@ contains
     integer, intent(in) :: h
     logical, intent(out) :: fits
     integer :: v, w
+    logical :: is_behind                             ! w stands behind v
     fits = .true.
     checks = 0
     v = first_of(h)
     do while (v > 0)
       if (code_of(v) == o_store) then
         w = first_of(h)
+        is_behind = .false.
         do while (w > 0)
           if (code_of(w) == o_load) then
             call compare_places(v, w, h, fits)
-          else if (code_of(w) == o_store .and. w /= v) then
-            if (stands_before(v, w)) call compare_places(v, w, h, fits)
+          else if (code_of(w) == o_store .and. is_behind) then
+            call compare_places(v, w, h, fits)
           end if
           if (.not. fits) return
+          if (w == v) is_behind = .true.
           w = next_of(w)
         end do
       end if

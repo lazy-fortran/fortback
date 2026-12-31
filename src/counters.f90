@@ -401,7 +401,10 @@ contains
             end if
           end if
           if (p > 0) then
-            if (leader(p) > 0) x_of(v) = shared(p, other, v)
+            if (leader(p) > 0) then
+              x = shared(p, other, v)                ! new values can move the arrays
+              x_of(v) = x
+            end if
           end if
         end if
         v = next_of(v)

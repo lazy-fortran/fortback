@@ -203,7 +203,7 @@ contains
 
   subroutine split_loop(h, asking)
     integer, intent(in) :: h, asking
-    integer :: i, c, v, f, condition
+    integer :: i, c, v, w, f, condition
     f = front_of(h)
     call prepare_copies()
     condition = end_value(asking)
@@ -217,8 +217,14 @@ contains
       v = make_value((code_of(condition)), (type_of(condition)), (x_of(condition)), (y_of(condition)), (n_of(condition)))
       a_of(v) = a_of(condition)
       z_of(v) = z_of(condition)
-      if (.not. is_known_in(x_of(v), f)) x_of(v) = made_again(x_of(v), f)
-      if (.not. is_known_in(y_of(v), f)) y_of(v) = made_again(y_of(v), f)
+      if (.not. is_known_in(x_of(v), f)) then
+        w = made_again((x_of(v)), f)                 ! it can move the arrays
+        x_of(v) = w
+      end if
+      if (.not. is_known_in(y_of(v), f)) then
+        w = made_again((y_of(v)), f)
+        y_of(v) = w
+      end if
       call link_last(f, v)
       condition = v
     end if

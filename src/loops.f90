@@ -439,9 +439,12 @@ contains
     part_count = 0
     do i = 1, reached_count
       b = sequence(i)
+      if (part_count == 0 .and. b /= h) then         ! the head comes first, and is_in_loop takes long in deep loops
+        if (loop_head(b) == h) return
+        cycle
+      end if
       if (.not. is_in_loop(b, h)) cycle
       if (loop_head(b) /= h) return
-      if (part_count == 0 .and. b /= h) return
       part_count = part_count + 1
       call grow(parts, part_count)
       parts(part_count) = b
