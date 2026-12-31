@@ -9,7 +9,8 @@ module arm64_lanes
   implicit none
   private
   public :: lanes_copy, lanes_bits, lanes_splat, lanes_splat_real, lanes_pair, lanes_lane, lanes_swap, lanes_operation, &
-            lanes_multiply_long, lanes_fused, lanes_shift, lanes_compare, lanes_select, lanes_convert, lanes_reduce
+            lanes_multiply_long, lanes_fused, lanes_shift, lanes_compare, lanes_select, lanes_convert, lanes_reduce, &
+            lanes_narrow_bits
   public :: lanes_scratch
 
   integer, parameter :: lanes_scratch = 30, second_scratch = 29, third_scratch = 28, spare = 31        ! no value has them
@@ -53,6 +54,11 @@ contains
     integer, intent(in) :: d, x
     call word(2657550336_int64 + 32*x + d)
   end subroutine lanes_bits
+
+  subroutine lanes_narrow_bits(d, x)                 ! the lower half of each lane of 8 bytes
+    integer, intent(in) :: d, x
+    call operate(i_narrower, 0, 2, d, x, 0)
+  end subroutine lanes_narrow_bits
 
   subroutine lanes_splat(d, x, bytes)                ! x: a whole register
     integer, intent(in) :: d, x, bytes

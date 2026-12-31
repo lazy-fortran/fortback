@@ -8,6 +8,8 @@ module optimiser
   use copies, only: split_short_copies
   use strides, only: count_in_strides
   use fused, only: fuse_products
+  use real_bits, only: keep_bits_in_place
+  use two_results, only: part_results, repeat_conditions
   use promotion, only: promote_variables
   use simplify, only: simplify_values, remove_unused
   use temporaries, only: place_temporaries
@@ -86,6 +88,9 @@ contains
     if (is_changed) call remove_unused()
     call call_in_registers(is_changed)
     if (is_changed .or. is_joined) call simplify_values(is_changed)    ! what uses their results
+    call part_results(is_changed)
+    call repeat_conditions()
+    call keep_bits_in_place()
     call fuse_products()
     call choose_addresses()
     if (is_arm64) then
@@ -137,6 +142,12 @@ contains
     if (is_changed) then
       call promote_variables(is_changed)
       call simplify_until_stable()
+      call simplify_branches(is_changed)             ! what the loads of these variables have hidden
+      if (is_changed) then
+        call tidy_blocks()
+        call find_dominators()
+        call simplify_until_stable()
+      end if
       call open_loops()
     end if
     call widen_counters(.true., is_changed)

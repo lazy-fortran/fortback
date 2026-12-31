@@ -8,7 +8,7 @@ module simplify
   use values, only: values_count, block_count, code_of, type_of, x_of, y_of, z_of, index_of, n_of, a_of, block_of, next_of, &
                     same_as, operand, first_of, end_kind, end_value, to_1, to_2, final_value, make_value, link_before, link_first, &
                     order, unlink, grow, has_list, has_effect, is_pure, is_commutative, is_constant, is_short, resolve, &
-                    only_variable_at, lanes_of, m_pure, c_phi, c_bits, c_select, e_jump, e_branch
+                    only_variable_at, lanes_of, m_pure, c_phi, c_bits, c_select, c_rare, e_jump, e_branch
   use edges, only: sequence, reached_count, dominates
   use fixed_data, only: find_fixed_number
   use real_arithmetic, only: calculate_real, inverse_power_of_2
@@ -368,6 +368,10 @@ contains
       if (n_of(z_of(v)) == 0) w = y_of(v)
       return
     end if
+    if (code == c_rare) then
+      call simplify_rare(v, w)
+      return
+    end if
     if (code < o_add .or. code > o_greater_equal) return
     if (code >= o_equal) then
       w = simpler_compare(v)
@@ -394,6 +398,27 @@ contains
     end if
     if (code_of(v) == o_add .or. code_of(v) == o_subtract) w = simpler_sum(v)
   end function simpler
+
+  subroutine simplify_rare(v, w)                     ! the condition as a comparison, n tells its meaning
+    integer, intent(in) :: v
+    integer, intent(inout) :: w
+    integer :: z
+    logical :: is_turned
+    z = z_of(v)
+    if (is_constant(z)) then
+      if (n_of(z) == 0 .and. n_of(v) == 0) w = x_of(v)
+      if (n_of(z) /= 0 .and. n_of(v) == 1) w = x_of(v)
+      return
+    end if
+    if (.not. is_constant(y_of(z))) return
+    is_turned = code_of(z) == o_xor .and. n_of(y_of(z)) == 1
+    if (is_turned) is_turned = code_of(x_of(z)) >= o_equal .and. code_of(x_of(z)) <= o_greater_equal
+    if (code_of(z) == o_equal .and. .not. type_is_real(a_of(z))) is_turned = n_of(y_of(z)) == 0
+    if (.not. is_turned) return
+    z_of(v) = x_of(z)
+    n_of(v) = 1 - n_of(v)
+    is_changed = .true.
+  end subroutine simplify_rare
 
   recursive function simpler_load(v) result(w)                 ! from a table that no program changes
     integer, intent(in) :: v
@@ -520,7 +545,11 @@ contains
         if (is_constant(y_of(x))) w = build(o_and, type, x_of(x), build_constant(type, iand(c, n_of(y_of(x))), v), 0_int64, 0, v)
       end if
     case (o_or, o_xor)
-      if (c == 0) w = x
+      if (c == 0) then
+        w = x
+      else if (c == 1 .and. code == o_xor .and. code_of(x) >= o_equal .and. code_of(x) <= o_greater_equal) then
+        if (.not. type_is_real(a_of(x))) w = build(opposite(code_of(x)), t_i32, x_of(x), y_of(x), 0_int64, a_of(x), v)
+      end if
     case (o_shift_left)
       if (c == 0) then
         w = x
@@ -868,10 +897,14 @@ contains
     end_value(b) = final_value(end_value(b))
     if (end_kind(b) /= e_branch) return
     v = end_value(b)
-    do while (code_of(v) == o_equal .or. code_of(v) == o_not_equal)          ! a comparison of a condition with 0
-      if (.not. is_constant(y_of(v)) .or. type_is_real(a_of(v))) exit
-      if (n_of(y_of(v)) /= 0 .or. type_bytes(a_of(v)) /= 4) exit
-      if (code_of(v) == o_equal) then
+    do while (code_of(v) == o_equal .or. code_of(v) == o_not_equal .or. code_of(v) == o_xor)
+      if (code_of(v) == o_xor) then                  ! the opposite of a condition, or a comparison of it with 0
+        if (.not. is_opposite(v)) exit
+      else
+        if (.not. is_constant(y_of(v)) .or. type_is_real(a_of(v))) exit
+        if (n_of(y_of(v)) /= 0 .or. type_bytes(a_of(v)) /= 4) exit
+      end if
+      if (code_of(v) /= o_not_equal) then
         k = to_1(b)
         to_1(b) = to_2(b)
         to_2(b) = k
@@ -886,6 +919,14 @@ contains
     end_value(b) = 0
     is_changed = .true.
   end subroutine simplify_end
+
+  function is_opposite(v) result(answer)             ! v = x ^ 1 of a comparison x
+    integer, intent(in) :: v
+    logical :: answer
+    answer = .false.
+    if (.not. is_constant(y_of(v)) .or. lanes_of(v) > 0) return
+    if (n_of(y_of(v)) == 1) answer = code_of(x_of(v)) >= o_equal .and. code_of(x_of(v)) <= o_greater_equal
+  end function is_opposite
 
   ! ------ Unused values
 

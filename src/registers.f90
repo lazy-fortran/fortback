@@ -10,15 +10,17 @@ module registers
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, operand, &
                     same_as, final_value, unlink, make_value, link_first, link_last, operand_from, block_count, first_of, &
                     end_kind, end_value, to_1, order, order_count, is_reached, grow, grow_long, lanes_of, wide_used, has_list, &
-                    is_constant, is_short, is_commutative, returns_twice, c_phi, c_bits, c_select, c_quiet, c_fused, &
-                    c_wide_call, c_add_subtract, e_branch
+                    is_constant, is_short, is_commutative, returns_twice, c_phi, c_bits, c_select, c_rare, c_quiet, c_fused, &
+                    c_wide_call, c_add_subtract, c_pair, e_branch
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_depth, loop_head, loop_before, successors, &
                    successor
   use processor, only: registers_count, holds_reals, most_candidates, whole_register, real_register, is_kept, is_changed_by_copy, &
                        is_arm64
   implicit none
   private
-  public :: choose_addresses, assign_registers, split_at_loops, register_of, slot_of, slots, is_folded, needs_place, is_made_again
+  public :: choose_addresses, assign_registers, split_at_loops, register_of, slot_of, slots, has_wide_slots, is_folded, &
+            needs_place, &
+            is_made_again
   public :: is_used, enter_block, leave_block, list_stays, stay_now, stay_web, stay_register
 
   integer, allocatable :: uses(:)                    ! number of uses of each value
@@ -51,6 +53,8 @@ module registers
   integer, allocatable :: taken_next(:)
   integer, parameter :: most_in_the_way = 200
   integer :: slots
+  logical :: has_wide_slots                          ! four slots each, that begin at a multiple of 32 bytes if the frame does
+  !$omp threadprivate(has_wide_slots)
   integer :: marks
   integer, allocatable :: waiting(:), free_at(:), first_place(:), last_place(:), list(:)
   logical :: is_taken(registers_count)               ! by any value of the procedure, for register r at r + 1
@@ -365,6 +369,7 @@ contains
         return
       end if
     end if
+    if (code_of(v) == c_pair .and. folded(v)) return
     call add_used(v)
   end subroutine add_operand
 
@@ -382,7 +387,7 @@ contains
       call add_operand((y_of(v)))
     end if
     if (z_of(v) > 0) then
-      if (code_of(z_of(v)) == o_load) then
+      if (code_of(z_of(v)) == o_load .or. code_of(z_of(v)) == c_pair) then
         call add_operand((z_of(v)))
       else if (folded(z_of(v))) then                 ! a comparison for c_select
         call add_used((x_of(z_of(v))))
@@ -442,7 +447,7 @@ contains
     do i = 1, order_count
       v = first_of(order(i))
       do while (v > 0)
-        if (code_of(v) == c_select .and. lanes_of(v) == 0) call fold_condition((z_of(v)), (block_of(v)))
+        if ((code_of(v) == c_select .or. code_of(v) == c_rare) .and. lanes_of(v) == 0) call fold_condition((z_of(v)), (block_of(v)))
         v = next_of(v)
       end do
     end do
@@ -520,6 +525,10 @@ contains
     integer, intent(in) :: w, v, last_change
     logical :: answer
     answer = .false.
+    if (code_of(w) == c_pair .and. .not. is_arm64) then        ! two constants, 16 bytes in memory
+      if (is_constant(x_of(w)) .and. is_constant(y_of(w))) answer = uses(w) == 1 .and. lanes_of(v) == 2
+      return
+    end if
     if (code_of(w) /= o_load .or. block_of(w) /= block_of(v)) return
     if (uses(w) /= 1 .or. place(w) < last_change .or. a_of(w) /= 0 .or. z_of(w) /= 0) return
     if (lanes_of(w) /= lanes_of(v) .or. type_bytes(type_of(w)) /= type_bytes(type_of(v))) return
@@ -673,11 +682,15 @@ contains
             call count_use((used(k)), (place(v)), b)
           end do
           if (code_of(v) == c_fused) heir(first_operand(v)) = v
-          if ((code_of(v) >= o_add .and. code_of(v) <= o_convert .or. code_of(v) == c_select) .and. needs_place(v)) then
+          if ((code_of(v) >= o_add .and. code_of(v) <= o_convert .or. code_of(v) == c_select .or. code_of(v) == c_rare) .and. &
+              needs_place(v)) then
             heir(x_of(v)) = v
             if (is_commutative(code_of(v))) then
               if (heir(y_of(v)) == 0) heir(y_of(v)) = v
             end if
+          end if
+          if (code_of(v) == c_bits) then             ! in the registers for real numbers it is a copy
+            if (lanes_of(x_of(v)) > 0 .or. lanes_of(v) > 0 .and. type_is_real(type_of(x_of(v)))) heir(x_of(v)) = v
           end if
         end if
         v = next_of(v)
@@ -1132,10 +1145,33 @@ contains
     if (best >= 0) call take(w, best)
   end subroutine choose_register
 
+  subroutine find_four_slots(from, last)             ! that are free at this place, last is a multiple of 4
+    integer, intent(in) :: from
+    integer, intent(out) :: last
+    integer :: k
+    logical :: is_free
+    last = 4
+    do while (last < slots + 4)
+      is_free = .not. returns_twice
+      do k = last - 3, min(last, slots)
+        if (free_at(k) > from) is_free = .false.
+      end do
+      if (is_free) exit
+      last = last + 4
+    end do
+    if (last <= slots) return
+    call grow(free_at, last)
+    do k = slots + 1, last
+      free_at(k) = 0
+    end do
+    slots = last
+  end subroutine find_four_slots
+
   subroutine choose_slots()                          ! webs without a register: a place in memory, again free behind their last use
     integer :: i, k, w, count, p, moved, gap
     count = 0
     slots = 0
+    has_wide_slots = .false.
     do i = 1, webs
       if (web_register(ranked(i)) < 0 .and. code_of(ranked(i)) /= o_constant .and. code_of(ranked(i)) /= o_address .and. &
           code_of(ranked(i)) /= o_procedure_address) count = count + 1
@@ -1178,13 +1214,13 @@ contains
       gap = gap/2
     end do
     do i = 1, count
-      if (lanes_of(near(list(i))) > 0) then          ! always new ones, the last has the lowest address
-        call grow(free_at, slots + 4)
-        do k = 1, 4
-          free_at(slots + k) = last_place(list(i))
+      if (lanes_of(near(list(i))) > 0) then          ! the last of the four has the lowest address
+        has_wide_slots = .true.
+        call find_four_slots(first_place(list(i)), p)
+        do k = p - 3, p
+          free_at(k) = last_place(list(i))
         end do
-        slots = slots + 4
-        web_slot(near(list(i))) = slots
+        web_slot(near(list(i))) = p
         cycle
       end if
       p = 0

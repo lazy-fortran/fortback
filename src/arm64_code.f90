@@ -13,20 +13,21 @@ module arm64_code
                     end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, case_to, order, order_count, &
                     frame_bytes, class_of, is_constant, grow, grow_long, values_count, &
                     c_fused, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return, &
-                    lanes_of, c_splat, c_reduce, c_quiet, c_pair, c_lane, c_swap, c_wide_call, c_second
+                    lanes_of, c_splat, c_reduce, c_quiet, c_pair, c_lane, c_swap, c_wide_call, c_second, c_rare
   use code_layout, only: goal, find_goals, following, needs_frame, known_zeros, power_of, list_moves, next_move, drop_move, &
                          move_to, move_from, move_value, move_class, way_none, way_ring, way_made
   use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, is_used, enter_block, leave_block, &
                        list_stays, stay_now, stay_web, stay_register
   use edges, only: loop_depth
   use processor, only: holds_reals, first_slot
-  use a2_lines, only: a2_text, line, put_label, labels, is_empty, distance_behind_data, makes_object
+  use a2_lines, only: a2_text, line, put_label, labels, is_empty, distance_behind_data, makes_object, open_aside, close_aside, &
+                      put_asides
   use arm64_instructions, only: word, three, two_reals, three_reals, add_number, set_number, copy, access, access_at, bit_field, &
                                 choose, set_from_condition, x_of_register, place_register, second_register, call_register, &
                                real_spare
   use arm64_lanes, only: lanes_copy, lanes_bits, lanes_splat, lanes_splat_real, lanes_pair, lanes_lane, lanes_swap, &
                          lanes_operation, lanes_multiply_long, lanes_fused, lanes_shift, lanes_compare, lanes_select, &
-                         lanes_convert, lanes_reduce, lanes_scratch
+                         lanes_convert, lanes_reduce, lanes_narrow_bits, lanes_scratch
   implicit none
   private
   public :: write_arm64_code
@@ -36,7 +37,7 @@ module arm64_code
 
   ! Instructions with registers. The bits of the registers and that for 64 bits are added
   integer(int64), parameter :: i_add = 184549376_int64, i_subtract = 1258291200_int64, i_and = 167772160_int64, &
-                               i_or = 704643072_int64, i_xor = 1241513984_int64
+                               i_or = 704643072_int64, i_xor = 1241513984_int64, i_not_or = 706740224_int64
   integer(int64), parameter :: i_multiply = 453016576_int64, i_multiply_subtract = 453017600_int64, i_divide = 448793600_int64, &
                                i_divide_unsigned = 448792576_int64, i_left = 448798720_int64, i_right = 448799744_int64, &
                                i_right_signed = 448800768_int64
@@ -106,6 +107,7 @@ contains
       call write_end(b, following(i), table)
       call leave_block(b)
     end do
+    call put_asides()
     call write_numbers()
   end subroutine write_arm64_code
 
@@ -381,6 +383,8 @@ contains
       call write_bits(v, table)
     case (c_select)
       call write_choice(v, table)
+    case (c_rare)
+      call write_rare(v, table)
     case (c_fused)
       call write_fused(v, table)
     case (c_wide_call)
@@ -430,6 +434,16 @@ contains
       call settle(v)
       return
     end if
+    if (code == c_rare) then
+      call write_rare(v, table)
+      call settle(v)
+      return
+    end if
+    if (code == c_bits .and. is_made_again(x_of(v)) .and. is_real(x_of(v))) then
+      call make_again((x_of(v)), d, table)
+      call settle(v)
+      return
+    end if
     x = fetch((x_of(v)), 0, table)
     y = 1
     if (y_of(v) > 0) y = fetch((y_of(v)), 1, table)
@@ -440,7 +454,11 @@ contains
       call call_name((a_of(v)), table)
       call lanes_copy(d, 0)
     case (c_bits)
-      call lanes_bits(d, x)
+      if (type_is_real(type_of(x_of(v))) .or. lanes_of(x_of(v)) > 0) then
+        call lanes_copy(d, x)
+      else
+        call lanes_bits(d, x)
+      end if
     case (c_splat)
       if (is_real(x_of(v))) call lanes_splat_real(d, x, bytes)
       if (.not. is_real(x_of(v))) call lanes_splat(d, x, bytes)
@@ -667,7 +685,7 @@ contains
     x = fetch((x_of(v)), 0, table)
     d = home(v)
     wide = wide_type(type_of(v))
-    if (is_real(v) .and. is_real(x_of(v))) then
+    if (is_real(v) .and. (is_real(x_of(v)) .or. lanes_of(x_of(v)) > 0)) then
       call copy_real(d, x)
     else if (is_real(v)) then
       if (wide == 0) call two_reals(i_bits_to_32, 0, d, x)
@@ -766,6 +784,49 @@ contains
     y = fetch((y_of(v)), 1, table)
     call choose(wide_type(type_of(v)), home(v), x, y, condition)
   end subroutine write_choice
+
+  ! The value x, also with lanes. Behind the procedure stands the call for the rare case: v0 and v1 get the argument and x, x0 the
+  ! number 1 or for each lane of 8 bytes 32 bits. The result comes in v0, and nothing else changes
+  subroutine write_rare(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: condition, d, z, rare, back
+    labels = labels + 2
+    rare = labels - 1
+    back = labels
+    z = z_of(v)
+    condition = if_not_equal
+    if (lanes_of(v) > 0) then
+      call lanes_narrow_bits(lanes_scratch, fetch(z, lanes_scratch, table))
+      call two_reals(i_bits_from_64, 0, 0, lanes_scratch)
+      if (n_of(v) == 1) call three(i_not_or, 1, 0, 31, 0)
+      call compare_number(1, 0, 0_int64)
+    else if (is_folded(z)) then
+      call write_flags(z, condition, table)
+    else
+      call compare_number(0, fetch(z, 0, table), 0_int64)
+    end if
+    if (lanes_of(v) == 0 .and. n_of(v) == 1) condition = ieor(condition, 1)
+    call jump_on(condition, rare)
+    d = home(v)
+    call open_aside()
+    call put_label(':', rare)
+    call copy_all(0, fetch((y_of(v)), 0, table), lanes_of(v))
+    call copy_all(1, fetch((x_of(v)), 1, table), lanes_of(v))
+    if (lanes_of(v) == 0) call set_number(0, 1_int64, 0)
+    call call_name((a_of(v)), table)
+    call copy_all(d, 0, lanes_of(v))
+    call put_label('jump ', back)
+    call close_aside()
+    call copy_all(d, fetch((x_of(v)), d, table), lanes_of(v))
+    call put_label(':', back)
+  end subroutine write_rare
+
+  subroutine copy_all(to, from, lanes)
+    integer, intent(in) :: to, from, lanes
+    if (lanes > 0) call lanes_copy(to, from)
+    if (lanes == 0) call copy_real(to, from)
+  end subroutine copy_all
 
   ! ------ Conversions
 

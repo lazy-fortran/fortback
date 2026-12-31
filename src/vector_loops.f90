@@ -5,7 +5,8 @@ module vector_loops
                 o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_equal, o_not_equal, &
                 o_greater_equal, o_greater, o_less, o_less_equal, o_convert, o_square_root, o_negate, o_call
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, &
-                    first_of, end_value, to_1, has_list, is_constant, grow, grow_long, c_phi, c_select, wide_form, m_pure
+                    first_of, end_value, to_1, has_list, is_constant, grow, grow_long, c_phi, c_select, c_bits, c_rare, &
+                    wide_form, m_pure
   use edges, only: sequence, reached_count
   use processor, only: has_free_sums
   implicit none
@@ -306,7 +307,7 @@ contains
     if (code >= o_equal .and. code <= o_greater_equal) then
       if (x == r_mask .or. y == r_mask .or. x == r_fixed .and. y == r_fixed) return
       role(v) = r_mask
-    else if (code == c_select) then
+    else if (code == c_select .or. code == c_rare) then
       if (x == r_mask .or. y == r_mask .or. role_of((z_of(v)), h) /= r_mask) return
       role(v) = r_vector
     else if (x == r_mask .or. y == r_mask) then
@@ -360,10 +361,10 @@ contains
     code = code_of(v)
     if (type_is_real(type_of(v))) then
       answer = code == o_add .or. code == o_subtract .or. code == o_multiply .or. code == o_divide .or. code == o_square_root .or. &
-               code == o_convert .or. code == o_negate
+               code == o_convert .or. code == o_negate .or. code == c_bits
     else
       answer = code == o_add .or. code == o_subtract .or. code == o_multiply .or. code == o_and .or. code == o_or .or. &
-               code == o_xor .or. code == o_convert .or. code == o_negate
+               code == o_xor .or. code == o_convert .or. code == o_negate .or. code == c_bits
       if (code == o_shift_left .or. code == o_shift_right) then
         if (.not. is_constant(y_of(v))) return
         answer = n_of(y_of(v)) > 0 .and. n_of(y_of(v)) < 8*type_bytes(type_of(v))
