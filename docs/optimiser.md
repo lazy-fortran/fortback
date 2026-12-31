@@ -17,17 +17,18 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `branches.f90` | behind a branch its condition is a constant, a jump over a known condition leads directly to its target, a choice between two whole numbers needs no jump |
 | `temporaries.f90` | small memory for the length of a statement becomes a local variable |
 | `loops.f90` | loops of up to 16 rounds are written out if what stays of them is short, equal calculations and loads stand in front of the loop, counters have the width of addresses |
-| `fixed_conditions.f90` | a condition that stays the same during a loop is asked once in front, and each answer gets its own copy of the loop |
+| `fixed_conditions.f90` | a condition that stays the same during a loop is asked once in front, and each answer gets its own copy of the loop. So does the question whether the elements of the arrays in a nest of loops follow each other without gaps |
 | `places.f90` | a variable whose address is known elsewhere is a value during a loop, loaded in front and stored on each way out. Calls in the loop must not reach it |
 | `addresses.f90` | the parts of an address that stay the same in a loop are added up in front of it |
-| `strides.f90` | counter times a distance known only at run time becomes a counter of its own |
+| `strides.f90` | counter times a distance becomes a counter of its own if no address can multiply by this number |
+| `joins.f90` | a division, root or function behind a join that one of the ways has already calculated is only calculated on the others |
 | `vectors.f90` | several rounds of a loop at once with AVX2 or NEON, see below. It asks the next five one after the other |
 | `vector_loops.f90` | which loops fit, and what each value is in a round: fixed, linear, a sum, one per lane |
 | `number_ranges.f90` | which numbers a whole number can be, and how many bits show it |
 | `vector_lanes.f90` | how many bytes each number gets |
 | `vector_places.f90` | which memory the rounds share, and what the program has to ask itself |
 | `vector_code.f90` | the new loop |
-| `bundles.f90` | two equal operations of one block become one with two lanes, see below |
+| `bundles.f90` | equal operations of one block become one with two or four lanes, see below |
 | `register_calls.f90` | functions with a form for one number get it in a register, sine and cosine of the same number come from one call |
 | `counters.f90` | one counter for the rounds and all addresses of a loop |
 | `fixed_data.f90` | loads from tables that no program changes are numbers |
@@ -75,12 +76,20 @@ Parameters and results of calls have 64 bits, each with the sign of its type.
 | `rax rcx rdx xmm0 xmm1` | within one operation |
 | `rbx rbp` | values that live across calls. A procedure that uses them saves them, and calls to assembly do so |
 | `rsi rdi r8` to `r13`, `xmm2` to `xmm15` | values. A call changes them. In a procedure with vectors, `xmm15` serves within one operation |
-| `r14`, `r15` | distance to the data in memory, frame |
+| `r14` | distance to the data in memory. In an object file, where the linker knows the data, one more register for values |
+| `r15` | frame |
 
 A value that is needed behind a call gets a copy for each loop without calls, in front of it if it comes from outside, behind it if
 the loop gives it. So it has a register in the loop. This also holds for a value that a phi joins with such a value.
 
-A real constant needs no register. It stands behind the code of the procedure, where an instruction reads it.
+A real constant needs no register. It stands behind the code of the procedure, where an instruction reads it. An instruction also reads its last
+operand from memory if this value has no register.
+
+A value without a register can still have one during a loop: one that no value of the loop needs. It is loaded in front of the loop and,
+if the loop changes it, stored on each way out (`stay_in_loops`).
+
+An innermost loop on x86-64 that would cross a border of 64 bytes begins at such a border if it then lies in fewer blocks of 64 bytes. The
+assembler of the front end finds the place between the lines `.loop` and `.again`.
 
 Blocks of memory from 256 bytes on move with 64 bytes at once if the procedure allows `vectors` and the processor has AVX2, to
 addresses that are multiples of 32.
@@ -125,6 +134,7 @@ numbers. With `has_avx2` or on ARM64, `bundles.f90` puts two of them into one re
 - **Growth:** the operands are taken in as long as they are equal operations. A sum beside a difference becomes `vaddsubpd` or `vfmaddsub`. Neighbouring loads are one load, also in reverse order.
 - **Gain:** each pair saves one instruction, a quotient, a root or a call saves more. Two single values joined, two lanes exchanged and a lane that is needed alone cost one each. Without a gain nothing changes.
 - **Order:** the block is written again. Accesses to memory keep their order unless `are_apart` shows that they do not meet. If a bundle would need itself, it is not made.
+- **Four lanes:** with AVX2, a second round joins bundles to 32 bytes by the same rules. Before a call and behind the last use of 32 bytes, `vzeroupper` clears the upper halves, because single operations of older code wait for them.
 
 Sine and cosine of the same number are joined before, and equal calls of functions without effects are one call.
 

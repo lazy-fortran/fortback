@@ -5,7 +5,7 @@ module code_layout
   use ir, only: o_constant, o_local, o_multiply
   use values, only: code_of, type_of, x_of, y_of, n_of, next_of, operand, operand_from, block_count, first_of, end_kind, to_1, &
                     order, order_count, class_of, lanes_of, is_constant, grow, c_phi, e_jump
-  use registers, only: register_of, slot_of, is_made_again
+  use registers, only: register_of, slot_of, is_made_again, enter_block, leave_block, list_stays
   use processor, only: first_slot
   implicit none
   private
@@ -50,7 +50,7 @@ contains
   end function following
 
   subroutine find_goals()
-    integer :: i, b, steps
+    integer :: i, b, steps, count
     call grow(goal, block_count + 1)
     do i = 1, block_count
       goal(i) = i
@@ -58,7 +58,13 @@ contains
     do i = 1, order_count
       b = order(i)
       if (end_kind(b) /= e_jump .or. first_of(b) /= 0) cycle
+      call list_stays(b, .true., count)
+      if (count > 0) cycle
+      call list_stays(b, .false., count)
+      if (count > 0) cycle
+      call enter_block(b)
       call list_moves(b, to_1(b))
+      call leave_block(b)
       if (move_count == 0) goal(b) = to_1(b)
     end do
     do i = 1, order_count

@@ -17,7 +17,7 @@ module values
   public :: stands_before
   public :: m_mark, m_complete_mark, m_take, m_release, m_pure, add_variable, wide_form
   public :: lanes_of, wide_name, wide_used, c_splat, c_reduce, c_wide, c_quiet, c_fused, c_wide_call, c_second
-  public :: c_pair, c_lane, c_swap, c_add_subtract
+  public :: c_pair, c_lane, c_swap, c_add_subtract, c_numbers
   public :: c_phi, c_bits, c_select, e_none, e_jump, e_branch, e_switch, e_return
   public :: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, before_of, &
             same_as
@@ -37,7 +37,7 @@ module values
   integer, parameter :: c_phi = 60, c_bits = 61, c_select = 62       ! besides those of the IR
   integer, parameter :: c_splat = 63, c_reduce = 64, c_wide = 65, c_quiet = 66, c_fused = 67
   integer, parameter :: c_wide_call = 68, c_second = 69
-  integer, parameter :: c_pair = 70, c_lane = 71, c_swap = 72, c_add_subtract = 73
+  integer, parameter :: c_pair = 70, c_lane = 71, c_swap = 72, c_add_subtract = 73, c_numbers = 74
   ! c_bits: the same bits as another type of this size
 
   integer(int64), parameter :: m_mark = 1, m_complete_mark = 2, m_take = 3, m_release = 4      ! n of a call, otherwise 0
@@ -339,7 +339,7 @@ contains
   function has_list(code) result(answer)             ! its operands stand in operand
     integer, intent(in) :: code
     logical :: answer
-    answer = code == c_phi .or. code == o_call .or. code == o_call_address
+    answer = code == c_phi .or. code == o_call .or. code == o_call_address .or. code == c_numbers
   end function has_list
 
   subroutine resolve(v)                              ! operands behind all replacements

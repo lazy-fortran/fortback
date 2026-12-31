@@ -2,21 +2,22 @@
 module instructions
   use, intrinsic :: iso_fortran_env, only: int64
   use buffers, only: put_byte_to, put_hexadecimal
-  use a2_lines, only: a2_text
+  use a2_lines, only: a2_text, put_label
   implicit none
   private
-  public :: vex_masked, vex_operand, vex_fused_constant, is_wide_now, second_now
+  public :: vex_masked, vex_operand, m_label, is_wide_now, second_now
   public :: m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, place_bytes, &
             at_place, with_memory, vex, vex_two, vex_number, vex_place
 
   integer :: m_base, m_index, m_scale                ! the present place in memory, m_index = -1: none
   integer(int64) :: m_distance
+  integer :: m_label = 0                             ! > 0: the next vex_operand reads the constant with this label instead
 
   ! The upper halves of the registers with 32 bytes are in use. The older forms of the instructions for single real numbers keep
   ! them, which costs up to 250 cycles each on Zen 3, so the forms of AVX are written then
   logical :: is_wide_now = .false.
   integer :: second_now = -1                         ! first operand of the next such instruction that calculates with two, -1: r
-  !$omp threadprivate(m_base, m_index, m_scale, m_distance, is_wide_now, second_now)
+  !$omp threadprivate(m_base, m_index, m_scale, m_distance, m_label, is_wide_now, second_now)
 
 contains
 
@@ -200,16 +201,19 @@ contains
 
   subroutine vex_operand(group, prefix, wide, size, code, r, x)          ! registers r and x and the present place
     integer, intent(in) :: group, prefix, wide, size, code, r, x
+    integer :: label
+    label = m_label
+    if (label > 0) then
+      call vex(group, prefix, wide, size, code, r, x, -1, 0)
+      call byte(5 + 8*iand(r, 7))                    ! [rip + distance]
+      call put_label('>', label)
+      m_label = 0
+      return
+    end if
     call vex(group, prefix, wide, size, code, r, x, m_index, m_base)
     call place_bytes(r)
     call end_line()
   end subroutine vex_operand
-
-  subroutine vex_fused_constant(wide, code, r, second)         ! up to the distance of the constant, [rip + distance]
-    integer, intent(in) :: wide, code, r, second
-    call vex(2, 1, wide, 0, code, r, second, -1, 0)
-    call byte(5 + 8*iand(r, 7))
-  end subroutine vex_fused_constant
 
   subroutine vex_masked(wide, size, code, r, mask)   ! as vex_place, for the lanes whose first bit the register mask has
     integer, intent(in) :: wide, size, code, r, mask

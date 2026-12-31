@@ -13,13 +13,14 @@ module optimiser
   use temporaries, only: place_temporaries
   use memory, only: remove_overwritten
   use branches, only: simplify_branches
+  use joins, only: join_ways
   use loops, only: unroll_short_loops, open_loops, move_out_of_loops, widen_counters
   use places, only: keep_in_loops
   use bundles, only: bundle_operations
   use addresses, only: add_addresses_in_front
   use vectors, only: make_vectors
   use register_calls, only: call_in_registers, join_functions
-  use fixed_conditions, only: split_loops
+  use fixed_conditions, only: split_loops, split_for_strides
   use counters, only: drop_counters, share_counters
   use registers, only: choose_addresses, assign_registers, split_at_loops
   use machine_code, only: write_machine_code
@@ -78,6 +79,8 @@ contains
     call split_short_copies(.true., is_split)
     if (is_changed .or. is_split) call simplify_until_stable()         ! is_changed: 12 rounds were not enough
     call improve_loops()
+    call join_ways(is_changed)
+    if (is_changed) call simplify_values(is_changed)
     call join_functions(is_joined)
     call bundle_operations(is_changed)
     if (is_changed) call remove_unused()
@@ -107,6 +110,16 @@ contains
     call open_loops()
     do round = 1, 4
       call move_out_of_loops()                       ! what the conditions need
+      if (round == 1) then
+        call split_for_strides(is_changed)
+        if (is_changed) then
+          call tidy_blocks()
+          call find_dominators()
+          call simplify_until_stable()
+          call open_loops()
+          call move_out_of_loops()
+        end if
+      end if
       call split_loops(round == 1, is_changed)
       if (.not. is_changed) exit
       call tidy_blocks()
@@ -135,7 +148,7 @@ contains
     call simplify_values(is_changed)                 ! equal sums become one
     call widen_counters(.false., is_changed)
     if (is_changed) call simplify_values(is_changed)
-    call count_in_strides(is_changed)
+    call count_in_strides(.false., is_changed)
     if (is_changed) call simplify_values(is_changed)
     call remove_unused()
     call make_vectors(is_changed)
@@ -147,9 +160,11 @@ contains
     call tidy_blocks()
     call find_dominators()
     call remove_unused()
-    call find_loops()
+    call open_loops()
+    call count_in_strides(.true., is_changed)        ! make_vectors knows such products
+    if (is_changed) call simplify_values(is_changed)
     call drop_counters(is_changed)
-    if (is_changed) call remove_unused()
+    if (is_changed) call simplify_values(is_changed)
     call share_counters(is_changed)
     if (is_changed) call simplify_values(is_changed)
     call remove_unused()

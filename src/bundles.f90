@@ -2,21 +2,30 @@
 ! function of two numbers. A bundle begins where it helps most, at two stores side by side, two calls, two quotients or two roots,
 ! and takes in the operations that lead there as long as they are equal, too. The block then gets a new order, in which nothing
 ! stands in front of what it needs.
+!
+! With AVX2 the same happens once more to the values with two lanes, which gives four. width is the number of lanes that each of
+! the two has. Behind the last value with four lanes, and in front of calls, c_quiet empties the upper halves of the registers.
 module bundles
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: t_f64, t_none, o_load, o_store, o_add, o_subtract, o_multiply, o_divide, o_square_root, o_call, o_constant
+  use ir, only: t_f64, t_i32, t_none, o_call_address, o_copy_memory, o_clear_memory, o_load, o_store, o_add, o_subtract, &
+                o_multiply, o_divide, o_square_root, o_call, o_constant
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, index_of, block_of, first_of, next_of, lanes_of, &
                     fact_of, end_value, operand, has_list, has_effect, unlink, link_last, resolve, final_value, make_value, &
-                    same_as, wide_form, wide_used, grow, m_pure, c_phi, c_wide_call, c_pair, c_lane, c_swap, c_add_subtract
+                    same_as, wide_form, wide_used, grow, m_pure, c_phi, c_wide_call, c_pair, c_lane, c_swap, c_add_subtract, &
+                    c_quiet, c_numbers, new_operands, operand_from
   use edges, only: sequence, reached_count
   use memory, only: open_memory, are_apart
+  use simplify, only: remove_unused
   use processor, only: has_avx2, is_arm64
   implicit none
   private
   public :: bundle_operations
 
   integer, parameter :: longest = 1000, most_in_memory = 200, deepest = 12, most_trees = 60
-  integer, parameter :: b_equal = 1, b_pair = 2, b_swap = 3               ! equal operations, two single values, lanes exchanged
+  ! equal operations, two values as they are, the two exchanged, x*c beside y: (x, y)*(c, 1)
+  integer, parameter :: b_equal = 1, b_pair = 2, b_swap = 3, b_scaled = 4
+  integer(int64), parameter :: one = 4607182418800017408_int64            ! the bits of 1.0
+  integer :: width
 
   integer :: bundles_count
   integer, allocatable :: kind(:), low(:), high(:)   ! of each bundle: the values in its lanes
@@ -36,16 +45,29 @@ module bundles
   logical :: is_possible
   integer :: accesses                                ! operations with memory, in their order
   integer, allocatable :: access(:)
-  !$omp threadprivate(bundles_count, kind, low, high, from_x, from_y, users, made, uses, bundle_of, place, mark, state, marks)
+  !$omp threadprivate(width, bundles_count, kind, low, high, from_x, from_y, users, made, uses, bundle_of, place, mark, state, marks)
   !$omp threadprivate(members, member, new_order, ordered, is_possible, accesses, access)
 
 contains
 
   subroutine bundle_operations(is_changed)           ! dominators are known
     logical, intent(out) :: is_changed
-    integer :: i, v, k
+    logical :: is_wider
     is_changed = .false.
     if (.not. (has_avx2 .or. is_arm64)) return
+    width = 1
+    call bundle_blocks(is_changed)
+    if (is_changed) wide_used = .true.
+    if (.not. is_changed .or. is_arm64) return
+    call remove_unused()
+    width = 2
+    call bundle_blocks(is_wider)
+  end subroutine bundle_operations
+
+  subroutine bundle_blocks(is_changed)
+    logical, intent(out) :: is_changed
+    integer :: i, v, k
+    is_changed = .false.
     call grow(uses, values_count + 1)
     call grow(bundle_of, values_count + 1)
     call grow(place, values_count + 1)
@@ -82,8 +104,7 @@ contains
     do i = 1, reached_count
       call bundle_block((sequence(i)), is_changed)
     end do
-    if (is_changed) wide_used = .true.
-  end subroutine bundle_operations
+  end subroutine bundle_blocks
 
   subroutine count_one(v)
     integer, intent(in) :: v
@@ -106,12 +127,12 @@ contains
           w = member(k)
           if (bundle_of(w) > 0) cycle
           if (code_of(w) /= code_of(v)) cycle
-          if (step == 1 .and. abs(n_of(w) - n_of(v)) /= 8) cycle
+          if (step == 1 .and. abs(n_of(w) - n_of(v)) /= 8*width) cycle
           if (.not. are_equal(v, w)) cycle
           if (trees == most_trees) exit
           trees = trees + 1
-          least = 0
-          if (code_of(v) == o_divide .or. code_of(v) == o_square_root) least = 1        ! its results wait for each other
+          least = width - 1                          ! c_quiet
+          if (code_of(v) == o_divide .or. code_of(v) == o_square_root) least = least + 1   ! its results wait for each other
           if (n_of(w) < n_of(v)) call try_tree(w, v, least)
           if (n_of(w) >= n_of(v)) call try_tree(v, w, least)
           if (bundle_of(v) > 0) exit
@@ -148,7 +169,7 @@ contains
           call grow(access, accesses)
           access(accesses) = v
         end if
-        if (lanes_of(v) > 0) accesses = most_in_memory + 1               ! part of a loop with vectors
+        if (lanes_of(v) >= 2*width) accesses = most_in_memory + 1               ! part of a loop with vectors
       end if
       if (members > longest .or. accesses > most_in_memory) exit
       v = next_of(v)
@@ -168,16 +189,22 @@ contains
     integer :: code
     code = code_of(v)
     answer = .false.
-    if (type_of(v) /= t_f64) return
+    if (type_of(v) /= t_f64 .or. lanes_of(v) /= lanes_now()) return
     if (step == 1) answer = code == o_store
     if (step == 2) answer = code == o_divide .or. code == o_square_root .or. is_function(v)
   end function is_start
+
+  function lanes_now() result(count)                 ! as lanes_of: 0 for a single value
+    integer :: count
+    count = 0
+    if (width > 1) count = width
+  end function lanes_now
 
   function is_function(v) result(answer)             ! with a form for several lanes
     integer, intent(in) :: v
     logical :: answer
     integer :: k
-    answer = .false.
+    answer = code_of(v) == c_wide_call .and. lanes_of(v) == 2
     if (code_of(v) /= o_call) return
     if (n_of(v) /= m_pure .or. y_of(v) > 2 .or. type_of(v) /= t_f64) return
     do k = x_of(v), x_of(v) + y_of(v) - 1
@@ -210,14 +237,19 @@ contains
     if (place(v) == 0 .or. place(w) == 0 .or. bundle_of(v) > 0 .or. bundle_of(w) > 0) return
     code = code_of(v)
     if (type_of(v) /= t_f64 .or. type_of(w) /= t_f64) return
-    if (code == o_subtract .and. code_of(w) == o_add) then
+    if (lanes_of(v) /= lanes_now() .or. lanes_of(w) /= lanes_now()) return
+    if (code == o_subtract .and. code_of(w) == o_add .and. width == 1) then
       answer = .true.
     else if (code /= code_of(w)) then
       return
     else if (code == o_load .or. code == o_store) then
-      answer = x_of(v) == x_of(w) .and. abs(n_of(v) - n_of(w)) == 8 .and. index_of(v) + index_of(w) + z_of(v) + z_of(w) == 0
-    else if (code == o_call) then
+      answer = x_of(v) == x_of(w) .and. abs(n_of(v) - n_of(w)) == 8*width .and. index_of(v) + index_of(w) + z_of(v) + z_of(w) == 0
+    else if (code == o_call .or. code == c_wide_call) then
       if (a_of(v) == a_of(w)) answer = is_function(v) .and. is_function(w)
+    else if (code == c_swap) then
+      answer = n_of(v) == n_of(w)
+    else if (code == c_add_subtract) then
+      answer = .true.
     else
       answer = code == o_add .or. code == o_subtract .or. code == o_multiply .or. code == o_divide .or. code == o_square_root
     end if
@@ -316,6 +348,25 @@ contains
       end if
     end if
     if (depth > deepest .or. .not. are_equal(v, w)) then
+      if (depth <= deepest .and. width == 1) then
+        x = scaled_part(v, w)
+        y = w
+        if (x == 0) then
+          x = v
+          y = scaled_part(w, v)
+        end if
+        if (x > 0 .and. y > 0) then
+          k = new_bundle(b_scaled, v, w)
+          if (x == v) from_y(k) = -1                 ! the constant belongs to w
+          part = bundle(x, y, depth + 1)
+          from_x(k) = part
+          users(part) = users(part) + 1
+          return
+        end if
+      end if
+      do k = bundles_count, max(1, bundles_count - 40), -1
+        if (kind(k) == b_pair .and. low(k) == v .and. high(k) == w) return
+      end do
       k = new_bundle(b_pair, v, w)
       return
     end if
@@ -353,6 +404,20 @@ contains
     end if
   end function bundle
 
+  ! v = x*c that only the bundle needs, beside w that is no such product, and x is w or an equal operation. x = 0: no
+  function scaled_part(v, w) result(x)
+    integer, intent(in) :: v, w
+    integer :: x
+    x = 0
+    if (v == 0 .or. w == 0) return
+    if (place(v) == 0 .or. code_of(v) /= o_multiply .or. type_of(v) /= t_f64 .or. type_of(w) /= t_f64) return
+    if (uses(v) /= 1 .or. bundle_of(v) > 0 .or. lanes_of(v) > 0 .or. lanes_of(w) > 0) return
+    if (code_of(y_of(v)) /= o_constant) return
+    x = x_of(v)
+    if (x == w) return
+    if (.not. are_equal(x, w)) x = 0
+  end function scaled_part
+
   subroutine find_operands(v, x, y)                  ! those that go into lanes
     integer, intent(in) :: v
     integer, intent(out) :: x, y
@@ -389,6 +454,7 @@ contains
     integer :: gain, k, code
     gain = 0
     do k = first, bundles_count
+      if (kind(k) == b_scaled) cycle                 ! one product for one
       if (kind(k) /= b_equal) then
         if (.not. are_constants((low(k)), (high(k)))) gain = gain - 1
         cycle
@@ -397,7 +463,7 @@ contains
       gain = gain + 1
       if (code == o_divide) gain = gain + 1
       if (code == o_square_root) gain = gain + 2
-      if (code == o_call) gain = gain + 20
+      if (code == o_call .or. code == c_wide_call) gain = gain + 20
       if (code == o_store) cycle
       if (uses(high(k)) > users(k)) gain = gain - 1  ! also needed alone. The low lane is there without an instruction
     end do
@@ -407,6 +473,9 @@ contains
     integer, intent(in) :: v, w
     logical :: answer
     answer = code_of(v) == o_constant .and. code_of(w) == o_constant
+    if (code_of(v) /= c_pair .or. code_of(w) /= c_pair) return
+    answer = code_of(x_of(v)) == o_constant .and. code_of(y_of(v)) == o_constant .and. &
+             code_of(x_of(w)) == o_constant .and. code_of(y_of(w)) == o_constant
   end function are_constants
 
   ! ------ A new order
@@ -477,29 +546,61 @@ contains
 
   subroutine write_block(b)
     integer, intent(in) :: b
-    integer :: i, v, w, k
+    integer :: i, v, w, k, last
+    logical :: is_loud                               ! the upper halves are in use
     do i = 1, members
       call unlink((member(i)))
     end do
+    last = 0
+    if (width == 2) then
+      do i = 1, ordered
+        if (bundle_of(new_order(i)) > 0) last = i
+      end do
+    end if
+    is_loud = .false.
     do i = 1, ordered
       v = new_order(i)
       k = bundle_of(v)
       if (k == 0) then
         call resolve(v)
+        if (is_loud .and. leaves_procedure(v)) then
+          call make_quiet(b)
+          is_loud = i < last                         ! registers that return from memory
+        end if
         call link_last(b, v)
         cycle
       end if
       w = value_of(b, k)
+      is_loud = width == 2
       if (code_of(v) == o_store) cycle
       if (uses(low(k)) > users(k)) call take_lane(b, w, 0, (low(k)))
       if (uses(high(k)) > users(k)) call take_lane(b, w, 1, (high(k)))
+      if (i == last) then
+        call make_quiet(b)
+        is_loud = .false.
+      end if
     end do
   end subroutine write_block
+
+  function leaves_procedure(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = code_of(v) == o_call .or. code_of(v) == o_call_address .or. code_of(v) == c_wide_call .or. &
+             code_of(v) == o_copy_memory .or. code_of(v) == o_clear_memory
+  end function leaves_procedure
+
+  subroutine make_quiet(b)
+    integer, intent(in) :: b
+    integer :: q
+    q = make_value(c_quiet, t_i32, 0, 0, 0_int64)
+    call link_last(b, q)
+  end subroutine make_quiet
 
   subroutine take_lane(b, w, lane, v)
     integer, intent(in) :: b, w, lane, v
     integer :: s
     s = make_value(c_lane, t_f64, w, 0, int(lane, int64))
+    lanes_of(s) = lanes_now()
     call link_last(b, s)
     same_as(v) = s
   end subroutine take_lane
@@ -507,19 +608,51 @@ contains
   recursive function value_of(b, k) result(w)
     integer, intent(in) :: b, k
     integer :: w, v, x, y, code
+    integer(int64) :: n
     w = made(k)
     if (w > 0) return
     v = low(k)
     x = 0
     y = 0
     if (kind(k) == b_pair) then
-      w = make_value(c_pair, t_f64, final_value(v), final_value(high(k)), 0_int64)
+      w = final_value((high(k)))
+      if (width == 2 .and. are_constants(v, (high(k)))) then
+        y = new_operands(4)
+        operand(y) = x_of(v)
+        operand(y + 1) = y_of(v)
+        operand(y + 2) = x_of(w)
+        operand(y + 3) = y_of(w)
+        do x = y, y + 3
+          operand_from(x) = 0
+        end do
+        w = make_value(c_numbers, t_f64, y, 4, 0_int64)
+      else
+        w = make_value(c_pair, t_f64, final_value(v), w, 0_int64)
+      end if
+    else if (kind(k) == b_scaled) then
+      x = value_of(b, (from_x(k)))
+      if (from_y(k) == 0) then
+        y = make_value(o_constant, t_f64, 0, 0, n_of(y_of(v)))
+        call link_last(b, y)
+        w = make_value(o_constant, t_f64, 0, 0, one)
+      else
+        y = make_value(o_constant, t_f64, 0, 0, one)
+        call link_last(b, y)
+        w = make_value(o_constant, t_f64, 0, 0, n_of(y_of(high(k))))
+      end if
+      call link_last(b, w)
+      y = make_value(c_pair, t_f64, y, w, 0_int64)
+      lanes_of(y) = 2
+      call link_last(b, y)
+      w = make_value(o_multiply, t_f64, x, y, 0_int64)
     else
       if (from_x(k) > 0) x = value_of(b, (from_x(k)))
       if (from_y(k) > 0) y = value_of(b, (from_y(k)))
       code = code_of(v)
       if (kind(k) == b_swap) then
-        w = make_value(c_swap, t_f64, x, 0, 0_int64)
+        n = 0
+        if (width == 2) n = 1                        ! both halves of the register
+        w = make_value(c_swap, t_f64, x, 0, n)
       else if (code == o_load .or. code == o_store) then
         w = make_value(code, t_f64, final_value(x_of(v)), y, n_of(v))
         if (fact_of(v) == fact_of(high(k))) fact_of(w) = fact_of(v)
@@ -528,10 +661,13 @@ contains
         a_of(w) = wide_form((a_of(v)), lanes_of_call())
       else
         if (code_of(high(k)) /= code) code = c_add_subtract
-        w = make_value(code, t_f64, x, y, 0_int64)
+        n = 0
+        if (width == 2) n = n_of(v)
+        w = make_value(code, t_f64, x, y, n)
+        if (code == c_wide_call) a_of(w) = a_of(v)
       end if
     end if
-    lanes_of(w) = 2
+    lanes_of(w) = 2*width
     call link_last(b, w)
     made(k) = w
   end function value_of
