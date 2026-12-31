@@ -165,6 +165,7 @@ contains
     move_value(move_count) = x
     move_class(move_count) = class_of(type_of(v))
     if (lanes_of(v) > 0) move_class(move_count) = 5
+    if (lanes_of(v) == 2) move_class(move_count) = 6                       ! 16 bytes
   end subroutine add_move
 
   function is_needed(p) result(answer)               ! another move still reads the place

@@ -28,8 +28,13 @@ contains
 
   subroutine wide_copy(d, x)
     integer, intent(in) :: d, x
-    if (d /= x) call vex_two(1, 1, 0, long_now, 111, d, none, x)          ! vmovdqa
+    call copy_long(d, x, long_now)
   end subroutine wide_copy
+
+  subroutine copy_long(d, x, long)
+    integer, intent(in) :: d, x, long
+    if (d /= x) call vex_two(1, 1, 0, long, 111, d, none, x)              ! vmovdqa
+  end subroutine copy_long
 
   subroutine wide_load(d, bytes)                     ! from the present place
     integer, intent(in) :: d, bytes
@@ -173,13 +178,13 @@ contains
       if (d == y) then
         call vex_operand(2, 1, double, long, code - 16, d, x)
       else
-        call wide_copy(d, x)
+        call copy_long(d, x, long)
         call vex_operand(2, 1, double, long, code - 16, d, y)
       end if
     else if (y == in_memory .and. d == x) then       ! 98: d = d*place + z
       call vex_operand(2, 1, double, long, code - 32, d, z)
     else if (y == in_memory) then
-      call wide_copy(d, z)
+      call copy_long(d, z, long)
       call vex_operand(2, 1, double, long, code, d, x)
     else if (d == z) then
       call vex_two(2, 1, double, long, code, d, x, y)
@@ -188,7 +193,7 @@ contains
     else if (d == y) then
       call vex_two(2, 1, double, long, code - 16, d, x, z)
     else
-      call wide_copy(d, z)
+      call copy_long(d, z, long)
       call vex_two(2, 1, double, long, code, d, x, y)
     end if
   end subroutine write_fused

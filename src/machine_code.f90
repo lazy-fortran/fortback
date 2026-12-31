@@ -288,7 +288,7 @@ contains
     if (slot_of(v) == 0) then
       call make_again(v, r, table)
     else if (lanes_of(v) > 0) then
-      call load_wide_slot(r, slot_of(v))
+      call load_wide_slot(r, slot_of(v), lanes_of(v))
     else
       call load_slot(r, slot_of(v))
     end if
@@ -306,17 +306,27 @@ contains
     if (r < 16) call with_memory(0, 1, 137, r, r15, slot_place(s))
   end subroutine store_slot
 
-  subroutine load_wide_slot(r, s)                    ! four slots, s is the last one with the lowest address
-    integer, intent(in) :: r, s
+  ! A register of 16 bytes moves with instructions for 16 bytes. Those for 32 leave its upper half in use, and each older
+  ! instruction of a procedure that is called then takes many cycles on processors of Intel
+
+  subroutine load_wide_slot(r, s, lanes)               ! four slots, s is the last one with the lowest address
+    integer, intent(in) :: r, s, lanes
     call find_slot(s)
-    call wide_load(r, 32)
+    call wide_load(r, wide_bytes(lanes))
   end subroutine load_wide_slot
 
-  subroutine store_wide_slot(r, s)
-    integer, intent(in) :: r, s
+  subroutine store_wide_slot(r, s, lanes)
+    integer, intent(in) :: r, s, lanes
     call find_slot(s)
-    call wide_store(r, 32)
+    call wide_store(r, wide_bytes(lanes))
   end subroutine store_wide_slot
+
+  function wide_bytes(lanes) result(bytes)          ! two lanes are numbers with 8 bytes, others fill the register
+    integer, intent(in) :: lanes
+    integer :: bytes
+    bytes = 32
+    if (lanes == 2) bytes = 16
+  end function wide_bytes
 
   subroutine find_slot(s)
     integer, intent(in) :: s
@@ -339,7 +349,7 @@ contains
     integer, intent(in) :: v
     if (register_of(v) >= 0) return
     if (slot_of(v) == 0) return
-    if (lanes_of(v) > 0) call store_wide_slot(home(v), slot_of(v))
+    if (lanes_of(v) > 0) call store_wide_slot(home(v), slot_of(v), lanes_of(v))
     if (lanes_of(v) == 0) call store_slot(home(v), slot_of(v))
   end subroutine settle
 
@@ -1541,17 +1551,19 @@ contains
 
   subroutine move(to, from, class)
     integer, intent(in) :: to, from, class
-    if (class == 5) then
+    if (class >= 5) then
+      if (class == 6) long_now = 0
       if (to < first_slot .and. from < first_slot) then
         call wide_copy(to, from)
       else if (to < first_slot) then
-        call load_wide_slot(to, from - first_slot)
+        call load_wide_slot(to, from - first_slot, 4 - 2*(class - 5))
       else if (from < first_slot) then
-        call store_wide_slot(from, to - first_slot)
+        call store_wide_slot(from, to - first_slot, 4 - 2*(class - 5))
       else
-        call load_wide_slot(scratch, from - first_slot)
-        call store_wide_slot(scratch, to - first_slot)
+        call load_wide_slot(scratch, from - first_slot, 4 - 2*(class - 5))
+        call store_wide_slot(scratch, to - first_slot, 4 - 2*(class - 5))
       end if
+      long_now = 1
     else if (to < first_slot .and. from < first_slot) then
       call copy(to, from, class)
     else if (to < first_slot) then
