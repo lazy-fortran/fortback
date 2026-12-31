@@ -137,7 +137,7 @@ contains
     d = x_of_register(to)
     n = x_of_register(from)
     if (to == from) return
-    if (class == 5) then
+    if (class >= 5) then
       call lanes_copy(d, n)
     else if (holds_reals(to) .and. holds_reals(from)) then
       call two_reals(i_real_copy, 1, d, n)
@@ -1078,7 +1078,7 @@ contains
     integer, intent(in) :: to, from, class
     if (to < first_slot .and. from < first_slot) then
       call move_place(to, from, class)
-    else if (class == 5) then
+    else if (class >= 5) then
       if (to < first_slot) call move_wide_slot(1, x_of_register(to), from - first_slot)
       if (to >= first_slot .and. from < first_slot) call move_wide_slot(0, x_of_register(from), to - first_slot)
       if (to < first_slot .or. from < first_slot) return
