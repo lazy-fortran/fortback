@@ -493,8 +493,10 @@ contains
       end if
     case (o_divide)
       if (c == 1) w = x
+      if (c == -1 .and. type_is_signed(type)) w = build(o_negate, type, x, 0, 0_int64, 0, v)
       if (c > 1) call divide_by_number(v, x, c, w)
     case (o_remainder)
+      if (c == -1 .and. type_is_signed(type)) w = build_constant(type, 0_int64, v)
       if (c <= 1) return
       if (digits_of(x, 4) < 8*type_bytes(type) .and. power_of(c) > 0) then
         w = build(o_and, type, x, build_constant(type, c - 1, v), 0_int64, 0, v)
