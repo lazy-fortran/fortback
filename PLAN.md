@@ -122,7 +122,7 @@ is needed. Shaders come in as IR. [docs/graphics.md](docs/graphics.md) has the r
       the hash of source and target. fortsym and fortgen can then compile a kernel while a program runs. Stable kernels stay in Git as
       generated Fortran with a test that compares them with their generator.
 
-G0 needs the proof that rounds are independent, as the vectors of x86-64 do. N1 and N2 of G4 need no card and can begin after G1.
+G0 needs the proof that rounds are independent, as the vectors of x86-64 do. N1 and N2 of G4 need no card, wait only for G0 and not for G1. After N4 the shaders follow (N5), for graphics on the same card.
 
 ## Rules
 
