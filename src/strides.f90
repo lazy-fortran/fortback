@@ -1,10 +1,11 @@
 ! The product of a counter and a number that is only known at run time, such as the distance of two elements of an array section,
-! becomes a counter of its own that grows by this number.
+! becomes a counter of its own that grows by this number. So does the product with a constant
+! that no address can multiply by itself.
 module strides
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: t_i64, t_u64, o_constant, o_add, o_multiply
   use values, only: code_of, type_of, x_of, y_of, n_of, block_of, first_of, next_of, same_as, operand, operand_from, make_value, &
-                    link_first, link_last, link_before, unlink, new_operands, is_constant, resolve, final_value, c_phi
+                    link_first, link_last, link_before, unlink, new_operands, is_constant, is_short, resolve, final_value, c_phi
   use edges, only: sequence, reached_count, loop_head
   use loops, only: front_of, is_outside
   implicit none
@@ -13,7 +14,8 @@ module strides
 
 contains
 
-  subroutine count_in_strides(is_changed)            ! fronts of loops are known
+  subroutine count_in_strides(with_constants, is_changed)      ! fronts of loops are known
+    logical, intent(in) :: with_constants
     logical, intent(out) :: is_changed
     integer :: i, h, v, next
     is_changed = .false.
@@ -26,15 +28,16 @@ contains
         next = next_of(v)
         if (code_of(v) == o_multiply .and. (type_of(v) == t_i64 .or. type_of(v) == t_u64)) then
           call resolve(v)
-          call give_counter(v, h, is_changed)
+          call give_counter(v, h, with_constants, is_changed)
         end if
         v = next
       end do
     end do
   end subroutine count_in_strides
 
-  subroutine give_counter(v, h, is_changed)
+  subroutine give_counter(v, h, with_constants, is_changed)
     integer, intent(in) :: v, h
+    logical, intent(in) :: with_constants
     logical, intent(inout) :: is_changed
     integer :: x, y, k, start, step, by, first, first_by, new_by, w, back, new, type
     x = x_of(v)
@@ -56,7 +59,9 @@ contains
     if (final_value(x_of(step)) /= x) return
     by = final_value(y_of(step))
     if (.not. is_outside(by, h)) return
-    if (is_constant(by) .and. is_constant(y)) return           ! an address can multiply by itself
+    if (is_constant(by) .and. is_constant(y)) then
+      if (.not. with_constants .or. abs(n_of(y)) <= 8 .or. .not. is_short(n_of(y)*n_of(by))) return
+    end if
     type = type_of(v)
     first = make_value(o_multiply, type, start, in_front(y, type, h), 0_int64)
     call link_last(front_of(h), first)

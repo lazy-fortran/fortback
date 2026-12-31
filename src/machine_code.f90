@@ -11,19 +11,20 @@ module machine_code
   use values, only: grow_long, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, operand_from, &
                     block_count, first_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
                     case_to, order, order_count, frame_bytes, class_of, lanes_of, wide_name, c_splat, c_reduce, c_wide, c_quiet, &
-                    c_fused, c_wide_call, c_second, c_pair, c_lane, c_swap, &
+                    c_fused, c_wide_call, c_second, c_pair, c_lane, c_swap, c_numbers, &
                     wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, &
                     e_jump, e_branch, e_switch, e_return
   use code_layout, only: goal, find_goals, following, needs_frame, known_zeros, power_of, has_register, place_or_none, &
     stands_in_slot, list_moves, next_move, drop_move, move_to, move_from, move_value, move_class, way_none, way_ring, way_made
-  use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, is_used
-  use edges, only: successors, successor, loop_depth
-  use a2_lines, only: a2_text, line, put_label, labels, write_address
+  use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, is_used, enter_block, leave_block, &
+                       list_stays, stay_now, stay_web, stay_register
+  use edges, only: successors, successor, loop_depth, loop_head
+  use a2_lines, only: a2_text, line, put_label, labels, write_address, makes_object
   use instructions, only: vex, m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
                           place_bytes, at_place, with_memory, is_wide_now, second_now, vex_operand, &
-                          vex_fused_constant
+                          m_label
   use processor, only: has_avx2, first_slot
-  use wide_code, only: long_now, wide_pair, wide_twice, wide_swap, wide_lane
+  use wide_code, only: long_now, wide_pair, wide_halves, wide_half, wide_twice, wide_swap, wide_lane
   use wide_code, only: scratch, in_memory, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, &
                        wide_shift, wide_compare, wide_select, wide_convert, wide_load_some, wide_store_some, wide_bits, &
                        wide_multiply_long, write_fused
@@ -46,7 +47,7 @@ contains
   subroutine write_machine_code(table)
     type(name_table), intent(in) :: table
     integer(int64) :: bytes
-    integer :: i, b, v
+    integer :: i, b, v, last
     frame = 0                                        ! no memory if all variables have become values
     if (needs_frame()) frame = iand(frame_bytes + 7, -8_int64)
     bytes = frame + 8*slots
@@ -62,11 +63,18 @@ contains
     labels = labels + block_count
     call find_goals()
     call find_wide_blocks()
+    last = 0
     do i = 1, order_count
       b = order(i)
       if (goal(b) /= b .and. i > 1) cycle
+      if (makes_object .and. loop_head(b) == b) then
+        last = end_of_loop(i)
+        if (last > 0) call line('.loop')
+      end if
       call put_label(':', block_labels + b)
       is_wide_now = begins_wide(b) == 1 .or. has_avx2
+      call write_stays(b, .true.)
+      call enter_block(b)
       v = first_of(b)
       do while (v > 0)
         if (lanes_of(v) > 0) is_wide_now = .true.
@@ -75,6 +83,8 @@ contains
         v = next_of(v)
       end do
       call write_end(b, following(i), table)
+      call leave_block(b)
+      if (i == last) call line('.again')
     end do
     is_wide_now = .false.
     do i = 1, numbers
@@ -83,6 +93,23 @@ contains
       call end_line()
     end do
   end subroutine write_machine_code
+
+  ! The place in order of the block that jumps back to the block at place i, if only blocks of this loop stand between them, or 0
+  function end_of_loop(i) result(last)
+    integer, intent(in) :: i
+    integer :: last, k, b
+    last = 0
+    do k = i, order_count
+      b = order(k)
+      if (loop_head(b) /= order(i)) return
+      if (goal(b) /= b .and. k > i) cycle
+      if (end_kind(b) /= e_jump .and. end_kind(b) /= e_branch) cycle
+      if (goal(to_1(b)) == order(i)) last = k
+      if (end_kind(b) == e_branch) then
+        if (goal(to_2(b)) == order(i)) last = k
+      end if
+    end do
+  end function end_of_loop
 
   ! Where a block begins while the upper halves of the registers are in use: from the first operation with lanes to c_quiet
   subroutine find_wide_blocks()
@@ -166,6 +193,28 @@ contains
     call byte(5 + 8*iand(d, 7))
     call put_label('>', label)
   end subroutine load_pair
+
+  subroutine load_four(d, first)                     ! constants, by the place of the first one in operand
+    integer, intent(in) :: d, first
+    integer :: label, i, k
+    label = 0
+    do i = numbers - 3, max(1, numbers - 64), -1
+      do k = 1, 4
+        if (number_of(i + k - 1) /= n_of(operand(first + k - 1)) .or. number_bytes_of(i + k - 1) /= 8) exit
+        if (k == 4) label = number_label(i)
+      end do
+      if (label > 0) exit
+    end do
+    if (label == 0) then
+      label = new_number((operand(first)))
+      do k = 2, 4
+        i = new_number((operand(first + k - 1)))
+      end do
+    end if
+    call vex(1, 1, 0, 1, 16, d, 16, -1, 0)           ! vmovupd
+    call byte(5 + 8*iand(d, 7))
+    call put_label('>', label)
+  end subroutine load_four
 
   function is_in_table(v) result(answer)
     integer, intent(in) :: v
@@ -480,6 +529,10 @@ contains
       call wide_splat(d, x, bytes)
     else if (code == c_pair .and. is_constant(x_of(v)) .and. is_constant(y_of(v))) then
       call load_pair(d, (x_of(v)), (y_of(v)))
+    else if (code == c_numbers) then
+      call load_four(d, (x_of(v)))
+    else if (code == c_lane) then
+      call wide_half(d, fetch((x_of(v)), xmm0, table), int(n_of(v)))
     else
       x = fetch((x_of(v)), xmm0, table)
       y = xmm1
@@ -498,13 +551,15 @@ contains
         return
       end if
       if (code == c_pair) then
-        call wide_pair(d, x, fetch((y_of(v)), xmm1, table))
+        y = fetch((y_of(v)), xmm1, table)
+        if (lanes == 2) call wide_pair(d, x, y)
+        if (lanes == 4) call wide_halves(d, x, y)
         call settle(v)
         return
       end if
       if (y_of(v) > 0 .and. code /= c_fused) y = fetch_or_place((y_of(v)), xmm1, table)
       if (code == c_swap) then
-        call wide_swap(d, x)
+        call wide_swap(d, x, n_of(v) == 1)
       else if (code == c_fused) then
         call fetch_factor_and_term(v, scratch, y, z, table)
         call write_fused(d, x, y, z, int(n_of(v)), bytes, .true.)
@@ -898,6 +953,12 @@ contains
       call with_real_constant(prefix, code, d, y)
       return
     end if
+    if (stands_in_memory(y)) then
+      call find_slot((slot_of(y)))
+      call set_first(d, x)
+      call at_place(prefix, 0, code, d)
+      return
+    end if
     y = fetch(y, xmm1, table)
     if (is_wide_now) then
       second_now = x
@@ -925,7 +986,7 @@ contains
   subroutine write_fused_real(v, table)
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
-    integer :: x, y, z, d, spare, slot, wide, code
+    integer :: x, y, z, d, spare
     d = home(v)
     if (is_folded(y_of(v)) .or. is_folded(z_of(v))) then
       x = fetch((x_of(v)), xmm0, table)
@@ -936,43 +997,69 @@ contains
       call write_fused(d, x, y, z, int(n_of(v)), type_bytes(type_of(v)), .false.)
       return
     end if
-    if (.not. (has_register(x_of(v)) .or. has_register(y_of(v)) .or. has_register(z_of(v)) .or. has_register(v))) then
-      x = x_of(v)                                    ! two spare registers have to do: one factor is read where it stands
-      y = y_of(v)
-      if (is_made_again(x)) then
-        x = y_of(v)
-        y = x_of(v)
-      end if
-      slot = slot_of(x)
-      wide = 0
-      if (type_bytes(type_of(v)) == 8) wide = 1
-      code = 185                                     ! xmm0 = x*y + xmm0
-      if (n_of(v) == 1) code = 189
-      if (n_of(v) == 2) code = 187
-      if (is_constant(x) .or. slot > 0) then
-        y = fetch(y, xmm1, table)
-        z = fetch((z_of(v)), xmm0, table)
-        if (is_constant(x)) then
-          slot = label_of_number(x)
-          call vex_fused_constant(wide, code, xmm0, y)
-          call put_label('>', slot)
-        else
-          call find_slot(slot)
-          call vex_operand(2, 1, wide, 0, code, xmm0, y)
-        end if
-        return
-      end if
+    x = x_of(v)
+    y = y_of(v)
+    if (stands_in_memory(x) .and. .not. stands_in_memory(y)) then
+      x = y_of(v)
+      y = x_of(v)
     end if
-    x = fetch((x_of(v)), xmm0, table)
-    y = fetch((y_of(v)), xmm1, table)
-    z = d
-    if (z == x .or. z == y) then
-      z = xmm0
-      if (x == xmm0 .or. y == xmm0) z = xmm1
+    z = z_of(v)
+    spare = xmm0                                     ! an operand without a register comes to the place of the result
+    if (stands_in_memory(y)) then
+      if (.not. has_register(x) .and. d /= register_or_none(z)) then
+        x = fetch(x, d, table)
+      else
+        x = fetch(x, xmm1, table)
+      end if
+      if (d /= x) spare = d
+      if (x == xmm0) spare = xmm1
+      z = fetch(z, spare, table)
+      call take_place(y)
+      y = in_memory
+    else if (stands_in_memory(z)) then
+      if (.not. has_register(x) .and. d /= register_or_none(y)) then
+        x = fetch(x, d, table)
+      else
+        x = fetch(x, xmm1, table)
+      end if
+      if (x == xmm0) spare = xmm1
+      y = fetch(y, spare, table)
+      call take_place(z)
+      z = in_memory
+    else
+      x = fetch(x, xmm0, table)
+      y = fetch(y, xmm1, table)
+      if (d /= x .and. d /= y) spare = d
+      if (spare == x) spare = xmm1
+      z = fetch(z, spare, table)
     end if
-    z = fetch((z_of(v)), z, table)
     call write_fused(d, x, y, z, int(n_of(v)), type_bytes(type_of(v)), .false.)
   end subroutine write_fused_real
+
+  function stands_in_memory(v) result(answer)        ! only there, as a constant or in a slot
+    integer, intent(in) :: v
+    logical :: answer
+    answer = is_in_table(v)
+    if (answer .or. is_made_again(v)) return
+    if (.not. has_register(v)) answer = slot_of(v) > 0
+  end function stands_in_memory
+
+  subroutine take_place(v)                           ! the next instruction reads v there
+    integer, intent(in) :: v
+    if (is_in_table(v)) then
+      m_label = label_of_number(v)
+    else
+      call find_slot((slot_of(v)))
+    end if
+  end subroutine take_place
+
+  function register_or_none(v) result(r)
+    integer, intent(in) :: v
+    integer :: r
+    r = -1
+    if (is_made_again(v)) return
+    r = register_of(v)
+  end function register_or_none
 
   ! ------ Comparisons
 
@@ -1437,6 +1524,7 @@ contains
     case (e_jump)
       call list_moves(b, (to_1(b)))
       call write_moves(table)
+      call write_stays(b, .false.)
       if (goal(to_1(b)) /= next) call jump_to((to_1(b)))
     case (e_return)
       if (v > 0) then
@@ -1519,6 +1607,20 @@ contains
   end subroutine compare_case
 
   ! ------ Phis: at the end of a block their operands go to the places of the results, all at the same time
+
+  subroutine write_stays(b, at_begin)                ! what has a register only in a loop comes from memory or goes there
+    integer, intent(in) :: b
+    logical, intent(in) :: at_begin
+    integer :: i, k, count, w, slot
+    call list_stays(b, at_begin, count)
+    do i = 1, count
+      k = stay_now(i)
+      w = stay_web(k)
+      slot = first_slot + slot_of(w)
+      if (at_begin) call move(slot, (stay_register(k)), class_of(type_of(w)))
+      if (.not. at_begin) call move((stay_register(k)), slot, class_of(type_of(w)))
+    end do
+  end subroutine write_stays
 
   subroutine write_moves(table)
     type(name_table), intent(in) :: table

@@ -16,7 +16,8 @@ module arm64_code
                     lanes_of, c_splat, c_reduce, c_quiet, c_pair, c_lane, c_swap, c_wide_call, c_second
   use code_layout, only: goal, find_goals, following, needs_frame, known_zeros, power_of, list_moves, next_move, drop_move, &
                          move_to, move_from, move_value, move_class, way_none, way_ring, way_made
-  use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, is_used
+  use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, is_used, enter_block, leave_block, &
+                       list_stays, stay_now, stay_web, stay_register
   use edges, only: loop_depth
   use processor, only: holds_reals, first_slot
   use a2_lines, only: a2_text, line, put_label, labels, is_empty, distance_behind_data, makes_object
@@ -95,12 +96,15 @@ contains
       b = order(i)
       if (goal(b) /= b .and. i > 1) cycle
       call put_label(':', block_labels + b)
+      call write_stays(b, .true.)
+      call enter_block(b)
       v = first_of(b)
       do while (v > 0)
         if (code_of(v) /= c_phi) call write_value(v, table)
         v = next_of(v)
       end do
       call write_end(b, following(i), table)
+      call leave_block(b)
     end do
     call write_numbers()
   end subroutine write_arm64_code
@@ -979,6 +983,7 @@ contains
     case (e_jump)
       call list_moves(b, (to_1(b)))
       call write_moves(table)
+      call write_stays(b, .false.)
       if (goal(to_1(b)) /= next) call jump_to((to_1(b)))
     case (e_return)
       if (v > 0) then
@@ -1045,6 +1050,20 @@ contains
   end subroutine search_case
 
   ! ------ Moves at the end of a block, see code_layout.f90
+
+  subroutine write_stays(b, at_begin)                ! what has a register only in a loop comes from memory or goes there
+    integer, intent(in) :: b
+    logical, intent(in) :: at_begin
+    integer :: i, k, count, w, slot
+    call list_stays(b, at_begin, count)
+    do i = 1, count
+      k = stay_now(i)
+      w = stay_web(k)
+      slot = first_slot + slot_of(w)
+      if (at_begin) call move(slot, (stay_register(k)), class_of(type_of(w)))
+      if (.not. at_begin) call move((stay_register(k)), slot, class_of(type_of(w)))
+    end do
+  end subroutine write_stays
 
   subroutine write_moves(table)
     type(name_table), intent(in) :: table

@@ -7,7 +7,7 @@ module wide_code
   implicit none
   private
   public :: scratch, in_memory, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, wide_shift, &
-            long_now, wide_pair, wide_twice, wide_swap, wide_lane, &
+            long_now, wide_pair, wide_halves, wide_half, wide_twice, wide_swap, wide_lane, &
             wide_compare, wide_select, wide_convert, wide_multiply_long, write_fused, wide_load_some, wide_store_some, wide_bits
 
   integer, parameter :: scratch = 31, none = 16, in_memory = -1            ! in_memory: an operand at the present place
@@ -80,6 +80,17 @@ contains
     call vex_two(2, 1, 0, 1, codes(1 + power_of(bytes)), d, none, from)       ! vpbroadcast
   end subroutine wide_splat
 
+  subroutine wide_halves(d, x, y)                    ! two times 16 bytes
+    integer, intent(in) :: d, x, y
+    call vex_number(3, 1, 0, 1, 24, d, x, y, 1)      ! vinsertf128
+  end subroutine wide_halves
+
+  subroutine wide_half(d, x, half)                   ! 0 or 1: 16 bytes of x
+    integer, intent(in) :: d, x, half
+    if (half == 1) call vex_number(3, 1, 0, 1, 25, x, none, d, 1)         ! vextractf128
+    if (half == 0) call copy_long(d, x, 0)
+  end subroutine wide_half
+
   subroutine wide_pair(d, x, y)                      ! two real numbers of 8 bytes
     integer, intent(in) :: d, x, y
     call vex_two(1, 1, 0, 0, 20, d, x, y)            ! vunpcklpd
@@ -91,9 +102,11 @@ contains
     if (lane == 0 .and. d /= x) call vex_two(1, 1, 0, 0, 40, d, none, x)  ! vmovapd
   end subroutine wide_lane
 
-  subroutine wide_swap(d, x)                         ! two lanes
+  subroutine wide_swap(d, x, halves)                 ! the two lanes of each 16 bytes, halves: these themselves
     integer, intent(in) :: d, x
-    call vex_number(1, 1, 0, 0, 198, d, x, x, 1)     ! vshufpd
+    logical, intent(in) :: halves
+    if (halves) call vex_number(3, 1, 0, 1, 6, d, x, x, 1)                ! vperm2f128
+    if (.not. halves) call vex_number(1, 1, 0, long_now, 198, d, x, x, 5) ! vshufpd
   end subroutine wide_swap
 
   subroutine wide_twice(d)                           ! the lower 16 bytes also as the upper ones

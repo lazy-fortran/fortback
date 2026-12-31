@@ -490,6 +490,11 @@ contains
           w = build(o_multiply, type, x_of(x), y_of(v), 0_int64, 0, v)
           w = build(o_add, type, w, build_constant(type, c*d, v), 0_int64, 0, v)
         end if
+      else if (is_from_number(x)) then
+        d = n_of(x_of(x))
+        if (.not. is_short(c) .or. .not. is_short(d)) return
+        w = build(o_multiply, type, y_of(x), y_of(v), 0_int64, 0, v)
+        w = build(o_subtract, type, build_constant(type, c*d, v), w, 0_int64, 0, v)
       end if
     case (o_divide)
       if (c == 1) w = x
@@ -630,7 +635,7 @@ contains
   ! Numbers within a sum come to its end, where the address of a load can take them
   recursive function simpler_sum(v) result(w)
     integer, intent(in) :: v
-    integer :: w, x, y, type
+    integer :: w, x, y, type, other
     integer(int64) :: c
     w = v
     type = type_of(v)
@@ -654,8 +659,36 @@ contains
       if (code_of(v) == o_subtract) c = -c
       w = build(code_of(v), type, x, x_of(y), 0_int64, 0, v)
       w = build(o_add, type, w, build_constant(type, c, v), 0_int64, 0, v)
+      return
+    end if
+    if (is_from_number(y)) then                      ! x + (c - z) = (x - z) + c
+      c = n_of(x_of(y))
+      if (code_of(v) == o_subtract) c = -c
+      if (is_constant(x)) return
+      other = o_subtract
+      if (code_of(v) == o_subtract) other = o_add
+      w = build(other, type, x, y_of(y), 0_int64, 0, v)
+      w = build(o_add, type, w, build_constant(type, c, v), 0_int64, 0, v)
+    else if (is_from_number(x) .and. code_of(v) == o_add) then
+      c = n_of(x_of(x))
+      if (is_constant(y)) then
+        if (.not. is_calm(n_of(y))) return
+        w = build(o_subtract, type, build_constant(type, c + n_of(y), v), y_of(x), 0_int64, 0, v)
+      else
+        w = build(o_subtract, type, y, y_of(x), 0_int64, 0, v)
+        w = build(o_add, type, w, build_constant(type, c, v), 0_int64, 0, v)
+      end if
     end if
   end function simpler_sum
+
+  function is_from_number(v) result(answer)          ! c - z with 64 bits. Shorter sums must not leave their range on the way
+    integer, intent(in) :: v
+    logical :: answer
+    answer = .false.
+    if (code_of(v) /= o_subtract .or. type_bytes(type_of(v)) /= 8 .or. type_is_real(type_of(v))) return
+    if (.not. is_constant(x_of(v)) .or. is_constant(y_of(v))) return
+    answer = is_calm(n_of(x_of(v)))
+  end function is_from_number
 
   recursive function simpler_convert(v) result(w)
     integer, intent(in) :: v

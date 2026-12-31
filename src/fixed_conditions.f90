@@ -1,19 +1,23 @@
 ! A condition that is the same in every round of a loop moves in front of it: the loop is then there twice, once for each answer.
 ! Types of objects, options and checks become free this way, and each copy has only the operations of its case.
+!
+! An array argument can have a distance between its elements, which its description knows at run time. Nearly always it is the
+! size of an element. split_for_strides asks for that in front of loops inside each other, and one copy has a constant there.
 module fixed_conditions
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: o_constant, o_copy_memory, o_equal, o_greater_equal, t_i32
+  use ir, only: o_constant, o_copy_memory, o_equal, o_greater_equal, o_load, o_store, o_add, o_subtract, o_multiply, o_and, &
+                t_i32, t_i64, t_u64, type_bytes
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, first_of, operand, &
                     operand_from, order, order_count, block_count, end_kind, end_value, end_type, to_1, to_2, has_list, &
-                    new_block, new_operands, make_value, link_first, link_last, resolve, final_value, grow, c_phi, e_jump, &
-                    e_branch, e_switch, fact_of, facts, fact_scope, fact_object, fact_outside, fact_base, fact_bytes, &
+                    new_block, new_operands, make_value, link_first, link_last, link_before, resolve, final_value, grow, c_phi, &
+                    e_jump, e_branch, e_switch, fact_of, facts, fact_scope, fact_object, fact_outside, fact_base, fact_bytes, &
                     add_fact, scopes, scope_start, final_block, s_own, case_first, case_count, case_total, case_number, &
                     case_to, grow_long, returns_twice
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_head, dominates, successors, successor
   use loops, only: front_of, is_in_loop, is_outside
   implicit none
   private
-  public :: split_loops
+  public :: split_loops, split_for_strides
 
   integer, parameter :: longest = 400, most_new = 1500                 ! values of a loop, and of all copies in a procedure
   integer, parameter :: most_ways = 8, most_uses = 200
@@ -25,9 +29,17 @@ module fixed_conditions
   logical :: is_own(most_ways)                                         ! only the loop leads there
   integer :: uses, used(most_uses), use_way(most_uses), use_value(most_uses), use_place(most_uses)
   integer :: use_phi(most_uses)
+  integer, parameter :: most_strides = 8, most_places = 80, most_split = 12, next_dimension = 24
+  integer :: strides, stride(most_strides), bytes_of(most_strides)       ! a value, the bytes of an element
+  integer :: places, place_value(most_places), place_stride(most_places) ! addresses that an access uses with a distance
+  integer(int64) :: place_low(most_places), place_high(most_places)
+  integer, allocatable :: factors(:)                 ! values from a description by which something is multiplied
+  integer :: factor_count
   integer :: new_values
   !$omp threadprivate(is_member, block_copy, copy_of, fact_copy, scope_copy, members, member_count, first_new, first_fact)
   !$omp threadprivate(first_scope, ways, way, is_own, uses, used, use_way, use_value, use_place, use_phi, new_values)
+  !$omp threadprivate(strides, stride, bytes_of, places, place_value, place_stride, place_low, place_high)
+  !$omp threadprivate(factors, factor_count)
   integer, parameter :: at_x = -1, at_y = -2, at_z = -3, at_end = -4   ! places of a use, otherwise the number of an operand
 
 contains
@@ -49,7 +61,9 @@ contains
       if (loop_head(h) /= h) cycle
       if (front_of(h) == 0) cycle
       if (end_kind(front_of(h)) /= e_jump) cycle
-      call find_members(h, i, total, condition, length)
+      call find_members(h, i, total, length)
+      condition = 0
+      if (length <= longest .and. ways <= most_ways) condition = asking_member(h)
       if (condition == 0 .or. new_values + length > most_new) cycle
       if (.not. knows_uses()) cycle
       new_values = new_values + length
@@ -59,11 +73,197 @@ contains
     end do
   end subroutine split_loops
 
-  subroutine find_members(h, at, total, condition, length)             ! condition: the block that asks for it, 0: none
-    integer, intent(in) :: h, at, total
-    integer, intent(out) :: condition, length
-    integer :: i, b, v, k, s
+  subroutine split_for_strides(is_changed)           ! dominators, loops and their fronts are known. All that fit
+    logical, intent(out) :: is_changed
+    integer :: i, h, k, length, total, count, condition, f
+    is_changed = .false.
+    if (returns_twice) return
+    new_values = 0
+    call find_factors()
+    if (factor_count == 0) return
+    total = reached_count
+    count = 0
+    call grow(is_member, block_count + 1)
+    do i = 1, block_count
+      is_member(i) = 0
+    end do
+    do i = 1, total
+      h = sequence(i)
+      if (loop_head(h) /= h .or. is_member(h) < 0) cycle
+      f = front_of(h)
+      if (f == 0) cycle
+      if (end_kind(f) /= e_jump) cycle
+      call find_members(h, i, total, length)
+      if (length > longest .or. ways > most_ways .or. new_values + length > most_new) cycle
+      call find_strides(h)
+      if (strides == 0) cycle
+      if (.not. knows_uses()) cycle
+      new_values = new_values + length
+      condition = asked_strides(f)
+      call copy_loop(h, f, condition)
+      do k = 1, member_count
+        call use_constants((members(k)))
+        is_member(members(k)) = -1                   ! ready, with the loops in it
+      end do
+      is_changed = .true.
+      count = count + 1
+      if (count == most_split) return
+    end do
+  end subroutine split_for_strides
+
+  subroutine find_factors()
+    integer :: i, v
+    factor_count = 0
+    do i = 1, reached_count
+      v = first_of(sequence(i))
+      do while (v > 0)
+        if (code_of(v) == o_multiply .and. (type_of(v) == t_i64 .or. type_of(v) == t_u64)) then
+          call resolve(v)
+          call note_factor((x_of(v)))
+          call note_factor((y_of(v)))
+        end if
+        v = next_of(v)
+      end do
+    end do
+  end subroutine find_factors
+
+  subroutine note_factor(x)
+    integer, intent(in) :: x
+    integer :: k
+    if (code_of(x) /= o_load) return
+    do k = factor_count, max(1, factor_count - 50), -1
+      if (factors(k) == x) return
+    end do
+    factor_count = factor_count + 1
+    call grow(factors, factor_count)
+    factors(factor_count) = x
+  end subroutine note_factor
+
+  function is_first_dimension(s) result(answer)      ! the description has the distances of the dimensions one after the other
+    integer, intent(in) :: s
+    logical :: answer
+    integer :: k, x
+    answer = .false.
+    if (code_of(s) /= o_load) return
+    do k = 1, factor_count
+      x = factors(k)
+      if (final_value(x_of(x)) == final_value(x_of(s)) .and. n_of(x) == n_of(s) - next_dimension) return
+    end do
+    answer = .true.
+  end function is_first_dimension
+
+  subroutine find_strides(h)                         ! of the loops within h, by which their own counters are multiplied
+    integer, intent(in) :: h
+    integer :: i, k, b, v
+    logical :: is_nest
+    strides = 0
+    places = 0
+    is_nest = .false.
+    do i = 1, member_count
+      is_nest = is_nest .or. loop_head(members(i)) /= h
+    end do
+    if (.not. is_nest) return
+    do i = 1, member_count
+      b = members(i)
+      v = first_of(b)
+      do while (v > 0)
+        if (code_of(v) == o_load .or. code_of(v) == o_store) call find_in_sum((x_of(v)), v, h, (loop_head(b)), 1)
+        v = next_of(v)
+      end do
+    end do
+    do i = 1, places
+      k = place_stride(i)
+      if (place_high(i) - place_low(i) > bytes_of(k)) bytes_of(k) = int(min(place_high(i) - place_low(i), 4096_int64))
+    end do
+  end subroutine find_strides
+
+  recursive subroutine find_in_sum(x, v, h, inner, depth)
+    integer, intent(in) :: x, v, h, inner, depth
+    if (depth > 8) return
+    if (is_outside(x, inner)) return
+    if (code_of(x) == o_add .or. code_of(x) == o_subtract) then
+      call find_in_sum((x_of(x)), v, h, inner, depth + 1)
+      call find_in_sum((y_of(x)), v, h, inner, depth + 1)
+    else if (code_of(x) == o_multiply) then
+      if (is_outside((y_of(x)), h) .and. .not. is_outside((x_of(x)), inner)) call note_stride((y_of(x)), v)
+      if (is_outside((x_of(x)), h) .and. .not. is_outside((y_of(x)), inner)) call note_stride((x_of(x)), v)
+    end if
+  end subroutine find_in_sum
+
+  subroutine note_stride(s, v)                       ! the access v moves by s
+    integer, intent(in) :: s, v
+    integer :: i, k
+    if (.not. is_first_dimension(s)) return
+    k = 0
+    do i = 1, strides
+      if (stride(i) == s) k = i
+    end do
+    if (k == 0) then
+      if (strides == most_strides) return
+      strides = strides + 1
+      k = strides
+      stride(k) = s
+      bytes_of(k) = 0
+    end if
+    do i = 1, places
+      if (place_value(i) /= x_of(v) .or. place_stride(i) /= k) cycle
+      place_low(i) = min(place_low(i), n_of(v))
+      place_high(i) = max(place_high(i), n_of(v) + type_bytes(type_of(v)))
+      return
+    end do
+    if (places == most_places) return
+    places = places + 1
+    place_value(places) = x_of(v)
+    place_stride(places) = k
+    place_low(places) = n_of(v)
+    place_high(places) = n_of(v) + type_bytes(type_of(v))
+    bytes_of(k) = max(bytes_of(k), type_bytes(type_of(v)))
+  end subroutine note_stride
+
+  function asked_strides(f) result(condition)        ! at the end of f: does each have the size of an element?
+    integer, intent(in) :: f
+    integer :: condition, k, v, w
     condition = 0
+    do k = 1, strides
+      v = make_value(o_constant, t_i64, 0, 0, int(bytes_of(k), int64))
+      call link_last(f, v)
+      w = make_value(o_equal, t_i32, stride(k), v, 0_int64)
+      a_of(w) = t_i64
+      call link_last(f, w)
+      if (condition > 0) then
+        w = make_value(o_and, t_i32, condition, w, 0_int64)
+        call link_last(f, w)
+      end if
+      condition = w
+    end do
+  end function asked_strides
+
+  subroutine use_constants(b)
+    integer, intent(in) :: b
+    integer :: v, w, k
+    v = first_of(b)
+    do while (v > 0)
+      if (code_of(v) == o_multiply) then
+        do k = 1, strides
+          if (x_of(v) /= stride(k) .and. y_of(v) /= stride(k)) cycle
+          w = make_value(o_constant, (type_of(v)), 0, 0, int(bytes_of(k), int64))
+          call link_before(w, v)
+          if (x_of(v) == stride(k)) then
+            x_of(v) = w
+          else
+            y_of(v) = w
+          end if
+          exit
+        end do
+      end if
+      v = next_of(v)
+    end do
+  end subroutine use_constants
+
+  subroutine find_members(h, at, total, length)
+    integer, intent(in) :: h, at, total
+    integer, intent(out) :: length
+    integer :: i, b, v, k, s
     length = 0
     member_count = 0
     ways = 0
@@ -90,12 +290,17 @@ contains
       end do
       if (ways > most_ways) return
     end do
-    do i = 1, member_count
-      if (.not. asks_fixed(members(i), h)) cycle
-      condition = members(i)
-      return
-    end do
   end subroutine find_members
+
+  function asking_member(h) result(b)                ! a block that asks for a condition known in front of the loop, 0: none
+    integer, intent(in) :: h
+    integer :: b, i
+    do i = 1, member_count
+      b = members(i)
+      if (asks_fixed(b, h)) return
+    end do
+    b = 0
+  end function asking_member
 
   function asks_fixed(b, h) result(answer)           ! both answers go on within the loop
     integer, intent(in) :: b, h
@@ -203,9 +408,8 @@ contains
 
   subroutine split_loop(h, asking)
     integer, intent(in) :: h, asking
-    integer :: i, c, v, w, f, condition
+    integer :: c, v, w, f, condition
     f = front_of(h)
-    call prepare_copies()
     condition = end_value(asking)
     if (end_kind(asking) == e_switch) then           ! for the first case. The copy keeps the others
       v = make_value(o_constant, (type_of(condition)), 0, 0, (case_number(case_first(asking))))
@@ -228,6 +432,29 @@ contains
       call link_last(f, v)
       condition = v
     end if
+    call copy_loop(h, f, condition)
+    c = block_copy(asking)                           ! here the condition does not hold
+    if (end_kind(asking) == e_switch) then
+      to_1(asking) = case_to(case_first(asking))
+      case_first(c) = case_first(c) + 1
+      case_count(c) = case_count(c) - 1
+    else
+      to_1(c) = to_2(c)
+    end if
+    if (end_kind(asking) == e_branch .or. case_count(c) == 0) then
+      end_kind(c) = e_jump
+      end_value(c) = 0
+      to_2(c) = 0
+    end if
+    end_kind(asking) = e_jump
+    end_value(asking) = 0
+    to_2(asking) = 0
+  end subroutine split_loop
+
+  subroutine copy_loop(h, f, condition)              ! f, the block in front, goes to the copy if the condition does not hold
+    integer, intent(in) :: h, f, condition
+    integer :: i, c
+    call prepare_copies()
     do i = 1, member_count
       c = new_block()
       call grow(block_copy, block_count)
@@ -250,24 +477,8 @@ contains
     end_value(f) = condition
     to_1(f) = h
     to_2(f) = block_copy(h)
-    c = block_copy(asking)                           ! here the condition does not hold
-    if (end_kind(asking) == e_switch) then
-      to_1(asking) = case_to(case_first(asking))
-      case_first(c) = case_first(c) + 1
-      case_count(c) = case_count(c) - 1
-    else
-      to_1(c) = to_2(c)
-    end if
-    if (end_kind(asking) == e_branch .or. case_count(c) == 0) then
-      end_kind(c) = e_jump
-      end_value(c) = 0
-      to_2(c) = 0
-    end if
-    end_kind(asking) = e_jump
-    end_value(asking) = 0
-    to_2(asking) = 0
     call place_copies()
-  end subroutine split_loop
+  end subroutine copy_loop
 
   function is_known_in(x, f) result(answer)          ! constants and addresses can stand within the loop
     integer, intent(in) :: x, f

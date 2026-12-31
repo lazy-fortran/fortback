@@ -260,6 +260,16 @@ contains
       return
     end if
     code = code_of(w)
+    if (is_outside(w, h) .and. (code == o_add .or. code == o_subtract) .and. type_bytes(type_of(w)) == 8 - 4*is_narrow) then
+      y = final_value((y_of(w)))                     ! only the constant leaves a sum that stands in front already
+      if (is_constant(y)) then
+        n = c
+        if (code == o_subtract) n = -c
+        call collect((x_of(w)), c, s, is_narrow, h, first, depth + 1)
+        call collect(y, n, s, is_narrow, h, first, depth + 1)
+        return
+      end if
+    end if
     if (code /= o_add .and. code /= o_subtract .and. code /= o_negate .and. code /= o_convert .and. code /= o_shift_left .and. &
         code /= o_multiply .or. is_outside(w, h) .or. type_is_real(type_of(w)) .or. &
         type_bytes(type_of(w)) /= 8 - 4*is_narrow) then
