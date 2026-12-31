@@ -5,7 +5,7 @@ module vector_lanes
   use ir, only: type_bytes, type_is_real, t_u64, o_load, o_store, o_multiply, o_and, o_shift_left, o_shift_right, o_equal, &
                 o_greater_equal, o_convert, o_negate, o_call
   use values, only: code_of, type_of, x_of, y_of, z_of, a_of, n_of, next_of, before_of, first_of, last_of, is_constant, c_phi, &
-                    c_select
+                    c_select, c_bits, c_rare
   use number_ranges, only: endless, find_range_as, find_bits, is_never_negative, has_32_bits
   use vector_loops, only: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, role, need, lane, stride, role_of, as_vector
   implicit none
@@ -147,6 +147,15 @@ contains
       return
     else if (role(v) == r_mask) then
       call find_lane_of_mask(v, h, fits)
+      return
+    else if (code == c_rare) then
+      lane(v) = type_bytes(type)
+      need(z_of(v)) = max(need(z_of(v)), lane(v))
+      if (lane(v) /= 8) fits = .false.
+      return
+    else if (code == c_bits) then
+      lane(v) = type_bytes(type)
+      if (is_real) call ask(x, 8*lane(v), h)
       return
     else if (code == c_select) then
       lane(v) = lane_for(v, n)

@@ -8,7 +8,7 @@ module loops
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, order, &
                     order_count, block_count, first_of, end_kind, end_value, end_type, to_1, to_2, has_list, same_as, new_block, &
                     new_operands, make_value, link_first, link_last, link_before, unlink, resolve, is_pure, is_constant, is_short, &
-                    grow, c_phi, e_jump, e_branch, m_pure
+                    grow, c_phi, e_jump, e_branch, m_pure, c_rare
   use values, only: s_nothing, fact_of, fact_outside, fact_scope, scope_start, final_block, fact_base, fact_bytes, final_value
   use memory, only: is_named, state_block
   use simplify, only: state_of
@@ -27,6 +27,7 @@ module loops
   integer, allocatable :: is_number(:)               ! of the present loop once it is written out. 2: a number, 1: from tables
   integer, parameter :: most_rounds = 16, most_copies = 300
   integer, parameter :: most_with_branches = 8       ! rounds of a loop with several blocks
+  integer, parameter :: body_of_function = 35        ! operations of a function in place of its call, which counts as one
   integer, allocatable :: parts(:)                   ! its blocks, the first one is its head
   integer, allocatable :: part_copy(:)               ! of a block of the loop in the present round
   integer :: part_count
@@ -185,10 +186,11 @@ contains
       else if (code_of(v) /= o_constant .and. code_of(v) /= c_phi) then
         if ((is_pure(code_of(v)) .or. code_of(v) == o_load) .and. follows_from_tables(v, h)) is_number(v) = 1
         if (.not. is_distance(v, h)) halves = halves + 2 - is_number(v)
+        if (code_of(v) == c_rare) halves = halves - 2*body_of_function
       end if
       v = next_of(v)
     end do
-    length = (halves + 1)/2
+    length = max(1, (halves + 1)/2)
   end function length_of
 
   function follows_from_tables(v, h) result(answer)

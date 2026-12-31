@@ -16,8 +16,8 @@ module values
   private
   public :: stands_before
   public :: m_mark, m_complete_mark, m_take, m_release, m_pure, add_variable, wide_form
-  public :: lanes_of, wide_name, wide_used, c_splat, c_reduce, c_wide, c_quiet, c_fused, c_wide_call, c_second
-  public :: c_pair, c_lane, c_swap, c_add_subtract, c_numbers
+  public :: lanes_of, wide_name, wide_used, rare_used, c_splat, c_reduce, c_wide, c_quiet, c_fused, c_wide_call, c_second
+  public :: c_pair, c_lane, c_swap, c_add_subtract, c_numbers, c_rare
   public :: c_phi, c_bits, c_select, e_none, e_jump, e_branch, e_switch, e_return
   public :: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, before_of, &
             same_as
@@ -37,7 +37,7 @@ module values
   integer, parameter :: c_phi = 60, c_bits = 61, c_select = 62       ! besides those of the IR
   integer, parameter :: c_splat = 63, c_reduce = 64, c_wide = 65, c_quiet = 66, c_fused = 67
   integer, parameter :: c_wide_call = 68, c_second = 69
-  integer, parameter :: c_pair = 70, c_lane = 71, c_swap = 72, c_add_subtract = 73, c_numbers = 74
+  integer, parameter :: c_pair = 70, c_lane = 71, c_swap = 72, c_add_subtract = 73, c_numbers = 74, c_rare = 75
   ! c_bits: the same bits as another type of this size
 
   integer(int64), parameter :: m_mark = 1, m_complete_mark = 2, m_take = 3, m_release = 4      ! n of a call, otherwise 0
@@ -56,16 +56,20 @@ module values
   ! c_fused, also with several lanes: x*y + z with one rounding. n = 1: -x*y + z, 2: x*y - z,
   ! 3: x*y - z in the low lane, x*y + z in the high one
   !
+  ! c_rare, also with several lanes: x, or the function a of y if z is not 0. n = 1: if z is 0. The function keeps all registers
+  !
   ! Values with two lanes, see bundles.f90. c_pair: the numbers x and y. c_lane: lane n of x as a number. c_swap: the lanes of x
   ! exchanged. c_add_subtract: x - y in the low lane, x + y in the high one
   integer :: values_count
   integer :: pure_count = 0                          ! functions of this program with a form for several lanes
-  integer :: pure_name(40), pure_wide(40), pure_lanes(40)
+  integer :: pure_name(80), pure_wide(80), pure_lanes(80)
+  integer, parameter :: f_rare = -3, f_always = -4   ! in place of a number of lanes: a call of it is c_rare, or its operations
   integer, allocatable :: code_of(:), type_of(:), x_of(:), y_of(:), z_of(:), index_of(:), scale_of(:), a_of(:)
   integer(int64), allocatable :: n_of(:)
   integer, allocatable :: lanes_of(:)                ! 0: an ordinary value
   integer :: wide_name                               ! of the procedure that tells what the processor has, 0: none
   logical :: wide_used                               ! there are values with lanes
+  logical :: rare_used                               ! and c_rare
   integer, allocatable :: block_of(:), next_of(:), before_of(:)        ! 0: in no block
   integer, allocatable :: same_as(:)                 ! the value that has taken the place of this one, or 0
   integer, allocatable :: operand(:), operand_from(:)                  ! operand_from: the block before, for c_phi
@@ -146,7 +150,7 @@ module values
   integer :: labels, label_shift                     ! of all procedures read here. The shift is that of the present one
   logical :: is_correct
   !$omp threadprivate(values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, a_of, n_of, lanes_of, wide_name)
-  !$omp threadprivate(wide_used, block_of, next_of, before_of, same_as, operand, operand_from, operands, fact_of, facts)
+  !$omp threadprivate(wide_used, rare_used, block_of, next_of, before_of, same_as, operand, operand_from, operands, fact_of, facts)
   !$omp threadprivate(fact_waited, has_waiting, fact_scope, fact_outside, fact_object, fact_base, fact_bytes, kept_fact)
   !$omp threadprivate(waiting_fact, scopes, scope_start, joined_to, block_count, first_of, last_of, end_kind, end_value)
   !$omp threadprivate(end_type, to_1, to_2, case_first, case_count, case_number, case_to, case_total, order, order_count)
@@ -326,7 +330,7 @@ contains
     logical :: answer
     answer = code == o_constant .or. (code >= o_address .and. code <= o_parameter) .or. &
              (code >= o_add .and. code <= o_convert) .or. code == o_square_root .or. code == c_bits .or. &
-             code == c_select .or. (code >= c_pair .and. code <= c_add_subtract)
+             code == c_select .or. code == c_rare .or. (code >= c_pair .and. code <= c_add_subtract)
   end function is_pure
 
   function has_effect(code) result(answer)
@@ -507,6 +511,7 @@ contains
     returns_twice = .false.
     wide_name = 0
     wide_used = .false.
+    rare_used = .false.
     level = 0
     facts = 0
     scopes = s_own
@@ -705,6 +710,11 @@ contains
     integer, intent(in) :: i, code, address
     integer :: k, v, x, count
     if (code == o_call) then
+      x = wide_form(list%op(i)%a, f_rare)
+      if (x > 0) then
+        call read_rare(list, i, x)
+        return
+      end if
       if (is_inlined(list, i)) then
         call read_inside(list, i)
         return
@@ -723,6 +733,21 @@ contains
     if (list%op(i - 1)%code == o_pure) n_of(v) = m_pure
     if (list%op(i)%type /= t_none) call push(v)
   end subroutine read_call
+
+  subroutine read_rare(list, i, name)                ! name: the function for the rare case. The first argument is on top
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: i, name
+    integer :: k, v
+    do k = 0, 2
+      call note_other_use((stack(depth - k)))
+    end do
+    rare_used = .true.
+    v = add_value(c_rare, list%op(i)%type, stack(depth), stack(depth - 2), 0_int64)
+    z_of(v) = stack(depth - 1)
+    a_of(v) = name
+    depth = depth - 3
+    call push(v)
+  end subroutine read_rare
 
   ! The program knows procedures that this address can have: each gets a comparison and a call of its own, which can then become its
   ! operations
@@ -1201,7 +1226,7 @@ contains
     end do
     length = length_of(list, name)
     if (length > longest_of(name)) return
-    if (length > always_length) then
+    if (length > always_length .and. wide_form(name, f_always) == 0) then
       do k = 1, nested
         if (nest_code(k) == o_loop) answer = .true.
       end do

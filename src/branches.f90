@@ -1,11 +1,12 @@
 ! Branches that need no jump: a condition already known here or on one of the ways, and values chosen by a condition.
 module branches
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_is_real, type_bytes, t_i32, o_constant, o_local, o_parameter, o_divide, o_remainder, o_multiply, o_equal, &
-                o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal
+  use ir, only: type_is_real, type_bytes, t_i32, t_i64, o_constant, o_load, o_add, o_local, o_parameter, o_divide, o_remainder, &
+                o_multiply, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, next_of, same_as, operand, &
                     operand_from, first_of, last_of, end_kind, end_value, to_1, to_2, has_list, make_value, link_last, unlink, &
-                    is_pure, is_constant, grow, c_phi, c_select, e_jump, e_branch, order, link_first, a_of
+                    is_pure, is_constant, grow, c_phi, c_select, e_jump, e_branch, order, link_first, a_of, index_of, lanes_of, &
+                    final_value
   use edges, only: sequence, reached_count, before_first, before_count, before, dominates, comes_before, replace_successor, &
                    add_from, add_edge, above
   implicit none
@@ -36,6 +37,7 @@ contains
     do i = 1, reached_count
       if (end_kind(sequence(i)) /= e_branch) cycle
       call choose_values(sequence(i), is_changed)
+      if (end_kind(sequence(i)) == e_branch) call choose_place(sequence(i), is_changed)
     end do
   end subroutine simplify_branches
 
@@ -233,6 +235,94 @@ contains
     to_2(b) = 0
     is_changed = .true.
   end subroutine choose_values
+
+  ! if (c) x = a%y; else x = a%z: the address is chosen, so that the way down a tree needs no guess
+  subroutine choose_place(b, is_changed)
+    integer, intent(in) :: b
+    logical, intent(inout) :: is_changed
+    integer :: first, second, behind, one, other, v, k, at_first, at_second, x_1, x_2, place_1, place_2, choice, w
+    first = to_1(b)
+    second = to_2(b)
+    if (first == second) return
+    one = only_load(first, b)
+    if (one == 0) return
+    other = only_load(second, b)
+    if (other == 0) return
+    behind = to_1(first)
+    if (behind /= to_1(second) .or. behind == first .or. behind == second) return
+    if (final_value(x_of(one)) /= final_value(x_of(other)) .or. type_of(one) /= type_of(other) .or. n_of(one) == n_of(other)) return
+    v = first_of(behind)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) exit
+      at_first = place_from(v, first)
+      at_second = place_from(v, second)
+      x_1 = final_value(operand(at_first))
+      x_2 = final_value(operand(at_second))
+      if (x_1 /= one .or. x_2 /= other) then
+        if (x_1 /= x_2 .or. x_1 == one) return
+      end if
+      v = next_of(v)
+    end do
+    place_1 = place_behind(b, (x_of(one)), (n_of(one)))
+    place_2 = place_behind(b, (x_of(other)), (n_of(other)))
+    choice = make_value(c_select, t_i64, place_1, place_2, 0_int64)
+    z_of(choice) = end_value(b)
+    call link_last(b, choice)
+    w = make_value(o_load, (type_of(one)), choice, 0, 0_int64)
+    call link_last(b, w)
+    v = first_of(behind)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) exit
+      k = place_from(v, first)
+      if (final_value(operand(k)) == one) operand(k) = w
+      operand_from(k) = b
+      v = next_of(v)
+    end do
+    end_kind(b) = e_jump
+    end_value(b) = 0
+    to_1(b) = behind
+    to_2(b) = 0
+    is_changed = .true.
+  end subroutine choose_place
+
+  function only_load(p, b) result(w)                 ! of a whole number, in a block behind b alone. 0: there is more or less
+    integer, intent(in) :: p, b
+    integer :: w, v
+    w = 0
+    if (p == b .or. end_kind(p) /= e_jump .or. before_count(p) /= 1) return
+    v = first_of(p)
+    do while (v > 0)
+      if (code_of(v) == o_load .and. w == 0) then
+        if (index_of(v) > 0 .or. lanes_of(v) > 0 .or. type_is_real(type_of(v))) return
+        w = v
+      else if (code_of(v) /= o_constant) then
+        w = 0
+        return
+      end if
+      v = next_of(v)
+    end do
+  end function only_load
+
+  function place_from(v, p) result(k)
+    integer, intent(in) :: v, p
+    integer :: k, i
+    k = x_of(v)
+    do i = x_of(v), x_of(v) + y_of(v) - 1
+      if (operand_from(i) == p) k = i
+    end do
+  end function place_from
+
+  function place_behind(b, x, n) result(w)           ! the address x + n at the end of b
+    integer, intent(in) :: b, x
+    integer(int64), intent(in) :: n
+    integer :: w, c
+    w = x
+    if (n == 0) return
+    c = make_value(o_constant, t_i64, 0, 0, n)
+    call link_last(b, c)
+    w = make_value(o_add, t_i64, x, c, 0_int64)
+    call link_last(b, w)
+  end function place_behind
 
   function is_way(p, b) result(answer)               ! from b alone, with little to calculate
     integer, intent(in) :: p, b

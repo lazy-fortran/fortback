@@ -11,15 +11,16 @@ module machine_code
   use values, only: grow_long, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, operand_from, &
                     block_count, first_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
                     case_to, order, order_count, frame_bytes, class_of, lanes_of, wide_name, c_splat, c_reduce, c_wide, c_quiet, &
-                    c_fused, c_wide_call, c_second, c_pair, c_lane, c_swap, c_numbers, &
+                    c_fused, c_wide_call, c_second, c_pair, c_lane, c_swap, c_numbers, c_rare, &
                     wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, &
                     e_jump, e_branch, e_switch, e_return
   use code_layout, only: goal, find_goals, following, needs_frame, known_zeros, power_of, has_register, place_or_none, &
     stands_in_slot, list_moves, next_move, drop_move, move_to, move_from, move_value, move_class, way_none, way_ring, way_made
-  use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, is_used, enter_block, leave_block, &
+  use registers, only: register_of, slot_of, slots, has_wide_slots, is_folded, is_made_again, needs_place, is_used, &
+                       enter_block, leave_block, &
                        list_stays, stay_now, stay_web, stay_register
   use edges, only: successors, successor, loop_depth, loop_head
-  use a2_lines, only: a2_text, line, put_label, labels, write_address, makes_object
+  use a2_lines, only: a2_text, line, put_label, labels, write_address, makes_object, open_aside, close_aside, put_asides
   use instructions, only: vex, m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
                           place_bytes, at_place, with_memory, is_wide_now, second_now, vex_operand, &
                           m_label
@@ -27,7 +28,7 @@ module machine_code
   use wide_code, only: long_now, wide_pair, wide_halves, wide_half, wide_twice, wide_swap, wide_lane
   use wide_code, only: scratch, in_memory, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, &
                        wide_shift, wide_compare, wide_select, wide_convert, wide_load_some, wide_store_some, wide_bits, &
-                       wide_multiply_long, write_fused
+                       wide_multiply_long, write_fused, wide_signs
   implicit none
   private
   public :: write_machine_code
@@ -50,11 +51,20 @@ contains
     integer :: i, b, v, last
     frame = 0                                        ! no memory if all variables have become values
     if (needs_frame()) frame = iand(frame_bytes + 7, -8_int64)
+    if (has_wide_slots) frame = iand(frame + 8 + 31, -32_int64)
     bytes = frame + 8*slots
     if (is_used(rbx)) bytes = bytes + 8
     if (is_used(rbp)) bytes = bytes + 8
     call line('push t7')
-    call line('stack_to t7')
+    if (has_wide_slots) then                         ! r15 = a multiple of 32. Below it stands the place of the parameters
+      call two(0, 1, 139, rax, rsp)
+      call two(0, 1, 139, r15, rsp)
+      call with_number(0, 1, 4, r15, -32_int64)
+      call two(0, 1, 139, rsp, r15)
+      call with_memory(0, 1, 137, rax, r15, -8_int64)
+    else
+      call line('stack_to t7')
+    end if
     if (bytes > 0) call with_number(0, 1, 5, rsp, bytes)
     if (is_used(rbx)) call with_memory(0, 1, 137, rbx, r15, -(frame + 8*slots + 8))
     if (is_used(rbp)) call with_memory(0, 1, 137, rbp, r15, -bytes)
@@ -87,6 +97,7 @@ contains
       if (i == last) call line('.again')
     end do
     is_wide_now = .false.
+    call put_asides()
     do i = 1, numbers
       call put_label(':', number_label(i))
       call number_bytes(number_of(i), number_bytes_of(i))
@@ -296,7 +307,16 @@ contains
     end if
   end subroutine set_number
 
-  function frame_place(v) result(distance)           ! of the address of a variable or parameter, from r15
+  function base_of(v, spare) result(r)               ! of a variable or parameter: r15 or the address of the parameters
+    integer, intent(in) :: v, spare
+    integer :: r
+    r = r15
+    if (code_of(v) /= o_parameter .or. .not. has_wide_slots) return
+    r = spare
+    call with_memory(0, 1, 139, r, r15, -8_int64)
+  end function base_of
+
+  function frame_place(v) result(distance)           ! of the address of a variable or parameter, from base_of
     integer, intent(in) :: v
     integer(int64) :: distance
     distance = n_of(v) - frame
@@ -318,7 +338,7 @@ contains
     else if (code_of(v) == o_address .or. code_of(v) == o_procedure_address) then
       call write_address(r, code_of(v), (a_of(v)), (n_of(v)), table)
     else
-      call with_memory(0, 1, 141, r, r15, frame_place(v))
+      call with_memory(0, 1, 141, r, base_of(v, r), frame_place(v))
     end if
   end subroutine make_again
 
@@ -463,10 +483,13 @@ contains
       call write_convert(v, table)
     case (c_bits)
       r = spare_of((x_of(v)))
+      if (lanes_of(x_of(v)) > 0) r = xmm0
       r = fetch((x_of(v)), r, table)
       call copy(home(v), r, class_of(type_of(v)))
     case (c_select)
       call write_choice(v, table)
+    case (c_rare)
+      call write_rare(v, table)
     case (c_wide)
       call put_text(a2_text, 'call ')
       call put_name(a2_text, table, wide_name)
@@ -516,6 +539,11 @@ contains
       if (z_of(v) == 0) call wide_store(y, lanes*bytes)
       return
     end if
+    if (code == c_rare) then
+      call write_rare(v, table)
+      call settle(v)
+      return
+    end if
     d = home(v)
     if (code == o_load) then
       if (z_of(v) > 0) z = fetch((z_of(v)), scratch, table)
@@ -523,7 +551,12 @@ contains
       if (z_of(v) > 0) call wide_load_some(d, z, bytes, lanes)
       if (z_of(v) == 0) call wide_load(d, lanes*bytes)
     else if (code == c_bits) then
-      call wide_bits(d, fetch((x_of(v)), rax, table))
+      x = x_of(v)
+      if (type_is_real(type_of(x)) .or. lanes_of(x) > 0) then
+        call wide_copy(d, fetch(x, xmm0, table))
+      else
+        call wide_bits(d, fetch(x, rax, table))
+      end if
     else if (code == c_splat) then
       x = fetch((x_of(v)), spare_of((x_of(v))), table)
       call wide_splat(d, x, bytes)
@@ -533,7 +566,11 @@ contains
       call load_four(d, (x_of(v)))
     else if (code == c_lane) then
       call wide_half(d, fetch((x_of(v)), xmm0, table), int(n_of(v)))
+    else if (code >= o_add .and. code <= o_divide .and. type_is_real(type_of(v))) then
+      call fetch_two(v, x, y, table)
+      call wide_operation(code, d, x, y, (type_of(v)))
     else
+      if (code == c_fused) call put_slot_second(v)
       x = fetch((x_of(v)), xmm0, table)
       y = xmm1
       if (code == c_wide_call) then
@@ -557,7 +594,10 @@ contains
         call settle(v)
         return
       end if
-      if (y_of(v) > 0 .and. code /= c_fused) y = fetch_or_place((y_of(v)), xmm1, table)
+      if (y_of(v) > 0 .and. code /= c_fused) then
+        if (is_folded(y_of(v))) y = fetch_or_place((y_of(v)), xmm1, table)
+        if (.not. is_folded(y_of(v))) y = fetch((y_of(v)), xmm1, table)
+      end if
       if (code == c_swap) then
         call wide_swap(d, x, n_of(v) == 1)
       else if (code == c_fused) then
@@ -585,19 +625,62 @@ contains
     integer, intent(in) :: v, spare
     type(name_table), intent(in) :: table
     integer :: r
-    if (is_folded(v)) then
+    if (is_folded(v) .and. code_of(v) == c_pair) then
+      m_label = label_of_pair((x_of(v)), (y_of(v)))
+      r = in_memory
+    else if (is_folded(v)) then
       call find_memory(v, table)
+      r = in_memory
+    else if (stands_in_wide_slot(v)) then
+      m_base = r15
+      m_index = -1
+      m_distance = slot_place(slot_of(v))
       r = in_memory
     else
       r = fetch(v, spare, table)
     end if
   end function fetch_or_place
 
+  function stands_in_wide_slot(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = lanes_of(v) > 0 .and. .not. is_made_again(v)
+    if (answer) answer = register_of(v) < 0 .and. slot_of(v) > 0
+  end function stands_in_wide_slot
+
+  subroutine put_slot_second(v)                      ! of the factors, because the instruction can read this one there
+    integer, intent(in) :: v
+    integer :: x
+    x = x_of(v)
+    if (.not. stands_in_wide_slot(x) .or. is_folded(y_of(v)) .or. is_folded(z_of(v)) .or. n_of(v) == 3) return
+    if (stands_in_wide_slot(y_of(v))) return
+    x_of(v) = y_of(v)
+    y_of(v) = x
+  end subroutine put_slot_second
+
+  ! The operands of an addition, subtraction, multiplication or division of real numbers with lanes, x in a register
+  subroutine fetch_two(v, x, y, table)
+    integer, intent(in) :: v
+    integer, intent(out) :: x, y
+    type(name_table), intent(in) :: table
+    integer :: first, second
+    first = x_of(v)
+    second = y_of(v)
+    if (code_of(v) == o_add .or. code_of(v) == o_multiply) then
+      if (stands_in_wide_slot(first) .and. .not. is_folded(second) .and. .not. stands_in_wide_slot(second)) then
+        first = y_of(v)
+        second = x_of(v)
+      end if
+    end if
+    x = fetch(first, xmm0, table)
+    y = fetch_or_place(second, xmm1, table)
+  end subroutine fetch_two
+
   subroutine fetch_factor_and_term(v, spare, y, z, table)      ! of x*y + z. The one in memory last: the present place is its own
     integer, intent(in) :: v, spare
     integer, intent(out) :: y, z
     type(name_table), intent(in) :: table
-    if (is_folded(y_of(v))) then
+    if (is_folded(y_of(v)) .or. stands_in_wide_slot(y_of(v)) .and. .not. is_folded(z_of(v))) then
       z = fetch((z_of(v)), spare, table)
       y = fetch_or_place((y_of(v)), xmm1, table)
     else
@@ -621,7 +704,7 @@ contains
     x = x_of(v)
     distance = n_of(v)
     if (code_of(x) == o_local .or. code_of(x) == o_parameter) then
-      base = r15
+      base = base_of(x, rcx)
       distance = distance + frame_place(x)
     else
       base = fetch(x, rcx, table)
@@ -1179,6 +1262,56 @@ contains
     end if
   end subroutine write_choice
 
+  ! The value x, also with lanes. Behind the procedure stands the call for the rare case: xmm0 and xmm1 get the argument and x, eax
+  ! one bit for each number that needs the function. The result comes in xmm0, and nothing else changes
+  subroutine write_rare(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: condition, d, z, bits, rare, back
+    labels = labels + 2
+    rare = labels - 1
+    back = labels
+    z = z_of(v)
+    condition = 5
+    bits = 1
+    if (lanes_of(v) > 0) then
+      bits = ishft(1, lanes_of(v)) - 1
+      call wide_signs(rax, fetch(z, scratch, table), type_bytes(type_of(v)))
+      if (n_of(v) == 0) call two(0, 0, 133, rax, rax)
+      if (n_of(v) == 1) call with_number(0, 0, 7, rax, int(bits, int64))
+    else if (is_folded(z)) then
+      call write_flags(z, condition, table)
+    else
+      z = fetch(z, rax, table)
+      call two(0, 0, 133, z, z)
+    end if
+    if (lanes_of(v) == 0 .and. n_of(v) == 1) condition = ieor(condition, 1)
+    call byte(15)
+    call byte(128 + condition)
+    call put_label('>', rare)
+    d = home(v)
+    call open_aside()
+    call put_label(':', rare)
+    call copy_all(xmm0, fetch((y_of(v)), xmm0, table), lanes_of(v))
+    call copy_all(xmm1, fetch((x_of(v)), xmm1, table), lanes_of(v))
+    if (lanes_of(v) == 0) call set_number(rax, 1_int64, 0)
+    if (lanes_of(v) > 0 .and. n_of(v) == 1) call with_number(0, 0, 6, rax, int(bits, int64))
+    call put_text(a2_text, 'call ')
+    call put_name(a2_text, table, (a_of(v)))
+    call put_byte_to(a2_text, 10)
+    call copy_all(d, xmm0, lanes_of(v))
+    call put_label('jump ', back)
+    call close_aside()
+    call copy_all(d, fetch((x_of(v)), d, table), lanes_of(v))
+    call put_label(':', back)
+  end subroutine write_rare
+
+  subroutine copy_all(to, from, lanes)
+    integer, intent(in) :: to, from, lanes
+    if (lanes > 0) call wide_copy(to, from)
+    if (lanes == 0) call copy(to, from, 4)
+  end subroutine copy_all
+
   subroutine fetch_quietly(v, spare, r, table)       ! without any change of the flags
     integer, intent(in) :: v, spare
     integer, intent(out) :: r
@@ -1538,7 +1671,8 @@ contains
       if (is_used(rbx)) call with_memory(0, 1, 139, rbx, r15, -(frame + 8*slots + 8))
       if (is_used(rbp) .and. is_used(rbx)) call with_memory(0, 1, 139, rbp, r15, -(frame + 8*slots + 16))
       if (is_used(rbp) .and. .not. is_used(rbx)) call with_memory(0, 1, 139, rbp, r15, -(frame + 8*slots + 8))
-      call line('stack_from t7')
+      if (has_wide_slots) call with_memory(0, 1, 139, rsp, r15, -8_int64)
+      if (.not. has_wide_slots) call line('stack_from t7')
       call line('pop t7')
       call line('return')
     case (e_branch)

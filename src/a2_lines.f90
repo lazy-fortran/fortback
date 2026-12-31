@@ -1,16 +1,19 @@
 ! Lines in the language of A2: labels, and addresses of data and procedures.
 module a2_lines
   use, intrinsic :: iso_fortran_env, only: int64
-  use buffers, only: buffer, put_byte_to, put_text, put_decimal, put_hexadecimal
+  use buffers, only: buffer, open_buffer, put_byte_to, put_text, put_decimal, put_hexadecimal, put_part
   use names, only: name_table, put_name
   use ir, only: o_address
   implicit none
   private
+  public :: open_aside, close_aside, put_asides
   public :: a2_text, is_library, makes_object, labels, label_base, procedure_number, line, put_label, write_address
   public :: empty_place, foreign_limit, foreign_name, foreign_label, foreign_count, foreign_offset, has_underscore, &
             foreign_rows, foreign_uses, is_empty, foreign_number, distance_behind_data, add_foreign_data
 
   type(buffer) :: a2_text                            ! the output
+  type(buffer) :: aside_text                         ! what stands behind the procedure, because it rarely runs
+  integer :: aside_start                             ! of the lines that go there
   logical :: is_library = .false.                    ! labels and names differ from those of a program
   logical :: makes_object = .false.                  ! the text is for object_writer.f90, which has more statements
   integer :: labels, label_base                      ! labels made in this procedure, first label of the present list
@@ -26,6 +29,7 @@ module a2_lines
   logical :: has_underscore(foreign_limit)           ! behind the name in C
   type(buffer) :: foreign_rows                       ! places for the object file, as in c_calls
   integer :: foreign_uses
+  !$omp threadprivate(aside_text, aside_start)
   !$omp threadprivate(a2_text, labels, procedure_number, foreign_rows, foreign_uses)
 
 contains
@@ -42,6 +46,22 @@ contains
     call put_text(a2_text, text)
     call put_byte_to(a2_text, 10)
   end subroutine line
+
+  subroutine open_aside()                            ! the lines from here to close_aside stand behind the procedure
+    aside_start = a2_text%length + 1
+  end subroutine open_aside
+
+  subroutine close_aside()
+    if (.not. allocated(aside_text%c)) call open_buffer(aside_text, 4096)
+    call put_part(aside_text, a2_text, aside_start, (a2_text%length))
+    a2_text%length = aside_start - 1
+  end subroutine close_aside
+
+  subroutine put_asides()
+    if (.not. allocated(aside_text%c)) return
+    call put_part(a2_text, aside_text, 1, (aside_text%length))
+    aside_text%length = 0
+  end subroutine put_asides
 
   subroutine put_label(word, n)
     character(len=*), intent(in) :: word

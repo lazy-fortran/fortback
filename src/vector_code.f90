@@ -6,7 +6,8 @@ module vector_code
                 o_less_equal, o_convert, o_negate, o_call
   use values, only: code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, order, &
                     order_count, first_of, end_kind, end_value, to_1, to_2, new_block, new_operands, make_value, link_last, &
-                    grow, fact_of, lanes_of, wide_name, wide_used, c_phi, c_bits, c_select, c_splat, c_reduce, c_wide, c_quiet, &
+                    grow, fact_of, lanes_of, wide_name, wide_used, c_phi, c_bits, c_select, c_rare, &
+                    c_splat, c_reduce, c_wide, c_quiet, &
                     c_wide_call, wide_form, e_jump, e_branch, stands_before
   use edges, only: add_from, add_operand
   use loops, only: front_of
@@ -727,6 +728,17 @@ contains
         y = splat(whole(prepare_block, t_i32, -1_int64), bytes)
       end if
       w = lanes_value(b, code, bytes, x, y)
+    else if (code == c_bits) then                    ! the same register
+      w = in_lanes((x_of(v)), (a_of(v)), bytes, .false., b, h)
+    else if (code == c_rare) then
+      x = in_lanes((x_of(v)), type, bytes, .false., b, h)
+      y = in_lanes((y_of(v)), type, bytes, .false., b, h)
+      z = in_lanes((z_of(v)), type, bytes, .true., b, h)
+      w = lanes_value(b, code, bytes, x, y)
+      type_of(w) = type
+      z_of(w) = z
+      a_of(w) = a_of(v)
+      n_of(w) = n_of(v)
     else if (code == c_select) then
       x = in_lanes((x_of(v)), type, bytes, .false., b, h)
       y = in_lanes((y_of(v)), type, bytes, .false., b, h)

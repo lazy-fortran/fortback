@@ -8,7 +8,8 @@ module wide_code
   private
   public :: scratch, in_memory, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, wide_shift, &
             long_now, wide_pair, wide_halves, wide_half, wide_twice, wide_swap, wide_lane, &
-            wide_compare, wide_select, wide_convert, wide_multiply_long, write_fused, wide_load_some, wide_store_some, wide_bits
+            wide_compare, wide_select, wide_convert, wide_multiply_long, write_fused, wide_load_some, wide_store_some, wide_bits, &
+            wide_signs
 
   integer, parameter :: scratch = 31, none = 16, in_memory = -1            ! in_memory: an operand at the present place
 
@@ -67,6 +68,11 @@ contains
     integer, intent(in) :: d, x
     call vex_two(1, 1, 1, 0, 110, d, none, x)        ! vmovq
   end subroutine wide_bits
+
+  subroutine wide_signs(r, x, bytes)                 ! the first bits of all lanes, in the register r for whole numbers
+    integer, intent(in) :: r, x, bytes
+    call vex_two(1, bytes/8, 0, long_now, 80, r, none, x)                 ! vmovmskps, vmovmskpd
+  end subroutine wide_signs
 
   subroutine wide_splat(d, x, bytes)                 ! x: any register
     integer, intent(in) :: d, x, bytes
@@ -152,7 +158,7 @@ contains
     else if (code == o_multiply .and. type_bytes(type) == 4) then
       call operate(2, 1, 0, 1, 64, d, x, y)          ! vpmulld
     else
-      call operate(1, 1, 0, 1, whole_code(code, power_of(type_bytes(type))), d, x, y)
+      call operate(1, 1, 0, long_now, whole_code(code, power_of(type_bytes(type))), d, x, y)
     end if
   end subroutine wide_operation
 
@@ -217,7 +223,7 @@ contains
     way = 2
     if (type_is_signed(type)) way = 4
     if (code == o_shift_left) way = 6
-    call vex_number(1, 1, 0, 1, 112 + power_of(type_bytes(type)), way, d, x, n)
+    call vex_number(1, 1, 0, long_now, 112 + power_of(type_bytes(type)), way, d, x, n)
   end subroutine wide_shift
 
   subroutine wide_compare(code, d, x, y, type)

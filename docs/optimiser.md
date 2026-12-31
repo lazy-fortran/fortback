@@ -14,7 +14,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `promotion.f90` | local variables, their components and parameters become values if their address only serves to load and store |
 | `simplify.f90` | constants, sums with the number at the end, equal values and loads once, division by constants as multiplication, unused values gone |
 | `memory.f90` | which stores a load can see, by address and by `object`. Stores that a later one overwrites are gone |
-| `branches.f90` | behind a branch its condition is a constant, a jump over a known condition leads directly to its target, a choice between two whole numbers needs no jump |
+| `branches.f90` | behind a branch its condition is a constant, a jump over a known condition leads directly to its target, a choice between two whole numbers or between two loads from one object needs no jump |
 | `temporaries.f90` | small memory for the length of a statement becomes a local variable |
 | `loops.f90` | loops of up to 16 rounds are written out if what stays of them is short, equal calculations and loads stand in front of the loop, counters have the width of addresses |
 | `fixed_conditions.f90` | a condition that stays the same during a loop is asked once in front, and each answer gets its own copy of the loop. So does the question whether the elements of the arrays in a nest of loops follow each other without gaps |
@@ -31,6 +31,8 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `bundles.f90` | equal operations of one block become one with two or four lanes, see below |
 | `register_calls.f90` | functions with a form for one number get it in a register, sine and cosine of the same number come from one call |
 | `counters.f90` | one counter for the rounds and all addresses of a loop |
+| `two_results.f90` | two long calculations of which bits choose one, such as the series of sine and cosine: a single number branches to one of them |
+| `real_bits.f90` | operations on the bits of real numbers stay in the registers for real numbers |
 | `fixed_data.f90` | loads from tables that no program changes are numbers |
 | `real_arithmetic.f90` | sums, products and quotients of real constants, rounded as the processor does |
 | `processor.f90` | what the processor of the program has, set by the front end, and its registers |
@@ -137,6 +139,17 @@ numbers. With `has_avx2` or on ARM64, `bundles.f90` puts two of them into one re
 - **Four lanes:** with AVX2, a second round joins bundles to 32 bytes by the same rules. Before a call and behind the last use of 32 bytes, `vzeroupper` clears the upper halves, because single operations of older code wait for them.
 
 Sine and cosine of the same number are joined before, and equal calls of functions without effects are one call.
+
+## Functions in place of calls
+
+A front end can name functions that always stand in place of their calls (`o_pure NAME, -4`), such as short series for `exp` or `sin`.
+Such a function has no branch, so loops and bundles take it in lanes. Its last operation is a call `rare(y, is_rare, x)`, marked with
+`o_pure STUB, -3`. The value `c_rare` stands for it: `y`, or in the lanes where `is_rare` holds what the exact function gives for `x`.
+
+- **Code:** one test and a jump behind the procedure, where `STUB` is called. It keeps all registers, so no value moves for it.
+- **`STUB` on x86-64:** `eax` has one bit for each lane that is rare, `ymm0` the arguments, `ymm1` the results.
+- **`STUB` on ARM64:** bits 0 and 32 of `x0`, arguments in `v0`, results in `v1`.
+- **Length:** when a short loop is written out, the function counts as one operation, as its call did.
 
 ## Processors
 
