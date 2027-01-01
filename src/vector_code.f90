@@ -1,21 +1,21 @@
 ! The new loop with several rounds at once. It stands in front of the old one, which does what is left.
 module vector_code
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_bytes, type_is_real, t_i8, t_i16, t_i32, t_i64, t_u8, t_u64, o_constant, o_load, o_store, o_add, &
+  use ir, only: type_bytes, type_is_real, t_i8, t_i16, t_i32, t_i64, t_u8, t_u64, t_f64, o_constant, o_load, o_store, o_add, &
                 o_subtract, o_multiply, o_and, o_or, o_shift_left, o_shift_right, o_equal, o_not_equal, o_greater_equal, &
                 o_less_equal, o_convert, o_negate, o_call
   use values, only: code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, order, &
                     order_count, first_of, end_kind, end_value, to_1, to_2, new_block, new_operands, make_value, link_last, &
                     grow, fact_of, lanes_of, wide_name, wide_used, c_phi, c_bits, c_select, c_rare, &
-                    c_splat, c_reduce, c_wide, c_quiet, &
+                    c_splat, c_reduce, c_wide, c_quiet, c_lane, &
                     c_wide_call, wide_form, e_jump, e_branch, stands_before
   use edges, only: add_from, add_operand
   use loops, only: front_of
   use processor, only: has_avx2, is_arm64
   use number_ranges, only: find_range, is_never_negative, has_32_bits
-  use vector_loops, only: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, role, need, lane, stride, twin, wide, uses, &
-                          last_value, kept, rest, counter, limit, first_step, needs_last, steps, step_value, step_bytes, &
-                          from_round, from_front, role_of, minus_zero
+  use vector_loops, only: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, role, need, lane, stride, twin, wide, &
+                          uses, last_value, kept, rest, counter, limit, first_step, needs_last, steps, step_value, step_bytes, &
+                          from_round, from_front, role_of, minus_zero, part_sum, most_terms
   use vector_lanes, only: together
   use vector_places, only: checks, check_store, check_other, is_strict
   implicit none
@@ -139,7 +139,7 @@ contains
     v = first_of(h)
     do while (v > 0)
       if (code_of(v) /= c_phi) exit
-      if (v /= rest .and. role(v) /= r_sum) then
+      if (v /= rest .and. role(v) /= r_sum .and. role(v) /= r_ordered) then
         rounds = done
         if (type_bytes(type_of(v)) == 8 .and. type_bytes(type) == 4) rounds = long(b, done)
         if (type_bytes(type_of(v)) == 4 .and. type_bytes(type) == 8) then
@@ -177,11 +177,56 @@ contains
           w = lanes_value(b, code_of(v), lane(v), wide(phi_of_sum(v, h)), in_lanes(x, (type_of(v)), (lane(v)), .false., b, h))
           if (type_is_real(type_of(v))) type_of(w) = type_of(v)
           wide(v) = w
+        case (r_ordered)
+          call write_ordered_sum(v, b, h)
         end select
       end if
       v = next_of(v)
     end do
   end subroutine write_round
+
+  ! The last sum of a round stands for all: s + a + b becomes s + a1 + b1 + a2 + b2 ..., as the rounds one by one
+  subroutine write_ordered_sum(v, b, h)
+    integer, intent(in) :: v, b, h
+    integer :: part(most_terms), upper(most_terms), code(most_terms), terms, w, x, term, k, i, total
+    terms = 0
+    w = v
+    do while (code_of(w) /= c_phi)
+      call part_sum(w, h, x, term)
+      terms = terms + 1
+      code(terms) = code_of(w)
+      part(terms) = term
+      w = x
+    end do
+    if (from_round(w, h) /= v) return
+    do i = 1, terms
+      x = in_lanes((part(i)), t_f64, 8, .false., b, h)
+      part(i) = x
+      upper(i) = 0
+      if (together == 2) cycle
+      part(i) = half_of(x, 0, b)
+      upper(i) = half_of(x, 1, b)
+    end do
+    total = twin(w)
+    do k = 0, together - 1
+      do i = terms, 1, -1
+        term = part(i)
+        if (k >= 2) term = upper(i)
+        x = made(b, c_lane, t_f64, term, 0)
+        n_of(x) = mod(k, 2)
+        total = made(b, (code(i)), t_f64, total, x)
+      end do
+    end do
+    twin(v) = total
+  end subroutine write_ordered_sum
+
+  function half_of(x, half, b) result(w)
+    integer, intent(in) :: x, half, b
+    integer :: w
+    w = made(b, c_lane, t_f64, x, 0)
+    n_of(w) = half
+    lanes_of(w) = 2
+  end function half_of
 
   ! Masks exist for numbers of 4 and 8 bytes. A masked store costs up to 12 cycles, so there has to be something to calculate. Real
   ! numbers are left out, because the lanes without a number could set the flags of IEEE arithmetic
@@ -200,7 +245,7 @@ contains
         if (type_is_real(type_of(v))) return
         if (code_of(v) == o_convert .and. type_is_real(a_of(v))) return
         work = work + 1
-      else if (role(v) == r_sum) then
+      else if (role(v) == r_sum .or. role(v) == r_ordered) then
         return
       end if
       v = next_of(v)
@@ -558,6 +603,9 @@ contains
       else if (role(v) == r_sum) then
         w = wide(v)
         next = wide(from_round(v, h))
+      else if (role(v) == r_ordered) then
+        w = twin(v)
+        next = twin(from_round(v, h))
       else
         w = twin(v)
         next = made(loop, o_add, type_of(v), w, whole(loop, type_of(v), together*stride(v)))
@@ -588,6 +636,8 @@ contains
         x = made(behind, c_reduce, type_of(v), wide(next), 0)
         n_of(x) = code_of(next)
         x = made(behind, code_of(next), type_of(v), start_from(v, front), x)
+      else if (role(v) == r_ordered) then
+        x = twin(from_round(v, h))
       else
         x = last_value(v)
       end if
@@ -700,10 +750,17 @@ contains
       x = scalar((x_of(v)), b, h)
       y = 0
       if (code == o_store) y = in_lanes((y_of(v)), type, bytes, .false., b, h)
+      z = 0
+      if (masks > 0) z = mask_for(type_bytes(type))
+      if (z_of(v) > 0) then
+        w = in_lanes((z_of(v)), type, bytes, .true., b, h)
+        if (z > 0) w = lanes_value(b, o_and, bytes, w, z)
+        z = w
+      end if
       w = make_value(code, type, x, y, n_of(v))
       fact_of(w) = fact_of(v)
       lanes_of(w) = together
-      if (masks > 0) z_of(w) = mask_for(type_bytes(type))
+      z_of(w) = z
       call link_last(b, w)
     else if (code == o_convert) then
       call write_vector_convert(v, b, h, w)
@@ -725,7 +782,7 @@ contains
       if (role_of((y_of(v)), h) == r_mask) then
         y = in_lanes((y_of(v)), type, bytes, .true., b, h)
       else
-        y = splat(whole(prepare_block, t_i32, -1_int64), bytes)
+        y = splat(whole(prepare_block, type_of_lane(bytes, .true.), -1_int64), bytes)
       end if
       w = lanes_value(b, code, bytes, x, y)
     else if (code == c_bits) then                    ! the same register

@@ -7,7 +7,8 @@ module vector_lanes
   use values, only: code_of, type_of, x_of, y_of, z_of, a_of, n_of, next_of, before_of, first_of, last_of, is_constant, c_phi, &
                     c_select, c_bits, c_rare
   use number_ranges, only: endless, find_range_as, find_bits, is_never_negative, has_32_bits
-  use vector_loops, only: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, role, need, lane, stride, role_of, as_vector
+  use vector_loops, only: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, role, need, lane, stride, role_of, &
+                          as_vector, part_sum
   implicit none
   private
   public :: choose_lanes
@@ -82,7 +83,7 @@ contains
   subroutine find_lanes(h, fits)
     integer, intent(in) :: h
     logical, intent(out) :: fits
-    integer :: v, most
+    integer :: v, most, x, term
     fits = .true.
     v = last_of(h)
     do while (v > 0 .and. fits)                      ! what uses a value stands behind it
@@ -91,7 +92,11 @@ contains
       else if (role(v) == r_sum .and. code_of(v) /= c_phi) then
         lane(v) = type_bytes(type_of(v))
         call find_lane_of_sum(v, h, fits)
-      else if (role(v) == r_sum) then
+      else if (role(v) == r_ordered .and. code_of(v) /= c_phi) then
+        lane(v) = type_bytes(type_of(v))
+        call part_sum(v, h, x, term)
+        fits = role_of(term, h) == r_vector
+      else if (role(v) == r_sum .or. role(v) == r_ordered) then
         lane(v) = type_bytes(type_of(v))
       else if (role_of(v, h) == r_linear .and. need(v) > 0) then
         lane(v) = lane_for(v, (need(v)))
@@ -144,6 +149,7 @@ contains
     else if (code == o_store) then
       lane(v) = type_bytes(type)
       if (.not. is_real) call ask(y, 8*type_bytes(type), h)
+      if (z_of(v) > 0) need(z_of(v)) = max(need(z_of(v)), lane(v))
       return
     else if (role(v) == r_mask) then
       call find_lane_of_mask(v, h, fits)

@@ -1,7 +1,7 @@
 ! Loops that can do several rounds at once: one block that counts its rounds, and the role of each value in a round.
 module vector_loops
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: t_f32, type_bytes, type_is_real, t_none, t_i32, t_i64, o_constant, o_address, o_parameter, o_load, o_store, &
+  use ir, only: t_f32, t_f64, type_bytes, type_is_real, t_none, t_i32, t_i64, o_constant, o_address, o_parameter, o_load, o_store, &
                 o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_equal, o_not_equal, &
                 o_greater_equal, o_greater, o_less, o_less_equal, o_convert, o_square_root, o_negate, o_call
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, &
@@ -11,13 +11,14 @@ module vector_loops
   use processor, only: has_free_sums
   implicit none
   private
-  public :: find_counter, from_round, from_front, count_uses, role_of, find_roles, as_vector, minus_zero
-  public :: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, role, need, lane, stride, twin, wide, uses, last_value, kept, &
-            are_counted, rest, counter, limit, first_step, needs_last, steps, step_value, step_bytes
+  public :: find_counter, from_round, from_front, count_uses, role_of, find_roles, as_vector, minus_zero, part_sum, is_worth_it
+  public :: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, most_terms, role, need, lane, stride, twin, wide, uses
+  public :: last_value, kept, are_counted, rest, counter, limit, first_step, needs_last, steps, step_value, step_bytes
 
   integer :: widest = 32                             ! bytes of a register
   !$omp threadprivate(widest)
   integer, parameter :: r_other = 0, r_fixed = 1, r_linear = 2, r_vector = 3, r_mask = 4, r_control = 5, r_sum = 6
+  integer, parameter :: r_ordered = 7                ! a sum of real numbers that keeps the order of its terms, one after the other
   integer, allocatable :: role(:), need(:), lane(:)  ! need: lowest bits that others look at, for a mask bytes. lane: bytes of one
   integer(int64), allocatable :: stride(:)           ! of a linear value: how much it grows in a round
   integer, allocatable :: twin(:), wide(:)           ! of a value of the loop: the scalar and the vector value in the new one
@@ -30,7 +31,7 @@ module vector_loops
   integer :: counter, limit                          ! this phi. The loop goes on as long as counter + first_step < limit
   integer(int64) :: first_step
   logical :: needs_last                              ! something behind the loop uses values of the last round
-  integer, parameter :: most_steps = 6
+  integer, parameter :: most_steps = 6, most_terms = 8
   integer :: steps, step_value(most_steps)           ! what addresses grow by in a round, only known at run time, and the bytes
   integer(int64) :: step_bytes(most_steps)           ! of an element, which it has to be
   !$omp threadprivate(role, need, lane, stride, twin, wide, uses, inner, last_value, kept, known, are_counted, rest, next_rest)
@@ -207,7 +208,7 @@ contains
         if (role(v) == r_other) call find_role_of(v, h)
       end if
       if (role_of(v, h) == r_other) return
-      if (code_of(v) == o_store .or. role(v) == r_sum) results = results + 1
+      if (code_of(v) == o_store .or. role(v) == r_sum .or. role(v) == r_ordered) results = results + 1
       v = next_of(v)
     end do
     fits = results > 0
@@ -242,7 +243,10 @@ contains
     if (next == 0) return
     if (block_of(next) /= h) return
     if (type_is_real(type_of(v))) then               ! only if the language leaves the order of the additions open
-      if (code_of(next) /= o_add .or. n_of(next) /= 1 .or. .not. has_free_sums) return
+      if (code_of(next) /= o_add .or. n_of(next) /= 1 .or. .not. has_free_sums) then
+        call find_ordered_sum(v, next, h)
+        return
+      end if
     end if
     if (code_of(next) == o_add .and. x_of(next) == v .and. .not. type_is_real(type_of(v))) then
       if (is_constant(y_of(next))) then
@@ -273,6 +277,71 @@ contains
     role(next) = r_sum                               ! its other operand is judged when the lanes are found
   end subroutine find_role_of_phi
 
+  ! v + a + b - c ...: the terms come from lanes, but nothing else uses the sums between them
+  subroutine find_ordered_sum(v, next, h)
+    integer, intent(in) :: v, next, h
+    integer :: w, terms
+    if (type_of(v) /= t_f64 .or. uses(v) /= 1) return
+    w = next
+    do terms = 1, most_terms
+      if (code_of(w) /= o_add .and. code_of(w) /= o_subtract .or. block_of(w) /= h) return
+      if (inner(w) /= 1 .or. w /= next .and. uses(w) /= 1) return
+      w = sum_before(w, v)
+      if (w == 0) return
+      if (w == v) exit
+    end do
+    if (w /= v) return
+    role(v) = r_ordered
+    w = next
+    do while (w /= v)
+      role(w) = r_ordered
+      w = sum_before(w, v)
+    end do
+  end subroutine find_ordered_sum
+
+  function sum_before(w, phi) result(x)              ! the operand of w that leads to the phi. 0: none
+    integer, intent(in) :: w, phi
+    integer :: x
+    x = x_of(w)
+    if (x == phi) return
+    if (y_of(w) == phi) then
+      x = phi
+      if (code_of(w) == o_subtract) x = 0
+    else if (code_of(x) /= o_add .and. code_of(x) /= o_subtract) then
+      x = 0
+    end if
+  end function sum_before
+
+  ! x: the sum that the ordered sum w goes on from, term: what it adds or subtracts
+  subroutine part_sum(w, h, x, term)
+    integer, intent(in) :: w, h
+    integer, intent(out) :: x, term
+    x = x_of(w)
+    term = y_of(w)
+    if (role_of(x, h) == r_ordered) return
+    x = y_of(w)
+    term = x_of(w)
+  end subroutine part_sum
+
+  ! Each lane taken for an ordered sum costs an operation, so that there has to be more to calculate
+  function is_worth_it(h) result(answer)
+    integer, intent(in) :: h
+    logical :: answer
+    integer :: v, work, terms
+    work = 0
+    terms = 0
+    v = first_of(h)
+    do while (v > 0)
+      if (role(v) == r_ordered .and. code_of(v) /= c_phi) terms = terms + 1
+      if (role(v) == r_vector .and. code_of(v) /= o_load) then
+        work = work + 1
+        if (code_of(v) == o_call .or. code_of(v) == o_divide .or. code_of(v) == o_square_root) work = work + 3
+      end if
+      v = next_of(v)
+    end do
+    answer = terms == 0 .or. work >= 3*terms
+  end function is_worth_it
+
   subroutine find_role_of(v, h)
     integer, intent(in) :: v, h
     integer :: code, x, y
@@ -285,6 +354,9 @@ contains
       if (code == o_store) then
         y = as_vector(role_of((y_of(v)), h))
         if (y /= r_vector .and. y /= r_fixed) return
+        if (z_of(v) > 0) then                        ! only the rounds with this condition store
+          if (role_of((z_of(v)), h) /= r_mask) return
+        end if
       end if
       role(v) = r_vector
       return

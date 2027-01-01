@@ -1,7 +1,8 @@
 ! A product that is only added or subtracted becomes one operation with the sum, if the processor has it: x*y + z with one rounding.
 ! It takes the time of the product alone.
 module fused
-  use ir, only: type_is_real, o_add, o_subtract, o_multiply, o_fence, o_call, o_call_address
+  use, intrinsic :: iso_fortran_env, only: int64
+  use ir, only: type_is_real, t_f32, t_f64, o_constant, o_add, o_subtract, o_multiply, o_fence, o_call, o_call_address
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, block_of, first_of, next_of, lanes_of, end_value, &
                     operand, operand_from, has_list, unlink, resolve, final_value, grow, c_fused, c_phi, c_add_subtract
   use edges, only: sequence, reached_count
@@ -124,6 +125,18 @@ contains
     if (code_of(v) == o_subtract .and. is_second) signs = 1
     if (code_of(v) == o_subtract .and. .not. is_second) signs = 2
     if (code_of(v) == c_add_subtract) signs = 3
+    if (signs < 2 .and. is_minus_one(y_of(m))) then  ! the product is exact, and a difference is there a cycle earlier
+      code_of(v) = o_subtract
+      if (signs == 1) code_of(v) = o_add
+      x_of(v) = other
+      y_of(v) = x_of(m)
+      n_of(v) = 0
+      uses(x_of(m)) = uses(x_of(m)) + 1
+      uses(m) = uses(m) - 1
+      sums(m) = sums(m) - 1
+      if (uses(m) == 0) call unlink(m)
+      return
+    end if
     code_of(v) = c_fused
     n_of(v) = signs
     z_of(v) = other
@@ -133,5 +146,14 @@ contains
     sums(m) = sums(m) - 1
     if (uses(m) == 0) call unlink(m)
   end subroutine fuse
+
+  function is_minus_one(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = .false.
+    if (code_of(v) /= o_constant .or. lanes_of(v) > 0) return
+    if (type_of(v) == t_f64) answer = n_of(v) == ishft(3071_int64, 52)
+    if (type_of(v) == t_f32) answer = n_of(v) == 3212836864_int64
+  end function is_minus_one
 
 end module fused

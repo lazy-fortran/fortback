@@ -4,11 +4,11 @@ module loops
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_bytes, o_load, type_is_real, t_i32, t_i64, t_u64, o_constant, o_address, o_procedure_address, o_local, &
                 o_parameter, o_add, o_divide, o_remainder, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, &
-                o_convert, o_copy_memory, o_call
+                o_convert, o_copy_memory, o_call, o_call_address, o_store
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, order, &
                     order_count, block_count, first_of, end_kind, end_value, end_type, to_1, to_2, has_list, same_as, new_block, &
                     new_operands, make_value, link_first, link_last, link_before, unlink, resolve, is_pure, is_constant, is_short, &
-                    grow, c_phi, e_jump, e_branch, m_pure, c_rare
+                    grow, c_phi, e_jump, e_branch, m_pure, c_rare, index_of
   use values, only: s_nothing, fact_of, fact_outside, fact_scope, scope_start, final_block, fact_base, fact_bytes, final_value
   use memory, only: is_named, state_block
   use simplify, only: state_of
@@ -17,7 +17,8 @@ module loops
                    replace_successor, find_blocks_before, find_dominators, find_loops
   implicit none
   private
-  public :: unroll_short_loops, open_loops, move_out_of_loops, widen_counters, front_of, is_in_loop, is_outside
+  public :: unroll_short_loops, open_loops, move_out_of_loops, widen_counters, front_of, is_in_loop, is_outside, &
+            can_always_be_loaded, is_in_used_object
 
   integer, allocatable :: front(:)                   ! for the first block of a loop: the block in front, which leads only to it
   integer, allocatable :: outside(:)
@@ -676,6 +677,52 @@ contains
       f = fact_outside(f)
     end do
   end function can_always_be_loaded
+
+  ! The memory of the load v is there at the end of block b, because the program has just used another part of the same object
+  function is_in_used_object(v, b) result(answer)
+    integer, intent(in) :: v, b
+    logical :: answer, is_known
+    integer :: f, x, w, p, left
+    integer(int64) :: at, before_it, bytes
+    answer = .false.
+    bytes = 0
+    before_it = 0
+    f = fact_of(v)
+    do while (f > 0 .and. bytes == 0)
+      at = n_of(v)
+      before_it = 0
+      x = final_value((fact_base(f)))
+      if (code_of(x) == o_add) then
+        if (is_constant(y_of(x))) then
+          before_it = n_of(y_of(x))
+          at = at - before_it
+          x = final_value((x_of(x)))
+        end if
+      end if
+      if (x == final_value(x_of(v)) .and. at >= 0 .and. at + type_bytes(type_of(v)) <= -fact_bytes(f)) bytes = -fact_bytes(f)
+      f = fact_outside(f)
+    end do
+    if (bytes == 0) return
+    x = final_value(x_of(v))
+    p = b
+    do left = 1, 4
+      is_known = .true.                              ! what was used stays: no call in block p
+      w = first_of(p)
+      do while (w > 0)
+        if (code_of(w) == o_call .or. code_of(w) == o_call_address) then
+          is_known = .false.
+          answer = .false.
+        else if ((code_of(w) == o_load .or. code_of(w) == o_store) .and. index_of(w) == 0) then
+          at = n_of(w) - before_it
+          if (final_value(x_of(w)) == x .and. at >= 0 .and. at < bytes) answer = .true.
+        end if
+        w = next_of(w)
+      end do
+      if (answer .or. .not. is_known) return
+      if (before_count(p) /= 1) return
+      p = before(before_first(p))
+    end do
+  end function is_in_used_object
 
   function is_worth_it(v) result(answer)
     integer, intent(in) :: v

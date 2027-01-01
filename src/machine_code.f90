@@ -205,8 +205,17 @@ contains
     call put_label('>', label)
   end subroutine load_pair
 
-  subroutine load_four(d, first)                     ! constants, by the place of the first one in operand
+  subroutine load_four(d, first)
     integer, intent(in) :: d, first
+    integer :: label
+    label = label_of_four(first)
+    call vex(1, 1, 0, 1, 16, d, 16, -1, 0)           ! vmovupd
+    call byte(5 + 8*iand(d, 7))
+    call put_label('>', label)
+  end subroutine load_four
+
+  function label_of_four(first) result(label)        ! constants, by the place of the first one in operand
+    integer, intent(in) :: first
     integer :: label, i, k
     label = 0
     do i = numbers - 3, max(1, numbers - 64), -1
@@ -222,10 +231,7 @@ contains
         i = new_number((operand(first + k - 1)))
       end do
     end if
-    call vex(1, 1, 0, 1, 16, d, 16, -1, 0)           ! vmovupd
-    call byte(5 + 8*iand(d, 7))
-    call put_label('>', label)
-  end subroutine load_four
+  end function label_of_four
 
   function is_in_table(v) result(answer)
     integer, intent(in) :: v
@@ -516,7 +522,7 @@ contains
       if (code >= o_equal .and. code <= o_greater_equal) then
         call write_comparison(v, table)
       else if (type_is_real(type_of(v))) then
-        call write_real(v, table)
+        call write_real(v, real_code(v), table)
       else
         call write_whole(v, table)
       end if
@@ -627,6 +633,9 @@ contains
     integer :: r
     if (is_folded(v) .and. code_of(v) == c_pair) then
       m_label = label_of_pair((x_of(v)), (y_of(v)))
+      r = in_memory
+    else if (is_folded(v) .and. code_of(v) == c_numbers) then
+      m_label = label_of_four((x_of(v)))
       r = in_memory
     else if (is_folded(v)) then
       call find_memory(v, table)
@@ -1007,15 +1016,20 @@ contains
     end if
   end subroutine write_single
 
-  subroutine write_real(v, table)
+  function real_code(v) result(code)
     integer, intent(in) :: v
-    type(name_table), intent(in) :: table
-    integer :: code, prefix, d, x, y
-    prefix = letter((type_of(v)))
+    integer :: code
     code = 3928                                      ! 0f 58: add
     if (code_of(v) == o_multiply) code = 3929
     if (code_of(v) == o_subtract) code = 3932
     if (code_of(v) == o_divide) code = 3934
+  end function real_code
+
+  subroutine write_real(v, code, table)
+    integer, intent(in) :: v, code
+    type(name_table), intent(in) :: table
+    integer :: prefix, d, x, y
+    prefix = letter((type_of(v)))
     d = home(v)
     x = x_of(v)
     y = y_of(v)
@@ -1239,6 +1253,10 @@ contains
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
     integer :: condition, d, x, y, z, wide
+    if (type_is_real(type_of(v))) then
+      call write_smallest(v, table)
+      return
+    end if
     z = z_of(v)
     if (is_folded(z)) then
       call write_flags(z, condition, table)
@@ -1261,6 +1279,17 @@ contains
       call two(0, wide, 3904 + condition, d, z)
     end if
   end subroutine write_choice
+
+  ! x if it is smaller or larger than y, otherwise y: minss, maxss, minsd, maxsd. branches.f90 makes no other choice of real numbers
+  subroutine write_smallest(v, table)
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: code, z
+    z = z_of(v)
+    code = 3933
+    if ((code_of(z) == o_greater) .eqv. (x_of(z) == x_of(v))) code = 3935
+    call write_real(v, code, table)
+  end subroutine write_smallest
 
   ! The value x, also with lanes. Behind the procedure stands the call for the rare case: xmm0 and xmm1 get the argument and x, eax
   ! one bit for each number that needs the function. The result comes in xmm0, and nothing else changes

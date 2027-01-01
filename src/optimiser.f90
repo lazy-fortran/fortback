@@ -28,7 +28,7 @@ module optimiser
   use machine_code, only: write_machine_code
   use arm64_code, only: write_arm64_code
   use processor, only: is_arm64
-  use arm64_addresses, only: add_distances_in_front
+  use arm64_addresses, only: add_distances_in_front, put_constants_in_front
   use a2_lines, only: a2_text, makes_object, labels, foreign_uses
   implicit none
   private
@@ -96,6 +96,7 @@ contains
     if (is_arm64) then
       call open_loops()
       call add_distances_in_front()
+      call put_constants_in_front()
     end if
     call remove_unused()
     call split_edges()

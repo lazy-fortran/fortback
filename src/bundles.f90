@@ -12,7 +12,7 @@ module bundles
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, index_of, block_of, first_of, next_of, lanes_of, &
                     fact_of, end_value, operand, has_list, has_effect, unlink, link_last, resolve, final_value, make_value, &
                     same_as, wide_form, wide_used, grow, m_pure, c_phi, c_wide_call, c_pair, c_lane, c_swap, c_add_subtract, &
-                    c_quiet, c_numbers, new_operands, operand_from
+                    c_quiet, c_numbers, c_splat, new_operands, operand_from
   use edges, only: sequence, reached_count
   use memory, only: open_memory, are_apart
   use simplify, only: remove_unused
@@ -22,8 +22,8 @@ module bundles
   public :: bundle_operations
 
   integer, parameter :: longest = 1000, most_in_memory = 200, deepest = 12, most_trees = 60
-  ! equal operations, two values as they are, the two exchanged, x*c beside y: (x, y)*(c, 1)
-  integer, parameter :: b_equal = 1, b_pair = 2, b_swap = 3, b_scaled = 4
+  ! equal operations, two values as they are, the two exchanged, x*c beside y: (x, y)*(c, 1), multiples of one number: (x, x)*(c, d)
+  integer, parameter :: b_equal = 1, b_pair = 2, b_swap = 3, b_scaled = 4, b_multiple = 5
   integer(int64), parameter :: one = 4607182418800017408_int64            ! the bits of 1.0
   integer :: width
 
@@ -347,6 +347,19 @@ contains
         return
       end if
     end if
+    if (depth <= deepest .and. width == 1) then
+      x = common_factor(v, w)
+      if (x > 0) then
+        do k = bundles_count, max(1, bundles_count - 40), -1
+          if (kind(k) == b_multiple .and. low(k) == v .and. high(k) == w) return
+        end do
+        k = new_bundle(b_multiple, v, w)
+        part = bundle(x, x, depth + 1)
+        from_x(k) = part
+        users(part) = users(part) + 1
+        return
+      end if
+    end if
     if (depth > deepest .or. .not. are_equal(v, w)) then
       if (depth <= deepest .and. width == 1) then
         x = scaled_part(v, w)
@@ -404,6 +417,37 @@ contains
     end if
   end function bundle
 
+  ! v and w are multiples of x by constants. One of them can be x itself
+  function common_factor(v, w) result(x)
+    integer, intent(in) :: v, w
+    integer :: x, y
+    x = 0
+    if (v == 0 .or. w == 0) return
+    if (type_of(v) /= t_f64 .or. type_of(w) /= t_f64 .or. lanes_of(v) > 0 .or. lanes_of(w) > 0) return
+    if (bundle_of(v) > 0 .or. bundle_of(w) > 0) return
+    x = factor_of(v)
+    y = factor_of(w)
+    if (x == 0 .and. y == 0) return
+    if (x == 0) x = v
+    if (y == 0) y = w
+    if (x /= y .or. x == 0) x = 0
+  end function common_factor
+
+  function factor_of(v) result(x)                    ! v = x*constant, 0: it is something else
+    integer, intent(in) :: v
+    integer :: x
+    x = 0
+    if (code_of(v) /= o_multiply) return
+    if (code_of(y_of(v)) == o_constant) x = x_of(v)
+  end function factor_of
+
+  function multiple(v, x) result(n)                  ! the constant with v = x*n
+    integer, intent(in) :: v, x
+    integer(int64) :: n
+    n = one
+    if (v /= x) n = n_of(y_of(v))
+  end function multiple
+
   ! v = x*c that only the bundle needs, beside w that is no such product, and x is w or an equal operation. x = 0: no
   function scaled_part(v, w) result(x)
     integer, intent(in) :: v, w
@@ -438,6 +482,9 @@ contains
     n = 0
     if (v == 0 .or. w == 0) return
     if (v == w) n = 3
+    if (width == 1 .and. n == 0) then
+      if (common_factor(v, w) > 0) n = 6             ! one register serves all multiples
+    end if
     if (n > 0 .or. .not. are_equal(v, w)) return
     n = 1
     if (code_of(v) == o_load) n = 4
@@ -454,7 +501,7 @@ contains
     integer :: gain, k, code
     gain = 0
     do k = first, bundles_count
-      if (kind(k) == b_scaled) cycle                 ! one product for one
+      if (kind(k) == b_scaled .or. kind(k) == b_multiple) cycle       ! one product for one
       if (kind(k) /= b_equal) then
         if (.not. are_constants((low(k)), (high(k)))) gain = gain - 1
         cycle
@@ -628,6 +675,10 @@ contains
         w = make_value(c_numbers, t_f64, y, 4, 0_int64)
       else
         w = make_value(c_pair, t_f64, final_value(v), w, 0_int64)
+        if (width == 2 .and. x_of(w) == y_of(w) .and. code_of(x_of(w)) == c_pair) then
+          x = x_of(w)
+          if (x_of(x) == y_of(x)) w = make_value(c_splat, t_f64, (x_of(x)), 0, 0_int64)
+        end if
       end if
     else if (kind(k) == b_scaled) then
       x = value_of(b, (from_x(k)))
@@ -641,10 +692,15 @@ contains
         w = make_value(o_constant, t_f64, 0, 0, n_of(y_of(high(k))))
       end if
       call link_last(b, w)
-      y = make_value(c_pair, t_f64, y, w, 0_int64)
-      lanes_of(y) = 2
+      w = product_of(b, x, y, w)
+    else if (kind(k) == b_multiple) then
+      x = value_of(b, (from_x(k)))
+      w = low(from_x(k))
+      y = make_value(o_constant, t_f64, 0, 0, multiple(v, w))
       call link_last(b, y)
-      w = make_value(o_multiply, t_f64, x, y, 0_int64)
+      w = make_value(o_constant, t_f64, 0, 0, multiple((high(k)), w))
+      call link_last(b, w)
+      w = product_of(b, x, y, w)
     else
       if (from_x(k) > 0) x = value_of(b, (from_x(k)))
       if (from_y(k) > 0) y = value_of(b, (from_y(k)))
@@ -671,5 +727,14 @@ contains
     call link_last(b, w)
     made(k) = w
   end function value_of
+
+  function product_of(b, x, y, z) result(w)          ! the lanes x times the constants (y, z)
+    integer, intent(in) :: b, x, y, z
+    integer :: w, both
+    both = make_value(c_pair, t_f64, y, z, 0_int64)
+    lanes_of(both) = 2
+    call link_last(b, both)
+    w = make_value(o_multiply, t_f64, x, both, 0_int64)
+  end function product_of
 
 end module bundles

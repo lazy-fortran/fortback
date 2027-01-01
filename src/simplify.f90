@@ -11,7 +11,7 @@ module simplify
                     only_variable_at, lanes_of, m_pure, c_phi, c_bits, c_select, c_rare, e_jump, e_branch
   use edges, only: sequence, reached_count, dominates
   use fixed_data, only: find_fixed_number
-  use real_arithmetic, only: calculate_real, inverse_power_of_2
+  use real_arithmetic, only: calculate_real, compare_reals, inverse_power_of_2
   use memory, only: open_memory, start_state, note_effect, leave_state, state, state_before, made_by, passes
   implicit none
   private
@@ -434,18 +434,19 @@ contains
 
   recursive function simpler_real(v) result(w)
     integer, intent(in) :: v
-    integer :: w, code, type
+    integer :: w, k, code, type
     integer(int64) :: n
     logical :: is_known
     w = v
     code = code_of(v)
     type = type_of(v)
     if (code == o_negate) return
-    if (.not. is_constant(y_of(v))) then
-      if (code /= o_multiply .or. .not. is_constant(x_of(v))) return
-      if (is_one(x_of(v))) w = y_of(v)
-      return
+    if (is_constant(x_of(v)) .and. .not. is_constant(y_of(v)) .and. (code == o_multiply .or. code == o_add)) then
+      k = x_of(v)                                    ! numbers stand second, so that equal operations look the same
+      x_of(v) = y_of(v)
+      y_of(v) = k
     end if
+    if (.not. is_constant(y_of(v))) return
     if (is_constant(x_of(v))) then
       call calculate_real(code, type, (n_of(x_of(v))), (n_of(y_of(v))), n, is_known)
       if (is_known) w = build_constant(type, n, v)
@@ -835,9 +836,16 @@ contains
     integer, intent(in) :: v
     integer :: w, x, y, k
     integer(int64) :: a, b
-    logical :: holds
+    logical :: holds, is_known
     w = v
-    if (type_is_real(a_of(v))) return
+    if (type_is_real(a_of(v))) then
+      if (.not. is_constant(x_of(v)) .or. .not. is_constant(y_of(v))) return
+      call compare_reals((a_of(v)), (n_of(x_of(v))), (n_of(y_of(v))), k, is_known)
+      if (.not. is_known) return
+      call decide(code_of(v), int(k, int64), 0_int64, holds)
+      w = build_truth(holds, v)
+      return
+    end if
     if (is_constant(x_of(v)) .and. .not. is_constant(y_of(v))) then
       k = x_of(v)
       x_of(v) = y_of(v)
@@ -859,23 +867,8 @@ contains
       if (a_of(v) == t_u64 .and. (a < 0 .or. b < 0)) return
       if (a_of(v) == t_u32) a = iand(a, 4294967295_int64)
       if (a_of(v) == t_u32) b = iand(b, 4294967295_int64)
-      select case (code_of(v))
-      case (o_equal)
-        holds = a == b
-      case (o_not_equal)
-        holds = a /= b
-      case (o_less)
-        holds = a < b
-      case (o_less_equal)
-        holds = a <= b
-      case (o_greater)
-        holds = a > b
-      case default
-        holds = a >= b
-      end select
-      k = 0
-      if (holds) k = 1
-      w = build_constant(t_i32, int(k, int64), v)
+      call decide(code_of(v), a, b, holds)
+      w = build_truth(holds, v)
       return
     end if
     if (code_of(x) >= o_equal .and. code_of(x) <= o_greater_equal .and. b == 0) then
@@ -890,6 +883,35 @@ contains
       end if
     end if
   end function simpler_compare
+
+  subroutine decide(code, a, b, holds)
+    integer, intent(in) :: code
+    integer(int64), intent(in) :: a, b
+    logical, intent(out) :: holds
+    select case (code)
+    case (o_equal)
+      holds = a == b
+    case (o_not_equal)
+      holds = a /= b
+    case (o_less)
+      holds = a < b
+    case (o_less_equal)
+      holds = a <= b
+    case (o_greater)
+      holds = a > b
+    case default
+      holds = a >= b
+    end select
+  end subroutine decide
+
+  function build_truth(holds, v) result(w)
+    logical, intent(in) :: holds
+    integer, intent(in) :: v
+    integer :: w, k
+    k = 0
+    if (holds) k = 1
+    w = build_constant(t_i32, int(k, int64), v)
+  end function build_truth
 
   subroutine simplify_end(b)
     integer, intent(in) :: b

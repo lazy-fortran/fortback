@@ -43,6 +43,7 @@ module arm64_code
                                i_right_signed = 448800768_int64
   integer(int64), parameter :: i_compare = 1795162143_int64, i_compare_number = 1895825439_int64, &
                                i_compare_negative = 822083615_int64
+  integer(int64), parameter :: i_real_choose = 505416704         ! fcsel
   integer(int64), parameter :: i_real_copy = 505430016_int64, i_real_negate = 505495552_int64, i_real_root = 505528320_int64, &
                                i_real_add = 505423872_int64, &
                                i_real_subtract = 505427968_int64, i_real_multiply = 505415680_int64, &
@@ -782,7 +783,11 @@ contains
     end if
     x = fetch((x_of(v)), 0, table)
     y = fetch((y_of(v)), 1, table)
-    call choose(wide_type(type_of(v)), home(v), x, y, condition)
+    if (type_is_real(type_of(v))) then
+      call three_reals(i_real_choose + 4096*condition, wide_type(type_of(v)), home(v), x, y)
+    else
+      call choose(wide_type(type_of(v)), home(v), x, y, condition)
+    end if
   end subroutine write_choice
 
   ! The value x, also with lanes. Behind the procedure stands the call for the rare case: v0 and v1 get the argument and x, x0 the

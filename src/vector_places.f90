@@ -53,9 +53,9 @@ contains
     if (x_of(s) == x_of(m)) then
       distance = n_of(m) - n_of(s)
       if (abs(distance) >= widest) return
-      if (code_of(m) == o_load .and. type_bytes(type_of(m)) == type_bytes(type_of(s))) then
+      if (type_bytes(type_of(m)) == type_bytes(type_of(s))) then
         if (distance == 0) return                    ! each lane gets what its own round has stored
-        if (distance > 0 .and. stands_before(m, s)) return
+        if (code_of(m) == o_load .and. distance > 0 .and. stands_before(m, s)) return
       end if
       fits = .false.
       return

@@ -5,7 +5,7 @@ module real_arithmetic
   use ir, only: t_f32, t_f64, o_add, o_subtract, o_multiply, o_divide
   implicit none
   private
-  public :: calculate_real, real_as_double, inverse_power_of_2
+  public :: calculate_real, compare_reals, real_as_double, inverse_power_of_2
 
   integer(int64), parameter :: two52 = 4503599627370496_int64
   integer(int64), parameter :: two54 = 18014398509481984_int64
@@ -257,5 +257,29 @@ contains
     end select
     if (is_known .and. type == t_f32) call shorten(r, is_known)
   end subroutine calculate_real
+
+  ! way is -1 for x < y, 0 for x == y and 1 for x > y. is_known as above
+  subroutine compare_reals(type, x, y, way, is_known)
+    integer, intent(in) :: type
+    integer(int64), intent(in) :: x, y
+    integer, intent(out) :: way
+    logical, intent(out) :: is_known
+    integer(int64) :: a, b
+    way = 0
+    a = x
+    b = y
+    is_known = type == t_f64
+    if (type == t_f32) then
+      is_known = is_normal(x, 23, 255) .and. is_normal(y, 23, 255)
+      if (is_known) a = real_as_double(x)
+      if (is_known) b = real_as_double(y)
+    end if
+    if (is_known) is_known = is_normal(a, 52, 2047) .and. is_normal(b, 52, 2047)
+    if (.not. is_known) return
+    if (a < 0) a = -iand(a, no_sign)                 ! both zeros become the same
+    if (b < 0) b = -iand(b, no_sign)
+    if (a < b) way = -1
+    if (a > b) way = 1
+  end subroutine compare_reals
 
 end module real_arithmetic

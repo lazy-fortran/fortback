@@ -368,7 +368,7 @@ contains
       code = code_of(w)
       if (code == o_store) then
         answer = final_value(x_of(w)) == final_value(x_of(v)) .and. n_of(w) == n_of(v) .and. &
-                 bytes_of(w) >= bytes_of(v)
+                 bytes_of(w) >= bytes_of(v) .and. (z_of(w) == 0 .or. z_of(w) == z_of(v))         ! a mask leaves lanes out
         if (answer) return
       else if (code == o_load) then
         if (.not. are_apart(v, w, 0)) return

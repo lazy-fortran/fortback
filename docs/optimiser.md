@@ -14,7 +14,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `promotion.f90` | local variables, their components and parameters become values if their address only serves to load and store |
 | `simplify.f90` | constants, sums with the number at the end, equal values and loads once, division by constants as multiplication, unused values gone |
 | `memory.f90` | which stores a load can see, by address and by `object`. Stores that a later one overwrites are gone |
-| `branches.f90` | behind a branch its condition is a constant, a jump over a known condition leads directly to its target, a choice between two whole numbers or between two loads from one object needs no jump |
+| `branches.f90` | behind a branch its condition is a constant, a jump over a known condition leads directly to its target, a choice between two whole numbers or between two loads from one object needs no jump, on x86-64 also the smaller or larger one of two real numbers, on ARM64 any of two. If one of them is what the round before has left, the jump stays, because a guess lets the next round begin earlier. If the program has just used the object, both loads take place and the condition chooses between the numbers, otherwise between the addresses |
 | `temporaries.f90` | small memory for the length of a statement becomes a local variable |
 | `loops.f90` | loops of up to 16 rounds are written out if what stays of them is short, equal calculations and loads stand in front of the loop, counters have the width of addresses |
 | `fixed_conditions.f90` | a condition that stays the same during a loop is asked once in front, and each answer gets its own copy of the loop. So does the question whether the elements of the arrays in a nest of loops follow each other without gaps |
@@ -22,7 +22,8 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `addresses.f90` | the parts of an address that stay the same in a loop are added up in front of it |
 | `strides.f90` | counter times a distance becomes a counter of its own if no address can multiply by this number |
 | `joins.f90` | a division, root or function behind a join that one of the ways has already calculated is only calculated on the others |
-| `vectors.f90` | several rounds of a loop at once with AVX2 or NEON, see below. It asks the next five one after the other |
+| `vectors.f90` | several rounds of a loop at once with AVX2 or NEON, see below. It asks the next six one after the other |
+| `flat_loops.f90` | an inner loop with branches becomes one block for `vectors.f90`: a condition chooses between numbers and says whether a store takes place. If the loop does not fit then, its branches come back |
 | `vector_loops.f90` | which loops fit, and what each value is in a round: fixed, linear, a sum, one per lane |
 | `number_ranges.f90` | which numbers a whole number can be, and how many bits show it |
 | `vector_lanes.f90` | how many bytes each number gets |
@@ -34,14 +35,14 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `two_results.f90` | two long calculations of which bits choose one, such as the series of sine and cosine: a single number branches to one of them |
 | `real_bits.f90` | operations on the bits of real numbers stay in the registers for real numbers |
 | `fixed_data.f90` | loads from tables that no program changes are numbers |
-| `real_arithmetic.f90` | sums, products and quotients of real constants, rounded as the processor does |
+| `real_arithmetic.f90` | sums, products, quotients and comparisons of real constants, rounded as the processor does |
 | `processor.f90` | what the processor of the program has, set by the front end, and its registers |
 | `fused.f90` | a product that only a sum uses becomes one instruction with one rounding (FMA), if the processor has it |
 | `registers.f90` | time in which each value is alive, one place for the values that a phi joins, registers by use for the time they are needed |
 | `code_layout.f90` | where jumps lead and the order of the moves at the end of a block, for every processor |
 | `machine_code.f90` | instructions of x86-64 as bytes |
 | `arm64_code.f90`, `arm64_lanes.f90`, `arm64_instructions.f90` | the same for ARM64, see below |
-| `arm64_addresses.f90` | sums of a base and a distance in front of loops, only for ARM64 |
+| `arm64_addresses.f90` | sums of a base and a distance and real constants in front of loops, only for ARM64 |
 | `instructions.f90`, `wide_code.f90` | the bytes of single instructions, those of AVX2 for `vectors.f90` |
 | `a2_lines.f90` | labels and addresses in the language of A2 |
 | `optimiser.f90` | the order of the passes |
@@ -109,7 +110,7 @@ A loop is copied up to 400 values long, and a procedure grows by at most 1500 va
 
 ## Vectors
 
-A loop of one block that counts its rounds gets a second one in front, which handles as many elements at once as fit into 32 bytes.
+A loop that counts its rounds gets a second one in front, which handles as many elements at once as fit into 32 bytes.
 The loop as it was does the rest, and all rounds if one of the questions in front is answered with no: does the processor have AVX2,
 does no store meet memory that another access reads or writes in the same step, and does an address with a distance known only at
 run time move by one element.
@@ -120,9 +121,14 @@ run time move by one element.
   its range fits. `iand(x, 255)*77/256` needs lanes of 16 bits, although the program calculates with 32.
 - No lane is narrower than the widest one that the loop needs, because the number of rounds at once stays the same and each change of width costs an instruction.
 - A loop with at least 8 operations on whole numbers does its last rounds in one more round under a mask (`vpmaskmovd`). A masked store takes 12 cycles on Zen 3. The original loop then only runs if a question in front is answered with no.
+- **Branches:** both ways of a branch are calculated in every round if they have no division, root or call and all their loads are
+  from memory that is there. A store on one way gets a mask (AVX2, numbers of 4 or 8 bytes), or the old value if another store to
+  the same place always takes place.
 - **Signs:** a narrow value widens by its own type up to the width of this type, and beyond it as the operation reads it.
 - **Operations:** loads, stores, sums, products, shifts by constants, logic, comparisons, `c_select`, conversions, square roots.
-  Sums over the rounds only with whole numbers, because the order changes the result of real ones.
+  Sums over the rounds only with whole numbers, because the order changes the result of real ones. For these the terms come from
+  lanes and are added one after the other, if a round has at least 3 operations for each term. A division, a root and a function
+  count as 4.
 
 While the upper halves of the registers are in use, single real numbers get the AVX forms of their instructions as well. The older
 forms keep the upper half, which costs up to 250 cycles each on Zen 3.
@@ -134,6 +140,7 @@ numbers. With `has_avx2` or on ARM64, `bundles.f90` puts two of them into one re
 
 - **Beginning:** two stores to neighbouring places, then two quotients, two roots or two calls of one function that has a form for several numbers.
 - **Growth:** the operands are taken in as long as they are equal operations. A sum beside a difference becomes `vaddsubpd` or `vfmaddsub`. Neighbouring loads are one load, also in reverse order.
+- **Multiples:** `x*c` beside `x*d` or `x` becomes `(x, x)*(c, d)`. With four lanes one instruction fills them with `x`.
 - **Gain:** each pair saves one instruction, a quotient, a root or a call saves more. Two single values joined, two lanes exchanged and a lane that is needed alone cost one each. Without a gain nothing changes.
 - **Order:** the block is written again. Accesses to memory keep their order unless `are_apart` shows that they do not meet. If a bundle would need itself, it is not made.
 - **Four lanes:** with AVX2, a second round joins bundles to 32 bytes by the same rules. Before a call and behind the last use of 32 bytes, `vzeroupper` clears the upper halves, because single operations of older code wait for them.
@@ -158,7 +165,7 @@ Such a function has no branch, so loops and bundles take it in lanes. Its last o
 | nothing set | SSE2 for single numbers. Loops ask at run time for AVX2 |
 | `has_avx2` | no question at run time, and the AVX forms with three operands for all real numbers |
 | `is_arm64` | machine code for ARM64 instead of x86-64 |
-| `has_fma` | `x*y + z`, `x*y - z` and `z - x*y` with one rounding, in single numbers and in vectors |
+| `has_fma` | `x*y + z`, `x*y - z` and `z - x*y` with one rounding, a sum or difference if `y` is -1, in single numbers and in vectors |
 
 `has_fma` changes the last digits of results, so a front end sets it only if its options allow that.
 
