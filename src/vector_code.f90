@@ -515,37 +515,61 @@ contains
     end do
   end subroutine write_round
 
-  ! Each operation once for this round and once for the next. wide and other have their results
+  ! Each operation once for this round and once for the next. wide and other have their results. Of two stores that go together
+  ! the second one writes both, round by round, so that each round has its two parts side by side
   subroutine write_two_rounds(b, h)
     integer, intent(in) :: b, h
-    integer :: v, w, k, x
-    integer(int64) :: distance
+    integer :: v, w, k
+    v = first_of(h)
+    do while (v > 0)
+      if (code_of(v) == o_store) wide(v) = 0
+      v = next_of(v)
+    end do
     v = first_of(h)
     do while (v > 0)
       call grow(other, v)
       if (code_of(v) /= c_phi .and. (role_of(v, h) == r_linear .or. role_of(v, h) == r_strided)) then
         w = scalar(v, b, h)
       else if (role_of(v, h) == r_vector) then
-        do k = 0, 1
-          distance = 0
-          if ((code_of(v) == o_load .or. code_of(v) == o_store) .and. role_of(x_of(v), h) == r_linear) then
-            x = scalar((x_of(v)), b, h)
-            distance = k*stride(x_of(v))
+        w = 0
+        if (code_of(v) == o_store) w = partner_of(v)
+        if (w > 0) then
+          if (wide(w) == 0) then
+            wide(v) = v                                ! the second one writes both
           else
-            x = in_round(k, (x_of(v)), b, h)
+            do k = 0, 1
+              call write_in_round(k, w, b, h)
+              call write_in_round(k, v, b, h)
+            end do
           end if
-          w = in_round(k, (y_of(v)), b, h)
-          w = make_value(code_of(v), type_of(v), x, w, n_of(v) + distance)
-          a_of(w) = a_of(v)
-          fact_of(w) = fact_of(v)
-          call link_last(b, w)
-          if (k == 0) wide(v) = w
-          if (k == 1) other(v) = w
-        end do
+        else
+          call write_in_round(0, v, b, h)
+          call write_in_round(1, v, b, h)
+        end if
       end if
       v = next_of(v)
     end do
   end subroutine write_two_rounds
+
+  subroutine write_in_round(k, v, b, h)
+    integer, intent(in) :: k, v, b, h
+    integer :: w, x
+    integer(int64) :: distance
+    distance = 0
+    if ((code_of(v) == o_load .or. code_of(v) == o_store) .and. role_of(x_of(v), h) == r_linear) then
+      x = scalar((x_of(v)), b, h)
+      distance = k*stride(x_of(v))
+    else
+      x = in_round(k, (x_of(v)), b, h)
+    end if
+    w = in_round(k, (y_of(v)), b, h)
+    w = make_value(code_of(v), type_of(v), x, w, n_of(v) + distance)
+    a_of(w) = a_of(v)
+    fact_of(w) = fact_of(v)
+    call link_last(b, w)
+    if (k == 0) wide(v) = w
+    if (k == 1) other(v) = w
+  end subroutine write_in_round
 
   function in_round(k, x, b, h) result(w)            ! operand x in this round or, with k = 1, in the next
     integer, intent(in) :: k, x, b, h
