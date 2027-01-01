@@ -13,7 +13,7 @@ module nv_code
   public :: write_nv_kernel, no_problem, too_many_values, first_parameter, threads_of_a_group
 
   integer, parameter :: no_problem = 0, too_many_values = -1
-  integer, parameter :: first_parameter = 16         ! its byte in table 0 of constants. Byte 0: the first round of this start
+  integer, parameter :: first_parameter = 16         ! its byte in table 0 of constants. Bytes 0, 4, 8: the first rounds of this start
   integer, parameter :: threads_of_a_group = 32
 
   ! What stands on the stack. e_register: a register, or two for 64 bits, and then n is still to be added. e_constant: n is its
@@ -44,6 +44,7 @@ module nv_code
     integer :: type, result                          ! value that both parts leave, and its register
   end type region
 
+  integer, parameter :: registers_of_the_card = 2, least_registers = 4                ! the card keeps two for itself
   integer, parameter :: most_registers = 253, last_predicate = 5, most_regions = 64, most_meetings = 16, nowhere = -1
   integer(int64), parameter :: largest_offset = 8388607, minus_zero = ishft(1_int64, 31)
   integer, parameter :: and_table = 192, or_table = 252, xor_table = 60
@@ -84,7 +85,7 @@ contains
     only_looks = .false.
     call read_operations(list, first, last, problem)
     if (problem /= no_problem) return
-    registers = register_count
+    registers = max(least_registers, register_count + registers_of_the_card)
     call write_bytes(code)
   end subroutine write_nv_kernel
 
@@ -317,9 +318,13 @@ contains
 
   subroutine push_group(direction)
     integer, intent(in) :: direction
-    integer :: to
+    integer :: to, start
     call take(1, to)
+    call take(1, start)
     call add(special_number(to, s_group + direction))
+    call add(load_constant(start, 0, 4*direction, 4))
+    call add(whole_sum(to, register(to), register(start), register(no_register)))
+    call give_back(1, start)
     call push_new(t_i32, to)
   end subroutine push_group
 
