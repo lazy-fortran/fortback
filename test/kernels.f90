@@ -1,11 +1,14 @@
 ! Runs the machine code of the kernels in test/kernels in the interpreters for Intel and NVIDIA and compares every bit with the
 ! same loop in Fortran. 29 rounds: for Intel three threads with eight lanes and one with five, where the memory behind must stay
 ! as it is, for NVIDIA 29 threads.
+!
+! If the variable FORTBACK_KERNELS names a folder, the kernels for NVIDIA go there with their constants and the memory before and
+! after, for a program that runs them on a card, such as calculate_blackwell of fortgpu.
 program test_kernels
-  use, intrinsic :: iso_fortran_env, only: int32, int64, real32
+  use, intrinsic :: iso_fortran_env, only: int8, int32, int64, real32
   use eu_machine, only: run_thread, memory, memory_start
   use nv_machine, only: run_nv_thread => run_thread, nv_memory => memory, problem
-  use translated_files, only: kernel_code, nv_kernel_code, nv_problem
+  use translated_files, only: kernel_code, translate_for_nvidia, nv_problem
   implicit none
   integer, parameter :: rounds = 29, groups = 4, room = 40
   integer(int32), parameter :: untouched = 1234567
@@ -195,21 +198,45 @@ contains
     integer, intent(in) :: row
     integer(int64), allocatable :: code(:)
     integer(int32) :: table(4 + 2*size(parameters))
-    integer :: thread
+    character(len=40) :: sizes
+    character(len=:), allocatable :: bytes
+    integer :: thread, registers
     integer, parameter :: start = 3                  ! the first rounds come from another start
-    code = transfer(nv_kernel_code('test/kernels/' // name // '.ir'), code)
+    call translate_for_nvidia('test/kernels/' // name // '.ir', bytes, registers)
+    code = transfer(bytes, code)
     table = -1
+    table(2:3) = [1, 0]
     table(5:) = transfer(parameters, table)
     nv_memory = memory
     do thread = rounds - 1, 0, -1
       table(1) = merge(start, 0, thread >= start)
-      call run_nv_thread(code, table, mod(thread - table(1), 32), [(thread - table(1))/32, row, 0])
+      call run_nv_thread(code, table, mod(thread - table(1), 32), [(thread - table(1))/32, row - 1, 0])
       if (problem == '') cycle
       print '(a,a,i0,a,a)', name, ' round ', thread, ' on NVIDIA: ', problem
       stop 1
     end do
+    table(1:2) = [0, row]
+    call keep(name, '.nv', transfer(bytes, memory))
+    call keep(name, '.table', transfer(table, memory))
+    call keep(name, '.before', memory)
+    call keep(name, '.expected', nv_memory)
+    write (sizes, '(i0,1x,i0,a)') registers, rounds, new_line('a')
+    call keep(name, '.sizes', transfer(trim(sizes), memory, len_trim(sizes)))
     memory = nv_memory
   end subroutine run_nvidia
+
+  subroutine keep(name, kind, bytes)
+    character(len=*), intent(in) :: name, kind
+    integer(int8), intent(in) :: bytes(:)
+    character(len=300) :: folder
+    integer :: length, file
+    call get_environment_variable('FORTBACK_KERNELS', folder, length)
+    if (length == 0) return
+    open (newunit=file, file=trim(folder) // '/' // name // kind, access='stream', form='unformatted', status='replace', &
+          action='write')
+    write (file) bytes
+    close (file)
+  end subroutine keep
 
   subroutine compare(name, array, expected)
     character(len=*), intent(in) :: name

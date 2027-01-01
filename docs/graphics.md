@@ -102,7 +102,7 @@ Its last part writes a number into memory: this is the completion, without help 
 |---|---|---|
 | N1 encoder for the instructions of the kernels in `test/kernels`. **Done** | `nvdisasm` reads each one as it was meant | no |
 | N2 registers, barriers, clocks with a margin. **Done**, [nv.md](nv.md) | the small machine, which counts clocks, gives the bits of Fortran | no |
-| N3 QMD and queue, submitted through NVIDIA's module on Linux | **the sum of two arrays is right on the RTX 5060 Ti** | yes |
+| N3 QMD and queue, submitted through fortgpu on Linux. **Done** | **the sum of two arrays is right on the RTX 5060 Ti** | yes |
 | N4 clocks measured and lowered | 1,000,000 runs with random data without an error. Speed as in G4 | yes |
 | N5 shaders: inputs from the stage before, derivatives, images with samplers, `discard`, outputs | a set of 20 shaders gives the pictures of Mesa within one level for each colour | yes |
 | N6 the driver starts the card in FortOS | the same kernel natively | yes |
