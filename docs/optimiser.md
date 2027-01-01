@@ -18,7 +18,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `tail_calls.f90` | a procedure that calls itself and then only returns begins again with a jump |
 | `temporaries.f90` | small memory for the length of a statement becomes a local variable |
 | `loops.f90` | loops of up to 16 rounds are written out if what stays of them is short, unless they call elementary functions and fill whole lanes, equal calculations and loads stand in front of the loop, counters have the width of addresses |
-| `fixed_conditions.f90` | a condition that stays the same during a loop is asked once in front, and each answer gets its own copy of the loop. So does the question whether the elements of the arrays in a nest of loops follow each other without gaps |
+| `fixed_conditions.f90` | a condition that stays the same during a loop is asked once in front, and each answer gets its own copy of the loop. So does the question whether the elements of the arrays in a nest of loops follow each other without gaps, and in a single loop for the elements that a short loop within it has left side by side |
 | `places.f90` | a variable whose address is known elsewhere is a value during a loop, loaded in front and stored on each way out. Calls in the loop must not reach it |
 | `addresses.f90` | the parts of an address that stay the same in a loop are added up in front of it |
 | `strides.f90` | counter times a distance becomes a counter of its own if no address can multiply by this number |
