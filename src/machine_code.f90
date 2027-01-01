@@ -1913,7 +1913,7 @@ contains
     end if
   end subroutine search_case
 
-  ! A jump into a list of jumps with 8 bytes each. Processors predict it better than several comparisons
+  ! A jump by a list of distances. Processors predict it better than several comparisons
   subroutine write_jumps(first, last, r, none)
     integer, intent(in) :: first, last, r, none
     integer(int64) :: n
@@ -1924,18 +1924,19 @@ contains
     call with_number(0, 1, 7, rax, case_number(last) - case_number(first))
     call jump_on(7, none)
     call put_label('48 8d 0d >', list)               ! lea rcx, [rip + distance]
-    call line('48 8d 0c c1')                         ! lea rcx, [rcx + 8*rax]
-    call line('ff e1')                               ! jmp rcx
+    call line('48 8d 4c 81 04')                      ! lea rcx, [rcx + 4*rax + 4]
+    call line('48 63 41 fc')                         ! movsxd rax, [rcx - 4]
+    call line('48 01 c8')                            ! add rax, rcx
+    call line('ff e0')                               ! jmp rax
     call put_label(':', list)
     i = first
     do n = case_number(first), case_number(last)
       if (case_number(i) == n) then
-        call jump_to((case_to(i)))
+        call put_label('>', block_labels + goal(case_to(i)))                 ! from the end of these 4 bytes
         i = i + 1
       else
-        call jump_to(none)
+        call put_label('>', block_labels + goal(none))
       end if
-      call line('0f 1f 00')
     end do
   end subroutine write_jumps
 
