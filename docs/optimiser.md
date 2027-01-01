@@ -14,7 +14,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `promotion.f90` | local variables, their components and parameters become values if their address only serves to load and store |
 | `simplify.f90` | constants, sums with the number at the end, equal values and loads once, division by constants as multiplication, unused values gone |
 | `memory.f90` | which stores a load can see, by address and by `object`. Stores that a later one overwrites are gone |
-| `branches.f90` | behind a branch its condition is a constant, a jump over a known condition leads directly to its target, a choice between two whole numbers or between two loads from one object needs no jump, on x86-64 also the smaller or larger one of two real numbers, on ARM64 any of two. If one of them is what the round before has left, the jump stays, because a guess lets the next round begin earlier. If the program has just used the object, both loads take place and the condition chooses between the numbers, otherwise between the addresses |
+| `branches.f90` | behind a branch its condition is a constant, a jump over a known condition leads directly to its target, stores to the same place at the end of all ways to a block become one, a choice between two whole numbers or between two loads from one object needs no jump, on x86-64 also the smaller or larger one of two real numbers, on ARM64 any of two. If one of them is what the round before has left, the jump stays, because a guess lets the next round begin earlier. If the program has just used the object, both loads take place and the condition chooses between the numbers, otherwise between the addresses |
 | `temporaries.f90` | small memory for the length of a statement becomes a local variable |
 | `loops.f90` | loops of up to 16 rounds are written out if what stays of them is short, equal calculations and loads stand in front of the loop, counters have the width of addresses |
 | `fixed_conditions.f90` | a condition that stays the same during a loop is asked once in front, and each answer gets its own copy of the loop. So does the question whether the elements of the arrays in a nest of loops follow each other without gaps |
@@ -96,7 +96,8 @@ If each register has a value there, it takes that of a value which the loop neit
 memory in front of the loop and comes back on each way out. Each of these ways must lead to a block that only the loop reaches.
 
 An innermost loop on x86-64 that would cross a border of 64 bytes begins at such a border if it then lies in fewer blocks of 64 bytes. The
-assembler of the front end finds the place between the lines `.loop` and `.again`.
+assembler of the front end finds the place between the lines `.loop` and `.again`. On ARM64 an innermost loop begins at a multiple of 16 bytes.
+On an M3 this takes a quarter of the time from a program with short loops, and 32 or 64 bytes bring no more.
 
 Blocks of memory from 256 bytes on move with 64 bytes at once if the procedure allows `vectors` and the processor has AVX2, to
 addresses that are multiples of 32.

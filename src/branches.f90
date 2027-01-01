@@ -1,12 +1,13 @@
 ! Branches that need no jump: a condition already known here or on one of the ways, and values chosen by a condition.
 module branches
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_is_real, type_bytes, t_i32, t_i64, t_f32, t_f64, o_constant, o_load, o_add, o_local, o_parameter, &
-                o_divide, o_remainder, o_multiply, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal
-  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, next_of, same_as, operand, &
+  use ir, only: type_is_real, type_bytes, t_i32, t_i64, t_f32, t_f64, o_constant, o_load, o_store, o_add, o_local, &
+                o_parameter, o_divide, o_remainder, o_multiply, o_equal, o_not_equal, o_less, o_less_equal, &
+                o_greater, o_greater_equal
+  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, next_of, before_of, block_of, same_as, operand, &
                     operand_from, first_of, last_of, end_kind, end_value, to_1, to_2, has_list, make_value, link_last, unlink, &
                     is_pure, is_constant, grow, c_phi, c_bits, c_select, e_jump, e_branch, order, link_first, a_of, &
-                    index_of, lanes_of, final_value, fact_of
+                    index_of, scale_of, lanes_of, final_value, fact_of, link_before, new_operands
   use edges, only: sequence, reached_count, before_first, before_count, before, dominates, comes_before, replace_successor, &
                    add_from, add_edge, above
   use loops, only: is_in_used_object
@@ -17,8 +18,9 @@ module branches
 
   integer, allocatable :: uses(:)
   logical :: are_counted
-  !$omp threadprivate(uses, are_counted)
-  integer, parameter :: most_moved = 2, most_chosen = 2
+  !$omp threadprivate(uses, are_counted, store_of)
+  integer, parameter :: most_moved = 4, most_chosen = 2, most_ways = 8, deepest_tree = 8
+  integer :: store_of(most_ways)
 
 contains
 
@@ -36,6 +38,9 @@ contains
       call pass_known(sequence(i), is_changed)
     end do
     if (is_changed) return
+    do i = 1, reached_count
+      call join_stores(sequence(i), is_changed)
+    end do
     do i = 1, reached_count
       if (end_kind(sequence(i)) /= e_branch) cycle
       call choose_values(sequence(i), is_changed)
@@ -185,6 +190,110 @@ contains
     end do
   end subroutine pass_known
 
+  ! Each way to b ends with a store to the same place: one store in b, and a phi takes what it stores
+  subroutine join_stores(b, is_changed)
+    integer, intent(in) :: b
+    logical, intent(inout) :: is_changed
+    integer :: k, p, v, w, count, first, place, x, y, z
+    count = before_count(b)
+    if (count < 2 .or. count > most_ways) return
+    do k = 1, count
+      p = before(before_first(b) + k - 1)
+      if (end_kind(p) /= e_jump .or. dominates(b, p)) return
+      v = last_store(p)
+      if (v == 0) return
+      if (k == 1) first = v
+      if (type_of(v) /= type_of(first) .or. n_of(v) /= n_of(first) .or. scale_of(v) /= scale_of(first)) return
+      if (type_of(final_value(y_of(v))) /= type_of(final_value(y_of(first)))) return
+      if (.not. is_same_tree((x_of(v)), (x_of(first)), 1)) return
+      if (.not. is_same_tree((index_of(v)), (index_of(first)), 1)) return
+      store_of(k) = v
+    end do
+    place = first_of(b)
+    do while (place > 0)
+      if (code_of(place) /= c_phi) exit
+      place = next_of(place)
+    end do
+    x = tree_at((x_of(first)), b, place)
+    z = tree_at((index_of(first)), b, place)
+    y = new_operands(count)
+    do k = 1, count
+      w = final_value(y_of(store_of(k)))
+      operand(y + k - 1) = w
+      operand_from(y + k - 1) = before(before_first(b) + k - 1)
+    end do
+    y = make_value(c_phi, type_of(final_value(y_of(first))), y, count, 0_int64)
+    call link_first(b, y)
+    w = make_value(o_store, (type_of(first)), x, y, (n_of(first)))
+    index_of(w) = z
+    scale_of(w) = scale_of(first)
+    a_of(w) = a_of(first)
+    fact_of(w) = fact_of(first)
+    call link_at(w, b, place)
+    do k = 1, count
+      call unlink((store_of(k)))
+    end do
+    is_changed = .true.
+  end subroutine join_stores
+
+  function last_store(p) result(v)                   ! only calculations follow. 0: none
+    integer, intent(in) :: p
+    integer :: v
+    v = last_of(p)
+    do while (v > 0)
+      if (code_of(v) == o_store) exit
+      if (.not. is_pure(code_of(v))) then
+        v = 0
+        return
+      end if
+      v = before_of(v)
+    end do
+    if (v == 0) return
+    if (lanes_of(v) /= 0 .or. z_of(v) /= 0) v = 0
+  end function last_store
+
+  recursive function is_same_tree(a, b, depth) result(answer)            ! the same calculation from the same values
+    integer, intent(in) :: a, b, depth
+    logical :: answer
+    integer :: v, w
+    v = 0
+    w = 0
+    if (a > 0) v = final_value(a)
+    if (b > 0) w = final_value(b)
+    answer = v == w
+    if (answer .or. v == 0 .or. w == 0 .or. depth > deepest_tree) return
+    if (code_of(v) /= code_of(w) .or. type_of(v) /= type_of(w) .or. n_of(v) /= n_of(w) .or. a_of(v) /= a_of(w)) return
+    if (lanes_of(v) /= 0 .or. lanes_of(w) /= 0) return
+    if (.not. is_pure(code_of(v))) return
+    answer = is_same_tree((x_of(v)), (x_of(w)), depth + 1)
+    if (answer) answer = is_same_tree((y_of(v)), (y_of(w)), depth + 1)
+    if (answer) answer = is_same_tree((z_of(v)), (z_of(w)), depth + 1)
+  end function is_same_tree
+
+  recursive function tree_at(a, b, place) result(w)            ! a in front of place in block b
+    integer, intent(in) :: a, b, place
+    integer :: w, v, x, y, z
+    w = 0
+    if (a == 0) return
+    v = final_value(a)
+    w = v
+    if (block_of(v) /= b .and. dominates((block_of(v)), b)) return
+    x = tree_at((x_of(v)), b, place)
+    y = tree_at((y_of(v)), b, place)
+    z = tree_at((z_of(v)), b, place)
+    w = make_value((code_of(v)), (type_of(v)), x, y, (n_of(v)))
+    z_of(w) = z
+    a_of(w) = a_of(v)
+    fact_of(w) = fact_of(v)
+    call link_at(w, b, place)
+  end function tree_at
+
+  subroutine link_at(v, b, place)                    ! place: 0 for the end of b
+    integer, intent(in) :: v, b, place
+    if (place == 0) call link_last(b, v)
+    if (place > 0) call link_before(v, place)
+  end subroutine link_at
+
   ! if (c) x = y without anything else: both values are calculated and one of them is chosen
   subroutine choose_values(b, is_changed)
     integer, intent(in) :: b
@@ -202,7 +311,7 @@ contains
     if (behind == 0 .or. behind == b) return
     if (.not. is_way(first, b) .and. first /= behind) return
     if (.not. is_way(second, b) .and. second /= behind) return
-    if (first == behind .and. second == behind .or. before_count(behind) /= 2) return
+    if (first == behind .and. second == behind .or. before_count(behind) < 2) return
     count = 0
     v = first_of(behind)
     do while (v > 0)
@@ -227,8 +336,12 @@ contains
       w = make_value(c_select, type_of(v), one, other, 0_int64)
       z_of(w) = end_value(b)
       call link_last(b, w)
-      same_as(v) = w
-      call unlink(v)
+      if (y_of(v) > 2) then
+        call take_way(v, b, first, second, behind, w)
+      else
+        same_as(v) = w
+        call unlink(v)
+      end if
       v = next
     end do
     end_kind(b) = e_jump
@@ -251,6 +364,23 @@ contains
         other = final_value(operand(k))
     end do
   end subroutine find_ways
+
+  subroutine take_way(v, b, first, second, behind, w)          ! one operand of the phi v from b in place of two
+    integer, intent(in) :: v, b, first, second, behind, w
+    integer :: k, from, count, old
+    old = x_of(v)
+    count = 0
+    do k = old, old + y_of(v) - 1
+      from = operand_from(k)
+      if (from == b .or. from == first .and. first /= behind .or. from == second .and. second /= behind) cycle
+      operand(old + count) = operand(k)
+      operand_from(old + count) = from
+      count = count + 1
+    end do
+    operand(old + count) = w
+    operand_from(old + count) = b
+    y_of(v) = count + 1
+  end subroutine take_way
 
   ! x is what v was in the round before: a guess of the branch lets the next round begin at once, a choice has to wait
   function comes_from(x, v) result(answer)

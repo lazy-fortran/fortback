@@ -14,11 +14,12 @@ module arm64_code
                     frame_bytes, class_of, is_constant, grow, grow_long, values_count, &
                     c_fused, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return, &
                     lanes_of, c_splat, c_reduce, c_quiet, c_pair, c_lane, c_swap, c_wide_call, c_second, c_rare
-  use code_layout, only: goal, find_goals, following, needs_frame, known_zeros, power_of, list_moves, next_move, drop_move, &
+  use code_layout, only: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, list_moves, next_move, &
+                        drop_move, &
                          move_to, move_from, move_value, move_class, way_none, way_ring, way_made
   use registers, only: register_of, slot_of, slots, has_wide_slots, is_folded, is_made_again, needs_place, is_used, &
                        enter_block, leave_block, list_stays, stay_now, stay_register, loads_at, stores_at
-  use edges, only: loop_depth
+  use edges, only: loop_depth, loop_head
   use processor, only: holds_reals, first_slot
   use a2_lines, only: a2_text, line, put_label, labels, is_empty, distance_behind_data, makes_object, open_aside, close_aside, &
                       put_asides
@@ -80,7 +81,7 @@ contains
 
   subroutine write_arm64_code(table)
     type(name_table), intent(in) :: table
-    integer :: i, b, v
+    integer :: i, b, v, last
     numbers = 0
     is_near = makes_object .and. values_count < 15000
     first_bytes = 0
@@ -97,9 +98,14 @@ contains
     block_labels = labels
     labels = labels + block_count
     call find_goals()
+    last = 0
     do i = 1, order_count
       b = order(i)
       if (goal(b) /= b .and. i > 1) cycle
+      if (makes_object .and. loop_head(b) == b) then
+        last = end_of_loop(i)
+        if (last > 0) call line('.loop')
+      end if
       call put_label(':', block_labels + b)
       call write_stays(b, .true.)
       call enter_block(b)
@@ -110,6 +116,7 @@ contains
       end do
       call write_end(b, following(i), table)
       call leave_block(b)
+      if (i == last) call line('.again')
     end do
     call put_asides()
     call write_numbers()
