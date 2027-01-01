@@ -6,8 +6,9 @@ module vector_loops
                 o_greater_equal, o_greater, o_less, o_less_equal, o_convert, o_square_root, o_negate, o_call
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, &
                     first_of, end_value, to_1, has_list, is_constant, grow, grow_long, c_phi, c_select, c_bits, c_rare, &
-                    wide_form, m_pure, is_distant
+                    wide_form, m_pure, is_distant, fact_of
   use edges, only: sequence, reached_count
+  use memory, only: are_distinct
   use processor, only: has_free_sums
   implicit none
   private
@@ -286,8 +287,8 @@ contains
     answer = step == -8 .or. abs(step) >= 16 .and. iand(step, 7_int64) == 0
   end function is_spread
 
-  ! Two loads or stores whose places are 8 bytes apart, as the parts of complex numbers, and do not meet in other rounds, go together.
-  ! No store may stand between two loads, and nothing that uses memory between two stores
+  ! Two loads or stores whose places are 8 bytes apart, as the parts of complex numbers, and do not meet in other rounds, go together,
+  ! loads at the first one and stores at the second one. What stands between them must use other memory in every round
   subroutine find_partners(h)
     integer, intent(in) :: h
     integer :: v, w
@@ -301,15 +302,14 @@ contains
       if (is_spread(v, h) .and. partner_of(v) == 0) then
         w = next_of(v)
         do while (w > 0)
-          if (code_of(w) == o_load .or. code_of(w) == o_store) then
-            if (partner_of(w) == 0) then
-              if (are_partners(v, w, h)) then
+          if ((code_of(w) == o_load .or. code_of(w) == o_store) .and. partner_of(w) == 0) then
+            if (are_partners(v, w, h)) then
+              if (can_meet(v, w, h)) then
                 partner_of(v) = w
                 partner_of(w) = v
-                exit
               end if
+              exit
             end if
-            if (code_of(w) == o_store .or. code_of(v) == o_store) exit
           end if
           w = next_of(w)
         end do
@@ -317,6 +317,40 @@ contains
       v = next_of(v)
     end do
   end subroutine find_partners
+
+  function can_meet(v, w, h) result(answer)          ! the load w can go up to v, or the store v down to w
+    integer, intent(in) :: v, w, h
+    logical :: answer
+    integer :: i, moved
+    answer = .false.
+    moved = w
+    if (code_of(v) == o_store) moved = v
+    i = next_of(v)
+    do while (i /= w)
+      if (code_of(i) == o_store .or. (code_of(i) == o_load .and. code_of(v) == o_store)) then
+        if (.not. are_separate(i, moved, h)) return
+      end if
+      i = next_of(i)
+    end do
+    answer = .true.
+  end function can_meet
+
+  function are_separate(v, w, h) result(answer)      ! equal steps from the same beginning never lead to the same place
+    integer, intent(in) :: v, w, h
+    logical :: answer
+    integer(int64) :: step, gap
+    answer = .false.
+    if (are_distinct((fact_of(v)), (fact_of(w)), h)) then
+      answer = .true.
+      return
+    end if
+    if (x_of(v) /= x_of(w) .or. .not. is_spread(v, h) .or. .not. is_spread(w, h)) return
+    step = abs(known_step(v))
+    if (step == 0) return
+    gap = mod(abs(n_of(v) - n_of(w)), step)
+    answer = gap >= type_bytes(type_of(v)) .and. gap >= type_bytes(type_of(w)) .and. &
+             step - gap >= type_bytes(type_of(v)) .and. step - gap >= type_bytes(type_of(w))
+  end function are_separate
 
   function are_partners(v, w, h) result(answer)
     integer, intent(in) :: v, w, h
