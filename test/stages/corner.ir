@@ -11,6 +11,8 @@ convert i64 u64
 add u64
 load f32
 parameter 1
+constant u64 4
+add u64
 load f32
 multiply f32
 input f32 1
