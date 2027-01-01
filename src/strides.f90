@@ -34,13 +34,18 @@ contains
         v = next
       end do
     end do
+    do i = 1, reached_count
+      h = sequence(i)
+      if (loop_head(h) /= h) cycle
+      if (front_of(h) > 0) call share_factor(h, is_changed)
+    end do
   end subroutine count_in_strides
 
   subroutine give_counter(v, h, with_constants, is_changed)
     integer, intent(in) :: v, h
     logical, intent(in) :: with_constants
     logical, intent(inout) :: is_changed
-    integer :: x, y, k, start, step, by, first, first_by, new_by, w, back, new, type
+    integer :: x, y, k, start, step, by, back
     x = x_of(v)
     y = y_of(v)
     if (code_of(x) /= c_phi) then
@@ -60,9 +65,17 @@ contains
     if (final_value(x_of(step)) /= x) return
     by = final_value(y_of(step))
     if (.not. is_outside(by, h)) return
-    if (is_constant(by) .and. is_constant(y)) then
+    if (is_constant(y)) then
+      if (.not. is_constant(by)) return              ! see share_factor
       if (.not. with_constants .or. abs(n_of(y)) <= 8 .or. .not. is_short(n_of(y)*n_of(by))) return
     end if
+    call make_counter(v, y, h, start, step, by, back)
+    is_changed = .true.
+  end subroutine give_counter
+
+  subroutine make_counter(v, y, h, start, step, by, back)        ! step: what follows the counter in the block back
+    integer, intent(in) :: v, y, h, start, step, by, back
+    integer :: first, first_by, new_by, k, w, new, type
     type = type_of(v)
     first = make_value(o_multiply, type, start, in_front(y, type, h), 0_int64)
     call link_last(front_of(h), first)
@@ -80,8 +93,103 @@ contains
     call link_first(h, w)
     same_as(v) = w
     call unlink(v)
-    is_changed = .true.
-  end subroutine give_counter
+  end subroutine make_counter
+
+  function is_multiple(v, p) result(answer)
+    integer, intent(in) :: v, p
+    logical :: answer
+    answer = .false.
+    if (code_of(v) /= o_multiply .or. lanes_of(v) /= 0) return
+    answer = final_value(x_of(v)) == p .and. is_constant(final_value(y_of(v)))
+  end function is_multiple
+
+  function common_factor(p, h) result(factor)
+    integer, intent(in) :: p, h
+    integer(int64) :: factor, other, rest
+    integer :: i, v
+    factor = 0
+    do i = 1, reached_count
+      if (loop_head(sequence(i)) /= h) cycle
+      v = first_of(sequence(i))
+      do while (v > 0)
+        if (is_multiple(v, p)) then
+          other = abs(n_of(final_value(y_of(v))))
+          do while (other /= 0)
+            rest = mod(factor, other)
+            factor = other
+            other = rest
+          end do
+        end if
+        v = next_of(v)
+      end do
+    end do
+  end function common_factor
+
+  ! The constants by which a counter with a step from run time is multiplied have a common factor, such as the bytes of an element in
+  ! w(k*n), w(2*k*n), w(3*k*n). One counter with this factor serves all, if no address can multiply by it
+  subroutine share_factor(h, is_changed)
+    integer, intent(in) :: h
+    logical, intent(inout) :: is_changed
+    integer :: p, next, v, k, step, by, w, back, start
+    integer(int64) :: factor
+    p = first_of(h)
+    do while (p > 0)
+      next = next_of(p)
+      if (code_of(p) /= c_phi) return
+      if ((type_of(p) == t_i64 .or. type_of(p) == t_u64) .and. y_of(p) == 2) then
+        k = x_of(p)
+        if (operand_from(k) /= front_of(h)) k = k + 1
+        start = final_value(operand(k))
+        k = 2*x_of(p) + 1 - k
+        back = operand_from(k)
+        step = final_value(operand(k))
+        by = 0
+        if (code_of(step) == o_add) then
+          if (final_value(x_of(step)) == p) by = final_value(y_of(step))
+        end if
+        factor = 0
+        if (by > 0) then
+          if (is_outside(by, h) .and. .not. is_constant(by)) factor = common_factor(p, h)
+        end if
+        if (factor > 8) then
+          w = make_value(o_constant, (type_of(p)), 0, 0, factor)
+          call link_before(w, step)
+          v = make_value(o_multiply, (type_of(p)), p, w, 0_int64)
+          call link_before(v, step)
+          call make_counter(v, w, h, start, step, by, back)
+          call divide_factors(p, (same_as(v)), factor, h)
+          is_changed = .true.
+        end if
+      end if
+      p = next
+    end do
+  end subroutine share_factor
+
+  subroutine divide_factors(p, w, factor, h)         ! w = p*factor
+    integer, intent(in) :: p, w, h
+    integer(int64), intent(in) :: factor
+    integer :: i, v, next, c
+    do i = 1, reached_count
+      if (loop_head(sequence(i)) /= h) cycle
+      v = first_of(sequence(i))
+      do while (v > 0)
+        next = next_of(v)
+        if (is_multiple(v, p)) then
+          c = final_value(y_of(v))
+          if (n_of(c) == factor) then
+            same_as(v) = w
+            call unlink(v)
+          else
+            c = make_value(o_constant, (type_of(v)), 0, 0, n_of(c)/factor)
+            call link_before(c, v)
+            x_of(v) = w
+            y_of(v) = c
+          end if
+        end if
+        v = next
+      end do
+    end do
+  end subroutine divide_factors
 
   function in_front(x, type, h) result(w)            ! constants stand in the block that needs them
     integer, intent(in) :: x, type, h

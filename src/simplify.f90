@@ -9,7 +9,7 @@ module simplify
   use values, only: values_count, block_count, code_of, type_of, x_of, y_of, z_of, index_of, n_of, a_of, block_of, next_of, &
                     same_as, operand, first_of, end_kind, end_value, to_1, to_2, final_value, make_value, link_before, link_first, &
                     order, unlink, grow, has_list, has_effect, is_pure, is_commutative, is_constant, is_short, resolve, &
-                    only_variable_at, lanes_of, m_pure, c_phi, c_bits, c_select, c_rare, e_jump, e_branch, is_fused
+                    only_variable_at, lanes_of, m_pure, c_phi, c_bits, c_select, c_rare, e_jump, e_branch, is_fused, c_splat
   use edges, only: sequence, reached_count, dominates
   use fixed_data, only: find_fixed_number
   use processor, only: inverts_divisors
@@ -472,6 +472,38 @@ contains
     if (type == t_f32) bits = 1065353216
   end function one_of
 
+  ! x + (-y) = x - y and x - (-y) = x + y, with the same rounding. Only in lanes: a single -y often has x + (-y) and x - (-y) behind it
+  ! and is one of two parts that bundles.f90 joins
+  recursive function without_negative(v) result(w)
+    integer, intent(in) :: v
+    integer :: w, x, y, other
+    w = v
+    x = x_of(v)
+    y = y_of(v)
+    if (n_of(v) == is_fused) return
+    other = o_subtract
+    if (code_of(v) == o_subtract) other = o_add
+    if (is_negative(y)) then
+      w = build(other, (type_of(v)), x, y_of(y), (n_of(v)), 0, v)
+    else if (is_negative(x) .and. code_of(v) == o_add) then
+      w = build(o_subtract, (type_of(v)), y, y_of(x), (n_of(v)), 0, v)
+    end if
+  end function without_negative
+
+  function is_negative(v) result(answer)             ! -0 - x
+    integer, intent(in) :: v
+    logical :: answer
+    integer :: x
+    answer = .false.
+    if (code_of(v) /= o_subtract .or. lanes_of(v) == 0) return
+    x = x_of(v)
+    if (code_of(x) /= c_splat) return
+    x = x_of(x)
+    if (code_of(x) /= o_constant) return
+    if (type_of(x) == t_f64) answer = n_of(x) == ishft(1_int64, 63)
+    if (type_of(x) == t_f32) answer = n_of(x) == 2147483648_int64
+  end function is_negative
+
   recursive function simpler_real(v) result(w)
     integer, intent(in) :: v
     integer :: w, k, code, type
@@ -484,6 +516,10 @@ contains
       if (is_constant(x_of(v)) .and. type == t_f64) w = build_constant(type, ieor(n_of(x_of(v)), ishft(1_int64, 63)), v)
       if (is_constant(x_of(v)) .and. type == t_f32) w = build_constant(type, ieor(n_of(x_of(v)), 2147483648_int64), v)
       return
+    end if
+    if (lanes_of(v) > 0 .and. (code == o_add .or. code == o_subtract)) then
+      w = without_negative(v)
+      if (w /= v) return
     end if
     if (is_constant(x_of(v)) .and. .not. is_constant(y_of(v)) .and. (code == o_multiply .or. code == o_add)) then
       k = x_of(v)                                    ! numbers stand second, so that equal operations look the same
@@ -723,6 +759,10 @@ contains
       w = build_constant(type, 0_int64, v)
       return
     end if
+    if (code_of(v) == o_subtract) then
+      w = without_common(v)
+      if (w /= v) return
+    end if
     if (code_of(x) == o_add) then
       if (is_constant(y_of(x)) .and. .not. is_constant(y)) then
         w = build(code_of(v), type, x_of(x), y, 0_int64, 0, v)
@@ -758,6 +798,26 @@ contains
       end if
     end if
   end function simpler_sum
+
+  recursive function without_common(v) result(w)     ! (p + x) - (p + y) = x - y, the distance of two places in one array
+    integer, intent(in) :: v
+    integer :: w, x, y, a, b, c, d
+    w = v
+    x = x_of(v)
+    y = y_of(v)
+    if (type_bytes(type_of(v)) /= 8 .or. code_of(x) /= o_add .or. is_constant(y)) return
+    a = x_of(x)
+    b = y_of(x)
+    if (a == y) w = b
+    if (b == y) w = a
+    if (w /= v .or. code_of(y) /= o_add) return
+    c = x_of(y)
+    d = y_of(y)
+    if (a == c) w = build(o_subtract, (type_of(v)), b, d, 0_int64, 0, v)
+    if (a == d .and. w == v) w = build(o_subtract, (type_of(v)), b, c, 0_int64, 0, v)
+    if (b == c .and. w == v) w = build(o_subtract, (type_of(v)), a, d, 0_int64, 0, v)
+    if (b == d .and. w == v) w = build(o_subtract, (type_of(v)), a, c, 0_int64, 0, v)
+  end function without_common
 
   function is_from_number(v) result(answer)          ! c - z with 64 bits. Shorter sums must not leave their range on the way
     integer, intent(in) :: v

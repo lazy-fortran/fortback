@@ -2,22 +2,23 @@
 ! numbers, a(n - i). See docs/optimiser.md.
 module vector_steps
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: o_load, o_store, o_call, o_add, o_subtract, o_multiply, o_divide, o_square_root, t_f64
+  use ir, only: o_load, o_store, o_call, o_add, o_subtract, o_multiply, o_divide, o_square_root, o_negate, t_f64
   use values, only: code_of, type_of, x_of, y_of, n_of, fact_of, lanes_of, next_of, first_of, make_value, link_last, c_pair, &
                     c_lane, c_swap, c_rare, c_phi
   use processor, only: is_arm64
-  use vector_loops, only: role_of, role, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, lane, stride, is_gathered, &
-                          is_spread, partner_of
+  use vector_loops, only: role_of, role, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, lane, is_gathered, &
+                          is_spread, partner_of, known_step
   use vector_lanes, only: together
   implicit none
   private
-  public :: has_steps, steps_pay, stays_together, keep_together, choose_order, round_of, load_steps, store_steps
+  public :: place_in_round, has_steps, steps_pay, stays_together, keep_together, choose_order, round_of, load_steps, store_steps
 
   ! The lanes of all values are those of the rounds 0, 2, 1, 3, as they come out of two registers with every second number
   logical :: is_crossed
   ! Two rounds stand side by side as single operations, and bundles.f90 joins them to registers with two complex numbers
   logical :: stays_together
-  !$omp threadprivate(is_crossed, stays_together)
+  integer :: place_in_round(4)                       ! the address of a load or store whose step is only known at run time
+  !$omp threadprivate(is_crossed, stays_together, place_in_round)
 
 contains
 
@@ -91,7 +92,7 @@ contains
           if (code_of(v) == o_multiply) then
             gain = gain - 3
             if (role_of(x_of(v), h) == r_fixed .or. role_of(y_of(v), h) == r_fixed) gain = gain + 2
-          else if (code_of(v) /= o_add .and. code_of(v) /= o_subtract) then
+          else if (code_of(v) /= o_add .and. code_of(v) /= o_subtract .and. code_of(v) /= o_negate) then
             return
           end if
         end if
@@ -121,7 +122,7 @@ contains
     integer, intent(in) :: v
     integer :: count
     integer(int64) :: step
-    step = stride(x_of(v))
+    step = known_step(v)
     if (abs(step) == 8) then
       count = 2
       if (together == 4) count = 3
@@ -129,6 +130,9 @@ contains
       count = 3
       if (partner_of(v) > 0) count = 2
       if (together == 4 .and. .not. is_crossed) count = count + 1
+    else if (partner_of(v) > 0) then
+      count = 2
+      if (together == 4) count = 4
     else
       count = 3
       if (together == 4) count = 7
@@ -147,8 +151,8 @@ contains
       if (role(v) == r_ordered) return
       if ((code_of(v) == o_load .or. code_of(v) == o_store) .and. role_of(v, h) == r_vector .and. .not. is_gathered(v, h)) then
         if (.not. is_spread(v, h)) return
-        if (stride(x_of(v)) == -8) return
-        if (stride(x_of(v)) == 16 .and. (code_of(v) == o_load .or. partner_of(v) > 0)) has_pairs = .true.
+        if (known_step(v) == -8) return
+        if (known_step(v) == 16 .and. (code_of(v) == o_load .or. partner_of(v) > 0)) has_pairs = .true.
       end if
       v = next_of(v)
     end do
@@ -188,9 +192,9 @@ contains
   subroutine load_steps(v, x, b, w, other)
     integer, intent(in) :: v, x, b
     integer, intent(out) :: w, other
-    integer :: partner, low, high, first, second, k, half, upper
+    integer :: partner, low, high, first, second, k, half, upper, rows(4)
     integer(int64) :: step
-    step = stride(x_of(v))
+    step = known_step(v)
     other = 0
     if (step == -8) then
       first = loaded(v, x, n_of(v) - 8*(together - 1), together, b)
@@ -212,12 +216,34 @@ contains
       if (low == v) return
       other = w
       w = high
+    else if (partner_of(v) > 0) then                 ! both parts of each round, then the rounds 0 and 2 beside 1 and 3
+      partner = partner_of(v)
+      low = v
+      if (n_of(partner) < n_of(v)) low = partner
+      do k = 1, 4
+        rows(k) = 0
+      end do
+      do k = 1, together
+        rows(k) = loaded_in(round_of(k - 1), low, x, 2, b)
+      end do
+      first = rows(1)
+      second = rows(2)
+      if (together == 4) then
+        first = lanes_made(b, c_pair, rows(1), rows(3), 0, 4)
+        second = lanes_made(b, c_pair, rows(2), rows(4), 0, 4)
+      end if
+      w = lanes_made(b, c_pair, first, second, 1, together)
+      other = lanes_made(b, c_pair, first, second, 2, together)
+      if (low == v) return
+      k = w
+      w = other
+      other = k
     else
       half = 0
       upper = 0
       do k = 0, together - 1, 2
-        first = loaded(v, x, n_of(v) + round_of(k)*step, 0, b)
-        second = loaded(v, x, n_of(v) + round_of(k + 1)*step, 0, b)
+        first = loaded_in(round_of(k), v, x, 0, b)
+        second = loaded_in(round_of(k + 1), v, x, 0, b)
         upper = lanes_made(b, c_pair, first, second, 0, 2)
         if (k == 0) half = upper
       end do
@@ -225,6 +251,24 @@ contains
       if (together == 4) w = lanes_made(b, c_pair, half, upper, 0, 4)
     end if
   end subroutine load_steps
+
+  ! x: the address in the first of the rounds, place: that of the round k, without n further bytes
+  subroutine go_to_round(k, v, x, place, n)
+    integer, intent(in) :: k, v, x
+    integer, intent(out) :: place
+    integer(int64), intent(out) :: n
+    place = x
+    n = k*known_step(v)
+    if (known_step(v) == 0) place = place_in_round(k + 1)
+  end subroutine go_to_round
+
+  function loaded_in(k, v, x, lanes, b) result(w)
+    integer, intent(in) :: k, v, x, lanes, b
+    integer :: w, place
+    integer(int64) :: n
+    call go_to_round(k, v, x, place, n)
+    w = loaded(v, place, n_of(v) + n, lanes, b)
+  end function loaded_in
 
   function loaded(v, x, n, lanes, b) result(w)
     integer, intent(in) :: v, x, lanes, b
@@ -241,7 +285,7 @@ contains
     integer, intent(in) :: v, x, y, with_partner, b
     integer :: partner, low, high, k, half, w
     integer(int64) :: step, n
-    step = stride(x_of(v))
+    step = known_step(v)
     if (step == -8) then
       w = turned(y, b)
       call store_at(v, x, n_of(v) - 8*(together - 1), w, b)
@@ -250,8 +294,12 @@ contains
     partner = partner_of(v)
     if (partner > 0) then
       n = min(n_of(v), n_of(partner))
-      low = in_order(y, b)
-      high = in_order(with_partner, b)
+      low = y
+      high = with_partner
+      if (step == 16) then
+        low = in_order(y, b)
+        high = in_order(with_partner, b)
+      end if
       if (n_of(partner) < n_of(v)) then
         w = low
         low = high
@@ -259,6 +307,15 @@ contains
       end if
       w = lanes_made(b, c_pair, low, high, 1, together)
       half = lanes_made(b, c_pair, low, high, 2, together)
+      if (step /= 16) then
+        do k = 0, together - 1                       ! in the order of the rounds
+          low = w
+          if (mod(round_of(k), 2) == 1) low = half
+          if (together == 4) low = lanes_made(b, c_lane, low, 0, round_of(k)/2, 2)
+          call store_in(k, v, x, min(n_of(v), n_of(partner)), low, b)
+        end do
+        return
+      end if
       call store_at(v, x, n, w, b)
       call store_at(v, x, n + 8*together, half, b)
       return
@@ -267,9 +324,18 @@ contains
     do k = 0, together - 1
       if (together == 4 .and. mod(k, 2) == 0) half = lanes_made(b, c_lane, y, 0, k/2, 2)
       w = lanes_made(b, c_lane, half, 0, mod(k, 2), 0)
-      call store_at(v, x, n_of(v) + round_of(k)*step, w, b)
+      call store_in(round_of(k), v, x, n_of(v), w, b)
     end do
   end subroutine store_steps
+
+  subroutine store_in(k, v, x, first, y, b)          ! first: the distance in the first of the rounds
+    integer, intent(in) :: k, v, x, y, b
+    integer(int64), intent(in) :: first
+    integer :: place
+    integer(int64) :: n
+    call go_to_round(k, v, x, place, n)
+    call store_at(v, place, first + n, y, b)
+  end subroutine store_in
 
   subroutine store_at(v, x, n, y, b)
     integer, intent(in) :: v, x, y, b

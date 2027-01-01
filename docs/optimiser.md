@@ -153,7 +153,13 @@ run time move by one element.
 - **Steps:** places of `f64` with a fixed step other than one element, as in `a(2*i)`, `a(n - i)` or the parts of complex numbers. For a step of two elements
   two loads are sorted into the even and the odd places, and a second load of the other places uses the same two. On x86-64 the
   lanes then hold the rounds 0, 2, 1, 3, which saves the exchange of the halves. Step -1 turns the lanes round, other steps take one load or store for
-  each lane. The loop has to need at most 0.7 times the instructions of single rounds, on ARM64 0.85 times.
+  each lane, or one for both parts of a complex number. A step only known at run time, as in `w(k*n)`, needs no question in front: each round has its own
+  address. A store with such a step must be distinct from all other accesses. The loop has to need at most 0.7 times the instructions of single
+  rounds, on ARM64 0.85 times.
+- **Counters with a step from run time:** `strides.f90` gives `w(k*n)`, `w(2*k*n)` and `w(3*k*n)` one counter that grows by `n` elements. In innermost loops
+  an index of 32 bits such as `k*n + 1` is calculated with 64 for this.
+- **In front of outer loops:** what stays the same around a loop with lanes moves out once more behind `make_vectors`, but no loads, because those of the
+  new loops have no known state of the memory, and nothing with more than 16 bytes, because `vzeroupper` behind the inner loop would clear it.
 - **Complex numbers on x86-64:** if a loop only has complex numbers and more loads and stores than products, its new form is two rounds side by side as single operations. `bundles.f90` joins them, so each register holds two whole numbers and no shuffle separates their parts.
 - **Divisions by constants:** of numbers with 32 bits, as products with 64. AVX2 has no shift by 64 bits that keeps the sign, so two more operations put it back.
 - **Signs:** a narrow value widens by its own type up to the width of this type, and beyond it as the operation reads it.
@@ -173,7 +179,9 @@ numbers. With `has_avx2` or on ARM64, `bundles.f90` puts two of them into one re
 
 - **Beginning:** two stores to neighbouring places, then two quotients, two roots or two calls of one function that has a form for several numbers.
 - **Growth:** the operands are taken in as long as they are equal operations. A sum beside a difference becomes `vaddsubpd` or `vfmaddsub`. Neighbouring loads are one load, also in reverse order.
-- **Multiples:** `x*c` beside `x*d` or `x` becomes `(x, x)*(c, d)`. With four lanes one instruction fills them with `x`.
+- **Multiples:** `x*c` beside `x*d` or `x` becomes `(x, x)*(c, d)`. With four lanes one instruction fills them with `x`. `-x` is such a multiple, and if only signs change, `xorpd` does it.
+- **Stores apart:** two rounds of a loop can store at places that are not neighbours, as `c(4*k)`. They share a register of 32 bytes, and each stores its half.
+- **Exchanged parts:** if an operand has its two lanes in the other order, as in `a - i*b`, the operation is done in this order and its result turned once.
 - **Gain:** each pair saves one instruction, a quotient, a root or a call saves more. Two single values joined, two lanes exchanged and a lane that is needed alone cost one each. Without a gain nothing changes.
 - **Rounding:** of the two products in each part of a complex product, the front end marks the one that is rounded on its own. Operations with and without the mark never share a register, so lanes, bundles and single numbers give the same bits.
 - **Loops:** numbers in all lanes that stay the same stand in front of the loop.

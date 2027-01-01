@@ -8,7 +8,7 @@
 module bundles
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: t_f64, t_i32, t_none, o_call_address, o_copy_memory, o_clear_memory, o_load, o_store, o_add, o_subtract, &
-                o_multiply, o_divide, o_square_root, o_call, o_constant, type_is_real
+                o_multiply, o_divide, o_square_root, o_negate, o_xor, o_call, o_constant, type_is_real
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, index_of, block_of, first_of, next_of, lanes_of, &
                     fact_of, end_value, operand, has_list, has_effect, unlink, link_before, link_last, resolve, final_value, &
                     make_value, same_as, wide_form, wide_used, grow, m_pure, c_phi, c_wide_call, c_pair, c_lane, c_swap, &
@@ -26,6 +26,7 @@ module bundles
   ! equal operations, two values as they are, the two exchanged, x*c beside y: (x, y)*(c, 1), multiples of one number: (x, x)*(c, d)
   integer, parameter :: b_equal = 1, b_pair = 2, b_swap = 3, b_scaled = 4, b_multiple = 5
   integer(int64), parameter :: one = 4607182418800017408_int64            ! the bits of 1.0
+  integer(int64), parameter :: minus = ishft(1_int64, 63)          ! the bit of the sign
   integer :: width
 
   integer :: bundles_count
@@ -201,6 +202,7 @@ contains
           if (bundle_of(v) > 0) exit
         end do
       end do
+      if (step == 1 .and. width == 2) call bundle_stored(trees)
     end do
     if (bundles_count > 0) then
       call find_order()
@@ -212,6 +214,25 @@ contains
       bundle_of(member(i)) = 0
     end do
   end subroutine bundle_block
+
+  ! What two rounds of a loop store at places apart, as dst(4*i): each store takes its half
+  subroutine bundle_stored(trees)
+    integer, intent(inout) :: trees
+    integer :: i, k, v, w
+    do i = 1, members - 1
+      v = member(i)
+      if (bundle_of(v) > 0 .or. .not. is_start(v, 1)) cycle
+      do k = i + 1, members
+        w = member(k)
+        if (bundle_of(w) > 0 .or. .not. is_start(w, 1)) cycle
+        if (.not. are_equal((y_of(v)), (y_of(w)))) cycle
+        if (trees == most_trees) return
+        trees = trees + 1
+        call try_tree((y_of(v)), (y_of(w)), width)
+        if (bundle_of(y_of(v)) > 0) exit
+      end do
+    end do
+  end subroutine bundle_stored
 
   subroutine list_members(b)                         ! members = 0: the block is not suitable
     integer, intent(in) :: b
@@ -316,7 +337,8 @@ contains
     else if (code == c_add_subtract) then
       answer = .true.
     else
-      answer = code == o_add .or. code == o_subtract .or. code == o_multiply .or. code == o_divide .or. code == o_square_root
+      answer = code == o_add .or. code == o_subtract .or. code == o_multiply .or. code == o_divide .or. code == o_square_root .or. &
+               code == o_xor
       if (answer .and. type_is_real(type_of(v)) .and. (n_of(v) == is_fused .or. n_of(w) == is_fused)) answer = .false.
       if (answer .and. code == o_multiply) answer = (n_of(v) == is_rounded) .eqv. (n_of(w) == is_rounded)
     end if
@@ -429,6 +451,9 @@ contains
     end if
     if (depth > deepest .or. .not. are_equal(v, w)) then
       if (depth <= deepest .and. width == 1) then
+        do k = bundles_count, max(1, bundles_count - 40), -1
+          if (kind(k) == b_scaled .and. low(k) == v .and. high(k) == w) return
+        end do
         x = scaled_part(v, w)
         y = w
         if (x == 0) then
@@ -436,6 +461,8 @@ contains
           y = scaled_part(w, v)
         end if
         if (x > 0 .and. y > 0) then
+          if (x /= v .and. uses(v) > 1) uses(x) = uses(x) + 1          ! the single -x stays for the others
+          if (y /= w .and. uses(w) > 1) uses(y) = uses(y) + 1
           k = new_bundle(b_scaled, v, w)
           if (x == v) from_y(k) = -1                 ! the constant belongs to w
           part = bundle(x, y, depth + 1)
@@ -459,12 +486,20 @@ contains
       from_x(k) = part
       return
     end if
+    call find_operands(v, x, y)
+    call find_operands(w, other_x, other_y)
+    if (code_of(v) == code_of(w) .and. (are_turned(x, other_x) .and. .not. are_turned(other_y, y) .or. &
+        are_turned(y, other_y) .and. .not. are_turned(other_x, x))) then
+      part = bundle(w, v, depth)                     ! turned once behind the operation instead of each operand in front of it
+      k = new_bundle(b_swap, v, w)
+      from_x(k) = part
+      users(part) = users(part) + 1
+      return
+    end if
     k = new_bundle(b_equal, v, w)
     bundle_of(v) = k
     bundle_of(w) = k
     if (code_of(v) == o_load) return
-    call find_operands(v, x, y)
-    call find_operands(w, other_x, other_y)
     if (code_of(w) == o_add .or. code_of(w) == o_multiply) then
       if (likeness(x, other_y, 2) + likeness(y, other_x, 2) > likeness(x, other_x, 2) + likeness(y, other_y, 2)) then
         part = other_x
@@ -483,6 +518,16 @@ contains
       users(part) = users(part) + 1
     end if
   end function bundle
+
+  function are_turned(v, w) result(answer)           ! a bundle has w in the low lane and v in the high one
+    integer, intent(in) :: v, w
+    logical :: answer
+    integer :: k
+    answer = .false.
+    if (v == 0 .or. w == 0 .or. v == w) return
+    k = bundle_of(v)
+    if (k > 0) answer = low(k) == w .and. high(k) == v
+  end function are_turned
 
   ! v and w are multiples of x by constants. One of them can be x itself
   function common_factor(v, w) result(x)
@@ -504,15 +549,23 @@ contains
     integer, intent(in) :: v
     integer :: x
     x = 0
+    if (code_of(v) == o_negate) x = x_of(v)
     if (code_of(v) /= o_multiply) return
     if (code_of(y_of(v)) == o_constant) x = x_of(v)
   end function factor_of
+
+  function constant_factor(v) result(n)              ! of v = x*constant or v = -x
+    integer, intent(in) :: v
+    integer(int64) :: n
+    n = ior(one, minus)
+    if (code_of(v) == o_multiply) n = n_of(y_of(v))
+  end function constant_factor
 
   function multiple(v, x) result(n)                  ! the constant with v = x*n
     integer, intent(in) :: v, x
     integer(int64) :: n
     n = one
-    if (v /= x) n = n_of(y_of(v))
+    if (v /= x) n = constant_factor(v)
   end function multiple
 
   ! v = x*c that only the bundle needs, beside w that is no such product, and x is w or an equal operation. x = 0: no
@@ -521,9 +574,12 @@ contains
     integer :: x
     x = 0
     if (v == 0 .or. w == 0) return
-    if (place(v) == 0 .or. code_of(v) /= o_multiply .or. type_of(v) /= t_f64 .or. type_of(w) /= t_f64) return
-    if (uses(v) /= 1 .or. bundle_of(v) > 0 .or. lanes_of(v) > 0 .or. lanes_of(w) > 0) return
-    if (code_of(y_of(v)) /= o_constant .or. n_of(v) == is_fused) return
+    if (place(v) == 0 .or. code_of(v) /= o_multiply .and. code_of(v) /= o_negate .or. &
+        type_of(v) /= t_f64 .or. type_of(w) /= t_f64) return
+    if (uses(v) /= 1 .and. code_of(v) /= o_negate .or. bundle_of(v) > 0 .or. lanes_of(v) > 0 .or. lanes_of(w) > 0) return
+    if (code_of(v) == o_multiply) then
+      if (code_of(y_of(v)) /= o_constant .or. n_of(v) == is_fused) return
+    end if
     x = x_of(v)
     if (x == w) return
     if (.not. are_equal(x, w)) x = 0
@@ -767,13 +823,13 @@ contains
     else if (kind(k) == b_scaled) then
       x = value_of(b, (from_x(k)))
       if (from_y(k) == 0) then
-        y = make_value(o_constant, t_f64, 0, 0, n_of(y_of(v)))
+        y = make_value(o_constant, t_f64, 0, 0, constant_factor(v))
         call link_last(b, y)
         w = make_value(o_constant, t_f64, 0, 0, one)
       else
         y = make_value(o_constant, t_f64, 0, 0, one)
         call link_last(b, y)
-        w = make_value(o_constant, t_f64, 0, 0, n_of(y_of(high(k))))
+        w = make_value(o_constant, t_f64, 0, 0, constant_factor((high(k))))
       end if
       call link_last(b, w)
       w = product_of(b, x, y, w)
@@ -818,11 +874,26 @@ contains
 
   function product_of(b, x, y, z) result(w)          ! the lanes x times the constants (y, z)
     integer, intent(in) :: b, x, y, z
-    integer :: w, both
-    both = make_value(c_pair, t_f64, y, z, 0_int64)
+    integer :: w, both, code, low_part, high_part
+    code = o_multiply
+    low_part = y
+    high_part = z
+    if (ior(n_of(y), minus) == ior(one, minus) .and. ior(n_of(z), minus) == ior(one, minus)) then
+      code = o_xor                                   ! only signs change
+      low_part = sign_of(b, y)
+      high_part = sign_of(b, z)
+    end if
+    both = make_value(c_pair, t_f64, low_part, high_part, 0_int64)
     lanes_of(both) = 2
     call link_last(b, both)
-    w = make_value(o_multiply, t_f64, x, both, 0_int64)
+    w = make_value(code, t_f64, x, both, 0_int64)
   end function product_of
+
+  function sign_of(b, x) result(w)                   ! of the constant x, as the only bit
+    integer, intent(in) :: b, x
+    integer :: w
+    w = make_value(o_constant, t_f64, 0, 0, iand(n_of(x), minus))
+    call link_last(b, w)
+  end function sign_of
 
 end module bundles

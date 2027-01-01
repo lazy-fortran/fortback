@@ -1,7 +1,7 @@
 ! Instructions of ARM64 for operations with several lanes, up to 16 bytes. Registers d, x, y, z are the bits of v0 to v31.
 module arm64_lanes
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_bytes, type_is_real, type_is_signed, t_f32, o_add, o_subtract, o_multiply, o_divide, o_and, o_or, &
+  use ir, only: type_bytes, type_is_real, type_is_signed, t_f32, o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, &
                 o_shift_left, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_square_root
   use values, only: c_add_subtract
   use code_layout, only: power_of
@@ -107,6 +107,7 @@ contains
       if (code == o_subtract) call operate(i_real_subtract, full, size, d, x, y)
       if (code == o_multiply) call operate(i_real_multiply, full, size, d, x, y)
       if (code == o_divide) call operate(i_real_divide, full, size, d, x, y)
+      if (code == o_xor) call operate(i_xor, full, 0, d, x, y)
     else if (code == o_add) then
       call operate(i_add, full, size, d, x, y)
     else if (code == o_subtract) then

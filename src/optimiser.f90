@@ -148,7 +148,7 @@ contains
   subroutine join_late_calls()
     logical :: is_changed
     call open_loops()
-    call move_out_of_loops()
+    call move_out_of_loops(.true.)
     call simplify_values(is_changed)
     call find_dominators()
     call join_ways(is_changed)
@@ -156,12 +156,12 @@ contains
   end subroutine join_late_calls
 
   subroutine improve_loops()
-    logical :: is_changed
+    logical :: is_changed, has_lanes
     integer :: round
     call remove_overwritten()
     call open_loops()
     do round = 1, 4
-      call move_out_of_loops()                       ! what the conditions need
+      call move_out_of_loops(.true.)                 ! what the conditions need
       if (round == 1) then
         call split_for_strides(is_changed)
         if (is_changed) then
@@ -169,7 +169,7 @@ contains
           call find_dominators()
           call simplify_until_stable()
           call open_loops()
-          call move_out_of_loops()
+          call move_out_of_loops(.true.)
         end if
       end if
       call split_loops(round == 1, is_changed)
@@ -199,17 +199,19 @@ contains
     end if
     call widen_counters(.true., is_changed)
     if (is_changed) call simplify_values(is_changed)
-    call move_out_of_loops()
+    call move_out_of_loops(.true.)
     call simplify_values(is_changed)
-    call move_out_of_loops()                         ! what has become simpler
+    call move_out_of_loops(.true.)                   ! what has become simpler
     call add_addresses_in_front()
     call simplify_values(is_changed)                 ! equal sums become one
     call widen_counters(.false., is_changed)
     if (is_changed) call simplify_values(is_changed)
+    call remove_unused()                             ! a product that nothing needs has no say in the factor of a counter
     call count_in_strides(.false., is_changed)
     if (is_changed) call simplify_values(is_changed)
     call remove_unused()
     call make_vectors(is_changed)
+    has_lanes = is_changed
     if (is_changed) then
       call find_blocks_before()
       call find_dominators()
@@ -225,6 +227,7 @@ contains
     call find_dominators()
     call remove_unused()
     call open_loops()
+    if (has_lanes) call move_out_of_loops(.false.)   ! what stands around a short inner loop and is the same each time
     call count_in_strides(.true., is_changed)        ! make_vectors knows such products
     if (is_changed) call simplify_values(is_changed)
     call drop_counters(is_changed)

@@ -170,6 +170,7 @@ contains
       if (code == o_subtract) c = 92
       if (code == o_divide) c = 94
       if (code == c_add_subtract) c = 208
+      if (code == o_xor) c = 87
       call operate(1, prefix, 0, long_now, c, d, x, y)
     else if (code == o_multiply .and. type_bytes(type) == 4) then
       call operate(2, 1, 0, 1, 64, d, x, y)          ! vpmulld
