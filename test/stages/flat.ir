@@ -1,0 +1,5 @@
+procedure p 16
+stage 2
+flat_input f32 5
+output f32 0
+end_procedure
