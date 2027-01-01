@@ -124,8 +124,9 @@ contains
     call vex_number(3, 1, 1, 0, 22, x, none, d, 1)   ! vpextrq
   end subroutine wide_lane_bits
 
-  subroutine wide_swap(d, x, which)                  ! 0: the two lanes of each 16 bytes, 1: these themselves, 2: the middle two lanes
+  subroutine wide_swap(d, x, which)                  ! 0: the two lanes of each 16 bytes, 1: these themselves, 2: the middle two
     integer, intent(in) :: d, x, which
+    if (which == 3) call vex_number(3, 1, 1, 1, 1, d, none, x, 80)        ! the two of x, each twice
     if (which == 2) call vex_number(3, 1, 1, 1, 1, d, none, x, 216)       ! vpermpd
     if (which == 1) call vex_number(3, 1, 0, 1, 6, d, x, x, 1)            ! vperm2f128
     if (which == 0) call vex_number(1, 1, 0, long_now, 198, d, x, x, 5) ! vshufpd

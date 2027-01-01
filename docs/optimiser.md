@@ -17,7 +17,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `branches.f90` | behind a branch its condition is a constant, a jump over a known condition leads directly to its target, stores to the same place at the end of all ways to a block become one, a choice between two whole numbers or between two loads from one object needs no jump, on x86-64 also the smaller or larger one of two real numbers, on ARM64 any of two. If one of them is what the round before has left, the jump stays, because a guess lets the next round begin earlier. If the program has just used the object, both loads take place and the condition chooses between the numbers, otherwise between the addresses |
 | `tail_calls.f90` | a procedure that calls itself and then only returns begins again with a jump |
 | `temporaries.f90` | small memory for the length of a statement becomes a local variable |
-| `loops.f90` | loops of up to 16 rounds are written out if what stays of them is short, unless they call elementary functions and fill whole lanes, equal calculations and loads stand in front of the loop, counters have the width of addresses |
+| `loops.f90` | loops of up to 16 rounds are written out if what stays of them is short, unless they call elementary functions and fill whole lanes, calculations and loads that stay the same stand in front of the loop, a load also from a later block if the first round reaches it before any way out and any call. Counters have the width of addresses |
 | `fixed_conditions.f90` | a condition that stays the same during a loop is asked once in front, and each answer gets its own copy of the loop. So does the question whether the elements of the arrays in a nest of loops follow each other without gaps, and in a single loop for the elements that a short loop within it has left side by side |
 | `places.f90` | a variable whose address is known elsewhere is a value during a loop, loaded in front and stored on each way out. Calls in the loop must not reach it |
 | `addresses.f90` | the parts of an address that stay the same in a loop are added up in front of it |
@@ -94,6 +94,11 @@ operand from memory if this value has no register.
 A value without a register can still have one during a loop: one that no value of the loop needs. It is loaded in front of the loop and,
 if the loop changes it, stored on each way out (`stay_in_loops`).
 
+A number in all lanes needs its register least, because most instructions read it from memory as fast. So its use counts a quarter.
+
+A comparison whose answer up to three branches and choices of its block need is made in front of each of them. This costs less than
+the answer as a number.
+
 If each register has a value there, it takes that of a value which the loop neither uses nor changes (`find_host`). This one goes to
 memory in front of the loop and comes back on each way out. Each of these ways must lead to a block that only the loop reaches.
 
@@ -107,6 +112,9 @@ addresses that are multiples of 32.
 A value that finds no free register takes that of others if together they are used less often than itself. How often a block runs
 follows from its place: a loop eight times, each way of a branch equally often. Another value that finds a free register elsewhere
 moves there and costs nothing.
+
+A `switch` with at least five cases, of whose numbers from the first to the last at least a third have a case, jumps into a list of
+jumps. Others, and the parts of a larger one, are found by comparisons, which halve the cases.
 
 Among registers that suit a value equally well, the one that others already have in the same blocks comes first. So values with a
 short life share few registers. A result goes on in the register of an operand that ends there.
@@ -136,7 +144,8 @@ The loop as it was does the rest, and all rounds if one of the questions in fron
 does no store meet memory that another access reads or writes in the same step, and does an address with a distance known only at
 run time move by one element.
 
-- **Dependences:** `object`, equal bases with known distances and named variables answer most questions. A load finds what its own round has stored. Up to 6 pairs of places
+- **Dependences:** `object`, equal bases with known distances and named variables answer most questions. Two counters with the same
+  base, step and beginning are one, as in `u = u + a*p` with whole arrays. A load finds what its own round has stored. Up to 6 pairs of places
   are compared at run time.
 - **Lanes:** from the results back to the loads, each value gets as few bytes as its users need. Either only its low bits count, or
   its range fits. `iand(x, 255)*77/256` needs lanes of 16 bits, although the program calculates with 32.
@@ -163,7 +172,7 @@ run time move by one element.
   an index of 32 bits such as `k*n + 1` is calculated with 64 for this.
 - **In front of outer loops:** what stays the same around a loop with lanes moves out once more behind `make_vectors`, but no loads, because those of the
   new loops have no known state of the memory, and nothing with more than 16 bytes, because `vzeroupper` behind the inner loop would clear it.
-- **Complex numbers on x86-64:** if a loop only has complex numbers and more loads and stores than products, its new form is two rounds side by side as single operations. A real number may multiply both parts, as in `c(i) = c(i) + a(i)*z`. `bundles.f90` joins them, so each register holds two whole numbers and no shuffle separates their parts.
+- **Complex numbers on x86-64:** if a loop only has complex numbers and more loads and stores than products, its new form is two rounds side by side as single operations. A real number may multiply both parts, as in `c(i) = c(i) + a(i)*z`. `bundles.f90` joins them, so each register holds two whole numbers and no shuffle separates their parts. Both stores of a number stand side by side in the order of the rounds.
 - **Divisions by constants:** of numbers with 32 bits, as products with 64. AVX2 has no shift by 64 bits that keeps the sign, so two more operations put it back.
 - **Signs:** a narrow value widens by its own type up to the width of this type, and beyond it as the operation reads it.
 - **Constants:** on x86-64, a number in all lanes stands 32 bytes long behind the procedure, as an operand from memory or, in a loop, in a register.
@@ -182,7 +191,7 @@ numbers. With `has_avx2` or on ARM64, `bundles.f90` puts two of them into one re
 
 - **Beginning:** two stores to neighbouring places, then two quotients, two roots or two calls of one function that has a form for several numbers.
 - **Growth:** the operands are taken in as long as they are equal operations. A sum beside a difference becomes `vaddsubpd` or `vfmaddsub`. Neighbouring loads are one load, also in reverse order.
-- **Multiples:** `x*c` beside `x*d` or `x` becomes `(x, x)*(c, d)`. With four lanes one instruction fills them with `x`. `-x` is such a multiple, and if only signs change, `xorpd` does it.
+- **Multiples:** `x*c` beside `x*d` or `x` becomes `(x, x)*(c, d)`. With four lanes one instruction fills them with `x`, or with two neighbouring numbers, each twice. `-x` is such a multiple, and if only signs change, `xorpd` does it.
 - **Stores apart:** two rounds of a loop can store at places that are not neighbours, as `c(4*k)`. They share a register of 32 bytes, and each stores its half.
 - **Exchanged parts:** if an operand has its two lanes in the other order, as in `a - i*b`, the operation is done in this order and its result turned once.
 - **Gain:** each pair saves one instruction, a quotient, a root or a call saves more. Two single values joined, two lanes exchanged and a lane that is needed alone cost one each. Without a gain nothing changes.

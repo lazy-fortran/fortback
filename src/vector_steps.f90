@@ -93,6 +93,10 @@ contains
           end if
         else if (type_of(v) == t_f64) then
           if (code_of(v) == o_multiply) then
+            if (is_for_both(x_of(v), h, 3) .or. is_for_both(y_of(v), h, 3)) then
+              v = next_of(v)                         ! no shuffle but that of the load
+              cycle
+            end if
             gain = gain - 3
             if (role_of(x_of(v), h) == r_fixed .or. role_of(y_of(v), h) == r_fixed) gain = gain + 2
           else if (code_of(v) /= o_add .and. code_of(v) /= o_subtract .and. code_of(v) /= o_negate) then
@@ -107,6 +111,17 @@ contains
     stays_together = gain > 0
     if (stays_together) together = 2
   end subroutine keep_together
+
+  recursive function is_for_both(v, h, depth) result(answer)     ! a real number from memory or a product of these
+    integer, intent(in) :: v, h, depth
+    logical :: answer
+    answer = .false.
+    if (depth == 0 .or. role_of(v, h) /= r_vector) return
+    if (code_of(v) == o_load) answer = partner_of(v) == 0 .and. .not. is_gathered(v, h)
+    if (code_of(v) /= o_multiply) return
+    answer = is_for_both(x_of(v), h, depth - 1)
+    if (answer) answer = is_for_both(y_of(v), h, depth - 1)
+  end function is_for_both
 
   function has_neighbour(v, h) result(answer)        ! another load from a table, 8 bytes away
     integer, intent(in) :: v, h

@@ -1,10 +1,11 @@
 ! Which memory the rounds of a loop share. What is not known here becomes a question that the program answers itself.
 module vector_places
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_bytes, o_load, o_store, o_add
-  use values, only: code_of, type_of, x_of, y_of, a_of, n_of, block_of, next_of, first_of, fact_of, c_phi, stands_before
+  use ir, only: type_bytes, o_load, o_store, o_add, o_multiply
+  use values, only: code_of, type_of, x_of, y_of, a_of, n_of, block_of, next_of, first_of, fact_of, c_phi, stands_before, &
+                    is_constant
   use memory, only: are_distinct, is_named, never_changes
-  use vector_loops, only: widest, steps, from_front, is_gathered, is_spread, partner_of, known_step
+  use vector_loops, only: widest, steps, from_front, is_gathered, is_spread, partner_of, known_step, role_of, r_linear, stride
   implicit none
   private
   public :: find_dependences
@@ -49,6 +50,7 @@ contains
     logical, intent(inout) :: fits
     integer(int64) :: distance, step, gap
     integer :: x, y, first, second
+    logical :: is_known
     if (are_distinct((fact_of(s)), (fact_of(m)), h)) return
     if (code_of(m) == o_load .and. never_changes(m)) return
     if (is_gathered(m, h)) then                      ! its places can be anywhere in a table
@@ -64,8 +66,8 @@ contains
       fits = .false.
       return
     end if
-    if (x_of(s) == x_of(m)) then
-      distance = n_of(m) - n_of(s)
+    call find_distance(s, m, h, distance, is_known)
+    if (is_known) then
       if (is_spread(s, h)) then
         step = abs(known_step(s))
         gap = mod(distance, step)                    ! from the store to the next place of the other
@@ -100,6 +102,55 @@ contains
     check_other(checks) = second
     is_strict(checks) = .false.
   end subroutine compare_places
+
+  ! From the place of s to that of m in the same round. Both can have a counter of their own, as in u = u + a*p
+  subroutine find_distance(s, m, h, distance, is_known)
+    integer, intent(in) :: s, m, h
+    integer(int64), intent(out) :: distance
+    logical, intent(out) :: is_known
+    integer(int64) :: first, second
+    integer :: x, y
+    distance = n_of(m) - n_of(s)
+    is_known = x_of(s) == x_of(m)
+    if (is_known) return
+    if (role_of(x_of(s), h) /= r_linear .or. role_of(x_of(m), h) /= r_linear) return
+    if (stride(x_of(s)) /= stride(x_of(m))) return
+    x = 0
+    y = 0
+    first = 0
+    second = 0
+    is_known = .true.
+    call find_begin(x_of(s), h, 10, 1_int64, x, first, is_known)
+    call find_begin(x_of(m), h, 10, 1_int64, y, second, is_known)
+    if (x /= y .or. x == 0) is_known = .false.
+    if (is_known) distance = distance + second - first
+  end subroutine find_distance
+
+  ! times*v in the first round is the value base in front of the loop + n
+  recursive subroutine find_begin(v, h, depth, times, base, n, is_known)
+    integer, intent(in) :: v, h, depth
+    integer(int64), intent(in) :: times
+    integer, intent(inout) :: base
+    integer(int64), intent(inout) :: n
+    logical, intent(inout) :: is_known
+    if (.not. is_known) return
+    if (is_constant(v)) then
+      n = n + times*n_of(v)
+    else if (depth == 0 .or. type_bytes(type_of(v)) /= 8) then
+      is_known = .false.
+    else if (code_of(v) == c_phi .and. block_of(v) == h) then
+      call find_begin(from_front(v, h), h, depth - 1, times, base, n, is_known)
+    else if (code_of(v) == o_add .and. (block_of(v) == h .or. is_constant(y_of(v)))) then
+      call find_begin(x_of(v), h, depth - 1, times, base, n, is_known)
+      call find_begin(y_of(v), h, depth - 1, times, base, n, is_known)
+    else if (code_of(v) == o_multiply .and. is_constant(y_of(v))) then
+      call find_begin(x_of(v), h, depth - 1, times*n_of(y_of(v)), base, n, is_known)
+    else if (base > 0 .or. times /= 1) then
+      is_known = .false.
+    else
+      base = v
+    end if
+  end subroutine find_begin
 
   function first_part(v) result(w)                   ! both parts of a complex number need one question, which begins at the first
     integer, intent(in) :: v
