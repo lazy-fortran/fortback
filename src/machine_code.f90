@@ -16,7 +16,7 @@ module machine_code
                     e_jump, e_branch, e_switch, e_return
   use code_layout, only: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, has_register, &
                          place_or_none, stands_in_slot, list_moves, next_move, drop_move, move_to, move_from, move_value, &
-                         move_class, way_none, way_ring, way_made
+                         move_class, way_none, way_ring, way_made, are_dense
   use registers, only: register_of, slot_of, slots, has_wide_slots, is_folded, is_made_again, is_wide_number, needs_place, &
       is_used, &
                        enter_block, leave_block, &
@@ -1893,7 +1893,9 @@ contains
   recursive subroutine search_case(first, last, r, none)       ! the cases stand in the order of their numbers
     integer, intent(in) :: first, last, r, none
     integer :: i, middle, lower
-    if (last - first < 4) then
+    if (are_dense(first, last)) then
+      call write_jumps(first, last, r, none)
+    else if (last - first < 4) then
       do i = first, last
         call compare_case((case_number(i)), r)
         call jump_on(4, (case_to(i)))
@@ -1910,6 +1912,32 @@ contains
       call search_case(first, middle - 1, r, none)
     end if
   end subroutine search_case
+
+  ! A jump into a list of jumps with 8 bytes each. Processors predict it better than several comparisons
+  subroutine write_jumps(first, last, r, none)
+    integer, intent(in) :: first, last, r, none
+    integer(int64) :: n
+    integer :: i, list
+    labels = labels + 1
+    list = labels
+    call with_memory(0, 1, 141, rax, r, -case_number(first))
+    call with_number(0, 1, 7, rax, case_number(last) - case_number(first))
+    call jump_on(7, none)
+    call put_label('48 8d 0d >', list)               ! lea rcx, [rip + distance]
+    call line('48 8d 0c c1')                         ! lea rcx, [rcx + 8*rax]
+    call line('ff e1')                               ! jmp rcx
+    call put_label(':', list)
+    i = first
+    do n = case_number(first), case_number(last)
+      if (case_number(i) == n) then
+        call jump_to((case_to(i)))
+        i = i + 1
+      else
+        call jump_to(none)
+      end if
+      call line('0f 1f 00')
+    end do
+  end subroutine write_jumps
 
   subroutine compare_case(n, r)
     integer(int64), intent(in) :: n

@@ -4,14 +4,15 @@ module code_layout
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: o_constant, o_local, o_multiply
   use values, only: code_of, type_of, x_of, y_of, n_of, next_of, operand, operand_from, block_count, first_of, end_kind, to_1, &
-                    to_2, order, order_count, class_of, lanes_of, is_constant, grow, c_phi, e_jump, e_branch
+                    to_2, order, order_count, class_of, lanes_of, is_constant, grow, c_phi, e_jump, e_branch, &
+                    case_number
   use edges, only: loop_head
   use registers, only: register_of, slot_of, is_made_again, enter_block, leave_block, list_stays
   use processor, only: first_slot
   implicit none
   private
   public :: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, has_register, place_or_none
-  public :: stands_in_slot
+  public :: stands_in_slot, are_dense
   public :: list_moves, next_move, drop_move, move_to, move_from, move_value, move_class, way_none, way_ring, way_made, way_copy
 
   integer, allocatable :: goal(:)                    ! where a jump to a block leads, behind blocks without any instruction
@@ -154,6 +155,16 @@ contains
     p = register_of(v)
     if (p < 0) p = first_slot + slot_of(v)
   end function place_of
+
+  ! At least five cases, and a list for all numbers from the first to the last one has at most two thirds without a case
+  function are_dense(first, last) result(answer)
+    integer, intent(in) :: first, last
+    logical :: answer
+    answer = .false.
+    if (last - first < 4) return
+    if (case_number(first) < -1000000 .or. case_number(last) > 1000000) return
+    answer = case_number(last) - case_number(first) < min(3*(last - first + 1), 1024)
+  end function are_dense
 
   subroutine list_moves(b, s)                        ! from block b to s
     integer, intent(in) :: b, s

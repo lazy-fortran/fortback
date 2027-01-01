@@ -16,7 +16,7 @@ module arm64_code
                     lanes_of, c_splat, c_reduce, c_quiet, c_pair, c_lane, c_swap, c_wide_call, c_second, c_rare, c_by_lane
   use code_layout, only: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, list_moves, next_move, &
                         drop_move, &
-                         move_to, move_from, move_value, move_class, way_none, way_ring, way_made
+                         move_to, move_from, move_value, move_class, way_none, way_ring, way_made, are_dense
   use registers, only: register_of, slot_of, slots, has_wide_slots, is_folded, is_made_again, needs_place, is_used, &
                        enter_block, leave_block, list_stays, stay_now, stay_register, loads_at, stores_at
   use edges, only: loop_depth, loop_head
@@ -1115,7 +1115,9 @@ contains
   recursive subroutine search_case(first, last, r, none)       ! the cases stand in the order of their numbers
     integer, intent(in) :: first, last, r, none
     integer :: i, middle, lower
-    if (last - first < 4) then
+    if (are_dense(first, last)) then
+      call write_jumps(first, last, r, none)
+    else if (last - first < 4) then
       do i = first, last
         call compare_number(1, r, (case_number(i)))
         call jump_on(if_equal, block_labels + goal(case_to(i)))
@@ -1132,6 +1134,27 @@ contains
       call search_case(first, middle - 1, r, none)
     end if
   end subroutine search_case
+
+  subroutine write_jumps(first, last, r, none)       ! a jump into a list of jumps, as on x86-64
+    integer, intent(in) :: first, last, r, none
+    integer(int64) :: n
+    integer :: i
+    call add_number(second_register, r, -case_number(first), 1)
+    call compare_number(1, second_register, case_number(last) - case_number(first))
+    call jump_on(if_above, block_labels + goal(none))
+    call word(i_address_here + 96)                   ! adr x0, behind the jump
+    call three(184549376_int64 + 2*1024, 1, 0, 0, second_register)         ! add x0, x0, 4*x17
+    call word(i_jump_register)
+    i = first
+    do n = case_number(first), case_number(last)
+      if (case_number(i) == n) then
+        call jump_to((case_to(i)))
+        i = i + 1
+      else
+        call jump_to(none)
+      end if
+    end do
+  end subroutine write_jumps
 
   ! ------ Moves at the end of a block, see code_layout.f90
 
