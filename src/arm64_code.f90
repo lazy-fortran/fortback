@@ -16,8 +16,8 @@ module arm64_code
                     lanes_of, c_splat, c_reduce, c_quiet, c_pair, c_lane, c_swap, c_wide_call, c_second, c_rare
   use code_layout, only: goal, find_goals, following, needs_frame, known_zeros, power_of, list_moves, next_move, drop_move, &
                          move_to, move_from, move_value, move_class, way_none, way_ring, way_made
-  use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, is_used, enter_block, leave_block, &
-                       list_stays, stay_now, stay_register, loads_at, stores_at
+  use registers, only: register_of, slot_of, slots, has_wide_slots, is_folded, is_made_again, needs_place, is_used, &
+                       enter_block, leave_block, list_stays, stay_now, stay_register, loads_at, stores_at
   use edges, only: loop_depth
   use processor, only: holds_reals, first_slot
   use a2_lines, only: a2_text, line, put_label, labels, is_empty, distance_behind_data, makes_object, open_aside, close_aside, &
@@ -63,7 +63,9 @@ module arm64_code
   integer, parameter :: if_equal = 0, if_not_equal = 1, if_above_or_same = 2, if_below = 3, if_negative = 4, if_above = 8, &
                         if_below_or_same = 9, if_greater_or_equal = 10, if_less = 11, if_greater = 12, if_less_or_equal = 13
 
-  integer(int64) :: frame                            ! bytes below t7 for variables, behind them the slots
+  ! Below t7: the kept registers, the slots, then the variables. So one instruction reaches a slot
+  integer(int64) :: frame                            ! bytes of all this
+  integer(int64) :: first_bytes                      ! in front of the slots
   integer :: block_labels                            ! label of block b: block_labels + b
   integer :: m_base, m_index, m_scale                ! the present place in memory, m_index = -1: none
   integer(int64) :: m_distance
@@ -72,24 +74,25 @@ module arm64_code
   integer(int64), allocatable :: number(:)
   integer, allocatable :: number_label(:)
   !$omp threadprivate(is_near, numbers, number, number_label)
-  !$omp threadprivate(frame, block_labels, m_base, m_index, m_scale, m_distance)
+  !$omp threadprivate(frame, first_bytes, block_labels, m_base, m_index, m_scale, m_distance)
 
 contains
 
   subroutine write_arm64_code(table)
     type(name_table), intent(in) :: table
-    integer(int64) :: bytes
     integer :: i, b, v
     numbers = 0
     is_near = makes_object .and. values_count < 15000
-    frame = 0
-    if (needs_frame()) frame = iand(frame_bytes + 7, -8_int64)
-    bytes = frame + 8*slots
-    if (is_used(first_kept)) bytes = bytes + 8
-    if (is_used(second_kept)) bytes = bytes + 8
+    first_bytes = 0
+    if (is_used(first_kept)) first_bytes = first_bytes + 8
+    if (is_used(second_kept)) first_bytes = first_bytes + 8
+    if (has_wide_slots) first_bytes = 16
+    frame = first_bytes + 8*slots
+    if (needs_frame()) frame = frame + frame_bytes
+    frame = iand(frame + 15, -16_int64)
     call line('push t7')
     call line('stack_to t7')
-    if (bytes > 0) call add_number(stack_register, stack_register, -bytes, 1)
+    if (frame > 0) call add_number(stack_register, stack_register, -frame, 1)
     call move_kept(0)
     block_labels = labels
     labels = labels + block_count
@@ -115,7 +118,7 @@ contains
   subroutine move_kept(kind)                         ! 0: into the frame, 1: back
     integer, intent(in) :: kind
     integer(int64) :: place
-    place = -(frame + 8*slots + 8)
+    place = -8
     if (is_used(first_kept)) then
       call access(8, kind, .false., x_of_register(first_kept), frame_register, place)
       place = place - 8
@@ -305,12 +308,12 @@ contains
   subroutine move_slot(kind, on_real, r, s)          ! kind 0: store, 1: load
     integer, intent(in) :: kind, r, s
     logical, intent(in) :: on_real
-    call access(8, kind, on_real, r, frame_register, -(frame + 8*s))
+    call access(8, kind, on_real, r, frame_register, -(first_bytes + 8*s))
   end subroutine move_slot
 
   subroutine move_wide_slot(kind, r, s)              ! four slots, s is the last one with the lowest address
     integer, intent(in) :: kind, r, s
-    call access(16, kind, .true., r, frame_register, -(frame + 8*s))
+    call access(16, kind, .true., r, frame_register, -(first_bytes + 8*s))
   end subroutine move_wide_slot
 
   function home(v) result(r)                         ! where the result v comes, a spare one if it stands in memory

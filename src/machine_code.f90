@@ -35,26 +35,30 @@ module machine_code
 
   integer, parameter :: rax = 0, rcx = 1, rdx = 2, rbx = 3, rsp = 4, rbp = 5, rsi = 6, rdi = 7, r8 = 8, r15 = 15
   integer, parameter :: xmm0 = 16, xmm1 = 17
-  integer(int64) :: frame                            ! bytes below r15 for variables, behind them the slots
+  ! Below r15: the place of the parameters, rbx and rbp if they are used, the slots, then the variables. So the bytes for the
+  ! distance to a slot are few
+  integer(int64) :: frame                            ! bytes of all this
+  integer(int64) :: first_bytes                      ! in front of the slots
   integer :: block_labels                            ! label of block b: block_labels + b
   integer, allocatable :: begins_wide(:)             ! 1: the upper halves of the registers are in use where the block begins
   integer :: numbers                                 ! real constants that stand behind the procedure
   integer(int64), allocatable :: number_of(:)
   integer, allocatable :: number_bytes_of(:), number_label(:)
-  !$omp threadprivate(frame, block_labels, begins_wide, numbers, number_of, number_bytes_of, number_label)
+  !$omp threadprivate(frame, first_bytes, block_labels, begins_wide, numbers, number_of, number_bytes_of, number_label)
 
 contains
 
   subroutine write_machine_code(table)
     type(name_table), intent(in) :: table
-    integer(int64) :: bytes
     integer :: i, b, v, last
-    frame = 0                                        ! no memory if all variables have become values
-    if (needs_frame()) frame = iand(frame_bytes + 7, -8_int64)
-    if (has_wide_slots) frame = iand(frame + 8 + 31, -32_int64)
-    bytes = frame + 8*slots
-    if (is_used(rbx)) bytes = bytes + 8
-    if (is_used(rbp)) bytes = bytes + 8
+    first_bytes = 0
+    if (is_used(rbx)) first_bytes = first_bytes + 8
+    if (is_used(rbp)) first_bytes = first_bytes + 8
+    if (has_wide_slots) first_bytes = 32
+    frame = first_bytes + 8*slots
+    if (needs_frame()) frame = frame + frame_bytes   ! no memory if all variables have become values
+    frame = iand(frame + 15, -16_int64)
+    if (has_wide_slots) frame = iand(frame + 31, -32_int64)
     call line('push t7')
     if (has_wide_slots) then                         ! r15 = a multiple of 32. Below it stands the place of the parameters
       call two(0, 1, 139, rax, rsp)
@@ -65,9 +69,8 @@ contains
     else
       call line('stack_to t7')
     end if
-    if (bytes > 0) call with_number(0, 1, 5, rsp, bytes)
-    if (is_used(rbx)) call with_memory(0, 1, 137, rbx, r15, -(frame + 8*slots + 8))
-    if (is_used(rbp)) call with_memory(0, 1, 137, rbp, r15, -bytes)
+    if (frame > 0) call with_number(0, 1, 5, rsp, frame)
+    call move_kept(137)
     numbers = 0
     block_labels = labels
     labels = labels + block_count
@@ -104,6 +107,18 @@ contains
       call end_line()
     end do
   end subroutine write_machine_code
+
+  subroutine move_kept(code)                         ! rbx and rbp. 137: into the frame, 139: back
+    integer, intent(in) :: code
+    integer(int64) :: place
+    place = -8
+    if (has_wide_slots) place = -16
+    if (is_used(rbx)) then
+      call with_memory(0, 1, code, rbx, r15, place)
+      place = place - 8
+    end if
+    if (is_used(rbp)) call with_memory(0, 1, code, rbp, r15, place)
+  end subroutine move_kept
 
   ! The place in order of the block that jumps back to the block at place i, if only blocks of this loop stand between them, or 0
   function end_of_loop(i) result(last)
@@ -254,7 +269,7 @@ contains
   function slot_place(s) result(distance)
     integer, intent(in) :: s
     integer(int64) :: distance
-    distance = -(frame + 8*s)
+    distance = -(first_bytes + 8*s)
   end function slot_place
 
   subroutine copy(to, from, class)
@@ -754,15 +769,19 @@ contains
     distance = n_of(v)
     r = fetch((index_of(v)), rcx, table)
     if (scale_of(v) > 1) call shift(1, 4, rcx, int(power_of(int(scale_of(v), int64)), int64))
-    call line('52')                                  ! push rdx
-    if (code_of(x) == o_parameter) then
-      r = base_of(x, rdx)
-      distance = distance + frame_place(x)
+    if (stands_in_slot(x)) then
+      call with_memory(0, 1, 3, rcx, r15, slot_place(slot_of(x)))
     else
-      r = fetch(x, rdx, table)
+      call line('52')                                ! push rdx
+      if (code_of(x) == o_parameter) then
+        r = base_of(x, rdx)
+        distance = distance + frame_place(x)
+      else
+        r = fetch(x, rdx, table)
+      end if
+      call two(0, 1, 3, rcx, rdx)
+      call line('5a')                                ! pop rdx
     end if
-    call two(0, 1, 3, rcx, rdx)
-    call line('5a')                                  ! pop rdx
     m_base = rcx
     m_index = -1
     m_scale = 1
@@ -1742,9 +1761,7 @@ contains
           call widen((end_type(b)), r8, r)
         end if
       end if
-      if (is_used(rbx)) call with_memory(0, 1, 139, rbx, r15, -(frame + 8*slots + 8))
-      if (is_used(rbp) .and. is_used(rbx)) call with_memory(0, 1, 139, rbp, r15, -(frame + 8*slots + 16))
-      if (is_used(rbp) .and. .not. is_used(rbx)) call with_memory(0, 1, 139, rbp, r15, -(frame + 8*slots + 8))
+      call move_kept(139)
       if (has_wide_slots) call with_memory(0, 1, 139, rsp, r15, -8_int64)
       if (.not. has_wide_slots) call line('stack_from t7')
       call line('pop t7')

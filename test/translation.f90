@@ -1,5 +1,6 @@
-! A2 of test/control.ir equals the regression golden, written with the first optimiser, for which the IR test of ffc ran the same
-! program with the expected output. It changes only with a stated reason. What has no machine code is refused.
+! A2 of test/control.ir equals the regression golden. It changes only with a stated reason. What has no machine code is refused.
+! Both goldens are of 1 January 2027, when rdx became a register for values and the slots moved to the start of the frame. The IR test
+! of ffc ran the program from them on x86-64 and ARM64 with the expected output.
 program test_translation
   use translated_files, only: a2_of, a2_of_text, kernel_problem, file_content
   use eu_code, only: no_problem
@@ -19,7 +20,6 @@ program test_translation
   end if
   if (a2_of('test/control.ir') /= file_content('test/control.a2.golden')) error stop 'other A2 than the golden'
 
-  ! Written on 30 December 2026, when this program had the expected output in qemu-aarch64 and LLVM disassembled every instruction
   if (a2_of_text('target aarch64'//new_line('a')//file_content('test/control.ir')) /= &
       file_content('test/control.aarch64.a2.golden')) error stop 'other A2 for ARM64 than the golden'
   is_arm64 = .false.
