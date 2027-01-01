@@ -162,9 +162,10 @@ run time move by one element.
 - **Steps:** places of `f64` with a fixed step other than one element, as in `a(2*i)`, `a(n - i)` or the parts of complex numbers. For a step of two elements
   two loads are sorted into the even and the odd places, and a second load of the other places uses the same two. On x86-64 the
   lanes then hold the rounds 0, 2, 1, 3, which saves the exchange of the halves. Step -1 turns the lanes round, other steps take one load or store for
-  each lane, or one for both parts of a complex number. A step only known at run time, as in `w(k*n)`, needs no question in front: each round has its own
-  address. A store with such a step must be distinct from all other accesses. The loop has to need at most 0.7 times the instructions of single
-  rounds, on ARM64 0.85 times.
+  each lane, or one for both parts of a complex number. Any two neighbours such as `u(2*i)` and `u(2*i+1)` also share one, if what stands between
+  them uses other memory in every round. A step only known at run time, as in `w(k*n)`, needs no question in front: each round has its own address.
+  A store with such a step must be distinct from all other accesses. The loop has to need at most 0.7 times the instructions of single rounds, on
+  ARM64 0.85 times.
 - **Rows:** a step behind which `distant` stands is hardly ever one element, so the loop gets the form for steps and no question whether it is one.
 - **Sums behind the loop:** if only whole sums are used behind it, no round is left for the original loop. A block behind both loops takes each sum from the one that
   ran last. All other loops leave at least one round, which gives the last value of everything. A loop with branches does so as well, because its original form returns.
