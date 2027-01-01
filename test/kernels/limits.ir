@@ -1,0 +1,74 @@
+! r = max(min(abs(a(i)), x), b(i) - 0.5); r = r - floor(r); e(i) = merge(r, -x, a(i) > b(i))
+! Parameters: addresses of a, b, e, number x
+procedure limits 4
+local 0
+parameter 0
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load f32
+absolute f32
+parameter 3
+load f32
+smaller f32
+parameter 1
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load f32
+constant f32 1056964608
+subtract f32
+larger f32
+store f32
+local 0
+local 0
+load f32
+local 0
+load f32
+round_down f32
+subtract f32
+store f32
+parameter 2
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+local 0
+load f32
+parameter 3
+load f32
+negate f32
+parameter 0
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load f32
+parameter 1
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load f32
+greater f32
+choose f32
+store f32
+return
+end_procedure

@@ -42,7 +42,11 @@ Operations take their operands from a stack of values and put the result there. 
 | `clear_memory` | address, number of bytes | |
 | `mark NAME n`, `release NAME` | none, the value of `mark` | place in the memory for temporaries, everything taken since then is free. n = 1: only `take` takes memory in between |
 | `take NAME` | number of bytes | address of new memory, `i64`. NAME is in all three the procedure that does it at run time |
-| `round d` | | the number of this round in direction d = 0, 1 or 2, `i32` from 0. A procedure with it is a kernel: its body is one round, and all rounds can run in any order or at the same time, with the same parameters. Only the output for [Intel graphics](eu.md) has it |
+| `round d` | | the number of this round in direction d = 0, 1 or 2, `i32` from 0. A procedure with it is a kernel: its body is one round, and all rounds can run in any order or at the same time, with the same parameters. Only the outputs for [Intel graphics](eu.md) and [NVIDIA cards](nv.md) have it |
+| `quick` | | the `divide` or `square_root` of real numbers behind it may differ in its last bits. Only NVIDIA |
+| `absolute T`, `round_down T` | a | real types: \|a\|, the largest whole number that is not greater than a. Only NVIDIA |
+| `smaller T`, `larger T` | a, b | real types: one of both. If one of them is not a number, the other one. Only NVIDIA |
+| `choose T` | a, b, condition `i32` | a if the condition is not 0, otherwise b. Both are calculated. Only NVIDIA |
 | `elsewhere` | | first operation of a procedure whose code stands in another object file. It gets no code here and only serves to be read in place of its calls |
 | `fence` | | loads behind it read memory again |
 | `any_order` | | the `add` of real numbers behind it belongs to a sum whose terms can be added in any order |

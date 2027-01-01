@@ -1,0 +1,88 @@
+! j = k(i) + 8; m = 0; while (j > 1 and j /= 11) { j = even ? j/2 : 3*j + 1; m = m + 1; if (m > 12) leave }; e(i) = 1000*m + j
+! Parameters: addresses of k, e
+procedure loop 8
+local 0
+parameter 0
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load i32
+constant i32 8
+add i32
+store i32
+local 4
+constant i32 0
+store i32
+block
+loop
+local 0
+load i32
+constant i32 1
+less_equal i32
+branch_if 1
+local 0
+load i32
+constant i32 11
+equal i32
+branch_if 1
+local 0
+load i32
+constant i32 1
+and i32
+constant i32 0
+equal i32
+if
+local 0
+local 0
+load i32
+constant i32 1
+shift_right i32
+store i32
+else
+local 0
+local 0
+load i32
+constant i32 3
+multiply i32
+constant i32 1
+add i32
+store i32
+end
+local 4
+local 4
+load i32
+constant i32 1
+add i32
+store i32
+local 4
+load i32
+constant i32 12
+greater i32
+if
+branch 2
+end
+branch 0
+end
+end
+parameter 1
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+local 4
+load i32
+constant i32 1000
+multiply i32
+local 0
+load i32
+add i32
+store i32
+return
+end_procedure

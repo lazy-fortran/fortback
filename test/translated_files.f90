@@ -7,9 +7,10 @@ module translated_files
   use a2_lines, only: a2_text
   use a2_output, only: open_a2, write_a2, close_a2
   use eu_code, only: write_kernel, no_problem
+  use nv_code, only: write_nv_kernel
   implicit none
   private
-  public :: a2_of, a2_of_text, kernel_code, kernel_problem, file_content, next_byte
+  public :: a2_of, a2_of_text, kernel_code, kernel_problem, nv_kernel_code, nv_problem, file_content, next_byte
 
   character(len=:), allocatable :: input
   integer :: place = 0
@@ -98,6 +99,37 @@ contains
     type(buffer) :: code
     call translate_kernel(text, code, problem)
   end function kernel_problem
+
+  subroutine translate_nv_kernel(text, code, problem)
+    character(len=*), intent(in) :: text
+    type(buffer), intent(inout) :: code
+    integer, intent(out) :: problem
+    type(code_list) :: list
+    type(name_table) :: table
+    integer :: registers
+    call read_text(text, list, table)
+    call open_buffer(code, 4096)
+    call write_nv_kernel(list, 1, list%count, code, registers, problem)
+  end subroutine translate_nv_kernel
+
+  function nv_kernel_code(name) result(bytes)
+    character(len=*), intent(in) :: name
+    character(len=:), allocatable :: bytes
+    type(buffer) :: code
+    integer :: problem
+    call translate_nv_kernel(file_content(name), code, problem)
+    if (problem /= no_problem) error stop 'no machine code for a kernel on NVIDIA'
+    bytes = text_in(code)
+  end function nv_kernel_code
+
+  function nv_problem(text) result(is_refused)
+    character(len=*), intent(in) :: text
+    logical :: is_refused
+    type(buffer) :: code
+    integer :: problem
+    call translate_nv_kernel(text, code, problem)
+    is_refused = problem /= no_problem
+  end function nv_problem
 
 end module translated_files
 

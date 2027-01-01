@@ -1,0 +1,103 @@
+! s = k(i); do n = 0, 5: w = ieor(3*s + n, s - n); if (n > 0) s = s + v; v = w; s = s + (s > 3 ? s - 7 : s)
+! e(i) = s + k(i). Parameters: addresses of k, e
+procedure carried 20
+local 0
+parameter 0
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load i32
+store i32
+local 4
+constant i32 0
+store i32
+local 16
+local 0
+load i32
+loop
+local 12
+local 0
+load i32
+constant i32 3
+multiply i32
+local 4
+load i32
+add i32
+local 0
+load i32
+local 4
+load i32
+subtract i32
+xor i32
+store i32
+local 4
+load i32
+constant i32 0
+greater i32
+if
+local 0
+local 0
+load i32
+local 8
+load i32
+add i32
+store i32
+end
+local 8
+local 12
+load i32
+store i32
+local 4
+local 4
+load i32
+constant i32 1
+add i32
+store i32
+local 0
+local 0
+load i32
+local 0
+load i32
+constant i32 3
+greater i32
+if
+local 0
+local 0
+load i32
+constant i32 7
+subtract i32
+store i32
+end
+local 0
+load i32
+add i32
+store i32
+local 4
+load i32
+constant i32 6
+less i32
+if
+branch 1
+end
+end
+local 0
+load i32
+add i32
+store i32
+parameter 1
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+local 16
+load i32
+store i32
+return
+end_procedure
