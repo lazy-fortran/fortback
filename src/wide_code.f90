@@ -3,13 +3,13 @@ module wide_code
   use ir, only: type_bytes, type_is_real, type_is_signed, t_f32, o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, &
                 o_shift_left, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_square_root
   use values, only: c_add_subtract
-  use instructions, only: vex_two, vex_number, vex_place, vex_masked, vex_operand
+  use instructions, only: byte, end_line, vex_two, vex_number, vex_place, vex_masked, vex_operand
   implicit none
   private
   public :: scratch, in_memory, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, wide_shift, &
             long_now, wide_pair, wide_halves, wide_half, wide_twice, wide_swap, wide_lane, &
             wide_compare, wide_select, wide_convert, wide_multiply_long, write_fused, wide_load_some, wide_store_some, wide_bits, &
-            wide_signs
+            wide_signs, wide_lane_bits, wide_lanes_of_two, wide_multiply_short
 
   integer, parameter :: scratch = 31, none = 16, in_memory = -1            ! in_memory: an operand at the present place
 
@@ -88,8 +88,19 @@ contains
 
   subroutine wide_halves(d, x, y)                    ! two times 16 bytes
     integer, intent(in) :: d, x, y
-    call vex_number(3, 1, 0, 1, 24, d, x, y, 1)      ! vinsertf128
+    if (y == in_memory) then
+      call vex_operand(3, 1, 0, 1, 24, d, x)
+      call byte(1)
+      call end_line()
+    else
+      call vex_number(3, 1, 0, 1, 24, d, x, y, 1)    ! vinsertf128
+    end if
   end subroutine wide_halves
+
+  subroutine wide_lanes_of_two(d, x, y, lane)        ! lane 0 or 1 of each 16 bytes of x, and beside it that of y
+    integer, intent(in) :: d, x, y, lane
+    call vex_two(1, 1, 0, long_now, 20 + lane, d, x, y)                   ! vunpcklpd, vunpckhpd
+  end subroutine wide_lanes_of_two
 
   subroutine wide_half(d, x, half)                   ! 0 or 1: 16 bytes of x
     integer, intent(in) :: d, x, half
@@ -107,6 +118,11 @@ contains
     if (lane == 1) call vex_two(1, 1, 0, 0, 21, d, x, x)                  ! vunpckhpd
     if (lane == 0 .and. d /= x) call vex_two(1, 1, 0, 0, 40, d, none, x)  ! vmovapd
   end subroutine wide_lane
+
+  subroutine wide_lane_bits(d, x)                    ! lane 1 of two into a register for integers
+    integer, intent(in) :: d, x
+    call vex_number(3, 1, 1, 0, 22, x, none, d, 1)   ! vpextrq
+  end subroutine wide_lane_bits
 
   subroutine wide_swap(d, x, halves)                 ! the two lanes of each 16 bytes, halves: these themselves
     integer, intent(in) :: d, x
@@ -162,14 +178,13 @@ contains
     end if
   end subroutine wide_operation
 
-  ! Whole numbers of 64 bits, y without sign below 2**32. is_short: x also
-  subroutine wide_multiply_long(d, x, y, is_short)
+  subroutine wide_multiply_short(d, x, y)            ! whole numbers of 64 bits, both without sign below 2**32. y: also in_memory
     integer, intent(in) :: d, x, y
-    logical, intent(in) :: is_short
-    if (is_short) then
-      call vex_two(1, 1, 0, 1, 244, d, x, y)         ! vpmuludq
-      return
-    end if
+    call operate(1, 1, 0, 1, 244, d, x, y)           ! vpmuludq
+  end subroutine wide_multiply_short
+
+  subroutine wide_multiply_long(d, x, y)             ! only y is below 2**32
+    integer, intent(in) :: d, x, y
     call vex_number(1, 1, 0, 1, 115, 2, scratch, x, 32)                   ! the upper halves
     call vex_two(1, 1, 0, 1, 244, scratch, scratch, y)
     call vex_number(1, 1, 0, 1, 115, 6, scratch, scratch, 32)

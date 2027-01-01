@@ -7,15 +7,15 @@ module vector_code
   use values, only: code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, order, &
                     order_count, first_of, end_kind, end_value, to_1, to_2, new_block, new_operands, make_value, link_last, &
                     grow, fact_of, lanes_of, wide_name, wide_used, c_phi, c_bits, c_select, c_rare, &
-                    c_splat, c_reduce, c_wide, c_quiet, c_lane, &
-                    c_wide_call, wide_form, e_jump, e_branch, stands_before
+                    c_splat, c_reduce, c_wide, c_quiet, c_lane, c_pair, &
+                    c_wide_call, wide_form, e_jump, e_branch, stands_before, is_fused
   use edges, only: add_from, add_operand
   use loops, only: front_of
   use processor, only: has_avx2, is_arm64
   use number_ranges, only: find_range, is_never_negative, has_32_bits
   use vector_loops, only: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, role, need, lane, stride, twin, wide, &
                           uses, last_value, kept, rest, counter, limit, first_step, needs_last, steps, step_value, step_bytes, &
-                          from_round, from_front, role_of, minus_zero, part_sum, most_terms
+                          from_round, from_front, role_of, minus_zero, part_sum, most_terms, is_gathered
   use vector_lanes, only: together
   use vector_places, only: checks, check_store, check_other, is_strict
   implicit none
@@ -29,6 +29,8 @@ module vector_code
   integer :: masks                                   ! 1 while the last rounds are written, which only use some lanes
   integer :: mask_for(8)                             ! by the bytes of a lane, 4 or 8
   !$omp threadprivate(next_index, splats, splat_of, splat_lane, splat_value, prepare_block, masks, mask_for)
+  integer :: lanes_with_places, block_of_places, place_in_lane(4)      ! the addresses that were last taken out of lanes
+  !$omp threadprivate(lanes_with_places, block_of_places, place_in_lane)
   integer, parameter :: least_rest = 3, least_work = 8       ! rounds and operations from which on masks are faster
 
 contains
@@ -64,6 +66,7 @@ contains
     behind = question + 3
     prepare_block = prepare
     splats = 0
+    lanes_with_places = 0
     call find_count(front, h, count)
     type = type_of(count)
     least = together
@@ -165,6 +168,11 @@ contains
     integer :: v, w, x
     v = first_of(h)
     do while (v > 0)
+      if (is_gathered(v, h)) wide(v) = 0
+      v = next_of(v)
+    end do
+    v = first_of(h)
+    do while (v > 0)
       if (code_of(v) /= c_phi) then
         select case (role_of(v, h))
         case (r_linear)
@@ -237,6 +245,11 @@ contains
     answer = .false.
     if (needs_last .or. is_arm64) return             ! ARM has no loads and stores with masks
     work = 0
+    v = first_of(h)
+    do while (v > 0)
+      if (is_gathered(v, h)) return                  ! a lane without a number would have no address
+      v = next_of(v)
+    end do
     v = first_of(h)
     do while (v > 0)
       if (code_of(v) == o_load .or. code_of(v) == o_store) then
@@ -746,7 +759,10 @@ contains
     code = code_of(v)
     type = type_of(v)
     bytes = lane(v)
-    if (code == o_load .or. code == o_store) then
+    if (is_gathered(v, h)) then
+      if (wide(v) == 0) call write_gathered(v, b, h) ! otherwise its neighbour has
+      return
+    else if (code == o_load .or. code == o_store) then
       x = scalar((x_of(v)), b, h)
       y = 0
       if (code == o_store) y = in_lanes((y_of(v)), type, bytes, .false., b, h)
@@ -817,12 +833,17 @@ contains
       y = in_lanes((x_of(v)), type, bytes, .false., b, h)
       w = lanes_value(b, o_subtract, bytes, x, y)
       type_of(w) = type
+    else if (code == o_multiply .and. bytes == 8 .and. power_of_factor(v) > 0) then
+      x = in_lanes((x_of(v)), type, bytes, .false., b, h)
+      w = lanes_value(b, o_shift_left, bytes, x, 0)
+      n_of(w) = power_of_factor(v)
     else
       x = in_lanes((x_of(v)), type, bytes, .false., b, h)
       y = 0
       if (y_of(v) > 0) y = in_lanes((y_of(v)), type, bytes, .false., b, h)
       w = lanes_value(b, code, bytes, x, y)
       if (type_is_real(type)) type_of(w) = type
+      if (type_is_real(type) .and. n_of(v) == is_fused) n_of(w) = is_fused
       if (code == o_multiply .and. bytes == 8 .and. .not. type_is_real(type)) then      ! n = 2: x also has only 32 bits
         n_of(w) = 1
         if (has_32_bits((x_of(v)))) n_of(w) = 2
@@ -830,6 +851,105 @@ contains
     end if
     wide(v) = w
   end subroutine write_vector
+
+  function power_of_factor(v) result(power)          ! of 2 in a product of integers, 0: none
+    integer, intent(in) :: v
+    integer :: power
+    power = 0
+    if (type_is_real(type_of(v))) return
+    if (code_of(y_of(v)) /= o_constant) return
+    do power = 1, 30
+      if (n_of(y_of(v)) == ishft(1_int64, power)) return
+    end do
+    power = 0
+  end function power_of_factor
+
+  subroutine write_gathered(v, b, h)                 ! one load for each lane, or for each lane of v and of the next 8 bytes
+    integer, intent(in) :: v, b, h
+    integer :: partner, low, high, x, y
+    partner = neighbour_of(v, h)
+    if (partner == 0) then
+      wide(v) = all_lanes(v, 1, b, h)
+      return
+    end if
+    low = v
+    if (n_of(partner) < n_of(v)) low = partner
+    high = v + partner - low
+    x = all_rows(low, 1, b, h)
+    y = all_rows(low, 2, b, h)
+    wide(low) = made(b, c_pair, t_f64, x, y)
+    wide(high) = made(b, c_pair, t_f64, x, y)
+    lanes_of(wide(low)) = together
+    lanes_of(wide(high)) = together
+    n_of(wide(low)) = 1
+    n_of(wide(high)) = 2
+  end subroutine write_gathered
+
+  function neighbour_of(v, h) result(w)              ! a load that no one has written yet, 8 bytes away from v. 0: none
+    integer, intent(in) :: v, h
+    integer :: w
+    w = first_of(h)
+    do while (w > 0)
+      if (is_gathered(w, h) .and. x_of(w) == x_of(v) .and. abs(n_of(w) - n_of(v)) == 8 .and. wide(w) == 0) return
+      w = next_of(w)
+    end do
+  end function neighbour_of
+
+  function all_lanes(v, first, b, h) result(w)       ! a number for each
+    integer, intent(in) :: v, first, b, h
+    integer :: w, k, half, x, y
+    w = 0
+    do k = first, together, 2
+      x = load_of_lane(v, k, 0, b, h)
+      y = load_of_lane(v, k + 1, 0, b, h)
+      half = made(b, c_pair, t_f64, x, y)
+      lanes_of(half) = 2
+      w = beside(w, half, b)
+    end do
+  end function all_lanes
+
+  function all_rows(v, first, b, h) result(w)        ! of every second lane two numbers
+    integer, intent(in) :: v, first, b, h
+    integer :: w, k, x
+    w = 0
+    do k = first, together, 2
+      x = load_of_lane(v, k, 2, b, h)
+      w = beside(w, x, b)
+    end do
+  end function all_rows
+
+  function beside(x, y, b) result(w)                 ! two halves. x = 0: only y
+    integer, intent(in) :: x, y, b
+    integer :: w
+    w = y
+    if (x == 0) return
+    w = made(b, c_pair, t_f64, x, y)
+    lanes_of(w) = 4
+  end function beside
+
+  function load_of_lane(v, k, lanes, b, h) result(w) ! from the address in lane k. Integers, too, are t_f64: only their bits count
+    integer, intent(in) :: v, k, lanes, b, h
+    integer :: w, x, part
+    x = in_lanes((x_of(v)), t_i64, 8, .false., b, h)
+    if (x /= lanes_with_places .or. b /= block_of_places) then
+      do part = 1, 4
+        place_in_lane(part) = 0
+      end do
+    end if
+    lanes_with_places = x
+    block_of_places = b
+    if (place_in_lane(k) == 0) then
+      part = x
+      if (k == 3) part = half_of(x, 1, b)
+      if (k == 4) part = x_of(place_in_lane(3))      ! the lanes come in order, or the third before the fourth
+      place_in_lane(k) = made(b, c_lane, t_u64, part, 0)
+      n_of(place_in_lane(k)) = mod(k - 1, 2)
+    end if
+    w = made(b, o_load, t_f64, place_in_lane(k), 0)
+    n_of(w) = n_of(v)
+    fact_of(w) = fact_of(v)
+    lanes_of(w) = lanes
+  end function load_of_lane
 
   subroutine write_vector_convert(v, b, h, w)
     integer, intent(in) :: v, b, h

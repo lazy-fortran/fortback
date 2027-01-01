@@ -13,7 +13,7 @@ module vector_loops
   private
   public :: find_counter, from_round, from_front, count_uses, role_of, find_roles, as_vector, minus_zero, part_sum, is_worth_it
   public :: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, most_terms, role, need, lane, stride, twin, wide, uses
-  public :: last_value, kept, are_counted, rest, counter, limit, first_step, needs_last, steps, step_value, step_bytes
+  public :: is_gathered, last_value, kept, are_counted, rest, counter, limit, first_step, needs_last, steps, step_value, step_bytes
 
   integer :: widest = 32                             ! bytes of a register
   !$omp threadprivate(widest)
@@ -327,8 +327,9 @@ contains
   function is_worth_it(h) result(answer)
     integer, intent(in) :: h
     logical :: answer
-    integer :: v, work, terms
+    integer :: v, work, terms, gathered
     work = 0
+    gathered = 0
     terms = 0
     v = first_of(h)
     do while (v > 0)
@@ -337,9 +338,10 @@ contains
         work = work + 1
         if (code_of(v) == o_call .or. code_of(v) == o_divide .or. code_of(v) == o_square_root) work = work + 3
       end if
+      if (is_gathered(v, h)) gathered = gathered + 1
       v = next_of(v)
     end do
-    answer = terms == 0 .or. work >= 3*terms
+    answer = (terms == 0 .or. work >= 3*terms) .and. (gathered == 0 .or. work >= 6*gathered)
   end function is_worth_it
 
   subroutine find_role_of(v, h)
@@ -349,6 +351,7 @@ contains
     if (code == o_load .or. code == o_store) then
       x = role_of((x_of(v)), h)
       if (x == r_fixed .and. code == o_load) role(v) = r_fixed          ! no store of the loop may meet it, see ask_memory
+      if (is_gathered(v, h)) role(v) = r_vector
       if (x /= r_linear) return
       if (stride(x_of(v)) /= type_bytes(type_of(v))) return
       if (code == o_store) then
@@ -396,6 +399,16 @@ contains
       role(v) = r_vector
     end if
   end subroutine find_role_of
+
+  ! A load that finds the address of each round in a lane, as in a table. Each lane has a load of its own, so the numbers have as
+  ! many bytes as an address
+  function is_gathered(v, h) result(answer)
+    integer, intent(in) :: v, h
+    logical :: answer
+    answer = .false.
+    if (code_of(v) /= o_load) return
+    answer = role_of((x_of(v)), h) == r_vector .and. type_bytes(type_of(v)) == 8 .and. a_of(v) == 0 .and. z_of(v) == 0
+  end function is_gathered
 
   subroutine find_role_of_call(v, h)                 ! there has to be a function for a whole register
     integer, intent(in) :: v, h

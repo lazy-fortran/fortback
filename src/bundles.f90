@@ -8,11 +8,11 @@
 module bundles
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: t_f64, t_i32, t_none, o_call_address, o_copy_memory, o_clear_memory, o_load, o_store, o_add, o_subtract, &
-                o_multiply, o_divide, o_square_root, o_call, o_constant
+                o_multiply, o_divide, o_square_root, o_call, o_constant, type_is_real
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, index_of, block_of, first_of, next_of, lanes_of, &
                     fact_of, end_value, operand, has_list, has_effect, unlink, link_last, resolve, final_value, make_value, &
                     same_as, wide_form, wide_used, grow, m_pure, c_phi, c_wide_call, c_pair, c_lane, c_swap, c_add_subtract, &
-                    c_quiet, c_numbers, c_splat, new_operands, operand_from
+                    c_quiet, c_numbers, c_splat, new_operands, operand_from, is_fused
   use edges, only: sequence, reached_count
   use memory, only: open_memory, are_apart
   use simplify, only: remove_unused
@@ -252,6 +252,7 @@ contains
       answer = .true.
     else
       answer = code == o_add .or. code == o_subtract .or. code == o_multiply .or. code == o_divide .or. code == o_square_root
+      if (answer .and. type_is_real(type_of(v)) .and. (n_of(v) == is_fused .or. n_of(w) == is_fused)) answer = .false.
     end if
     if (.not. answer) return
     answer = .not. depends_on(v, w) .and. .not. depends_on(w, v)
@@ -456,7 +457,7 @@ contains
     if (v == 0 .or. w == 0) return
     if (place(v) == 0 .or. code_of(v) /= o_multiply .or. type_of(v) /= t_f64 .or. type_of(w) /= t_f64) return
     if (uses(v) /= 1 .or. bundle_of(v) > 0 .or. lanes_of(v) > 0 .or. lanes_of(w) > 0) return
-    if (code_of(y_of(v)) /= o_constant) return
+    if (code_of(y_of(v)) /= o_constant .or. n_of(v) == is_fused) return
     x = x_of(v)
     if (x == w) return
     if (.not. are_equal(x, w)) x = 0

@@ -12,7 +12,7 @@ module registers
                     same_as, final_value, unlink, make_value, link_first, link_last, operand_from, block_count, first_of, &
                     end_kind, end_value, to_1, order, order_count, is_reached, grow, grow_long, lanes_of, wide_used, has_list, &
                     is_constant, is_short, is_commutative, returns_twice, c_phi, c_bits, c_select, c_rare, c_quiet, c_fused, &
-                    c_numbers, c_wide_call, c_add_subtract, c_pair, e_branch
+                    c_numbers, c_wide_call, c_add_subtract, c_pair, c_lane, c_reduce, e_branch
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_depth, loop_head, loop_before, successors, &
                    successor
   use processor, only: registers_count, holds_reals, most_candidates, whole_register, real_register, is_kept, is_changed_by_copy, &
@@ -484,6 +484,8 @@ contains
           else if (can_fold((z_of(v)), v, last_change)) then
             folded(z_of(v)) = .true.
           end if
+        else if (code == c_pair .and. n_of(v) == 0 .and. .not. is_arm64) then
+          if (can_fold_half((y_of(v)), v, last_change)) folded(y_of(v)) = .true.
         else if (reads_memory(v)) then
           if (can_fold((y_of(v)), v, last_change)) then
             folded(y_of(v)) = .true.
@@ -525,6 +527,16 @@ contains
     end if
     if (y_of(v) == 0) answer = .false.
   end function reads_memory
+
+  function can_fold_half(w, v, last_change) result(answer)     ! the second half of a pair
+    integer, intent(in) :: w, v, last_change
+    logical :: answer
+    answer = .false.
+    if (code_of(w) /= o_load .or. block_of(w) /= block_of(v)) return
+    if (uses(w) /= 1 .or. place(w) < last_change .or. a_of(w) /= 0 .or. z_of(w) /= 0) return
+    if (2*max(lanes_of(w), 1) /= lanes_of(v)) return
+    answer = type_is_real(type_of(w)) .and. type_bytes(type_of(w)) == 8
+  end function can_fold_half
 
   function can_fold(w, v, last_change) result(answer)
     integer, intent(in) :: w, v, last_change
@@ -647,6 +659,7 @@ contains
     end if
     if (code >= o_and .and. code <= o_convert) return
     if (code == o_square_root .or. code == c_bits .or. code == c_select .or. code == c_fused .or. code == c_quiet) return
+    if (code == c_lane .or. code == c_reduce) return
     if (lanes_of(v) > 0) then
       if (code /= c_rare .and. code /= c_wide_call) return
     end if

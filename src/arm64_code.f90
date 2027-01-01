@@ -27,7 +27,7 @@ module arm64_code
                                real_spare
   use arm64_lanes, only: lanes_copy, lanes_bits, lanes_splat, lanes_splat_real, lanes_pair, lanes_lane, lanes_swap, &
                          lanes_operation, lanes_multiply_long, lanes_fused, lanes_shift, lanes_compare, lanes_select, &
-                         lanes_convert, lanes_reduce, lanes_narrow_bits, lanes_scratch
+                         lanes_convert, lanes_reduce, lanes_narrow_bits, lanes_lane_bits, lanes_scratch
   implicit none
   private
   public :: write_arm64_code
@@ -399,7 +399,11 @@ contains
     case (c_second)
       call copy_real(home(v), 1)
     case (c_lane)
-      call lanes_lane(home(v), fetch((x_of(v)), 0, table), int(n_of(v)))
+      if (is_real(v)) then
+        call lanes_lane(home(v), fetch((x_of(v)), 0, table), int(n_of(v)))
+      else
+        call lanes_lane_bits(home(v), fetch((x_of(v)), 0, table), int(n_of(v)))
+      end if
     case (c_reduce)
       call lanes_reduce(home(v), fetch((x_of(v)), 0, table), int(n_of(v)), (type_of(v)), lanes_of(x_of(v)))
     case (o_negate, o_square_root)
@@ -467,7 +471,7 @@ contains
       if (is_real(x_of(v))) call lanes_splat_real(d, x, bytes)
       if (.not. is_real(x_of(v))) call lanes_splat(d, x, bytes)
     case (c_pair)
-      call lanes_pair(d, x, y)
+      call lanes_pair(d, x, y, int(max(n_of(v), 1_int64)) - 1)
     case (c_swap)
       call lanes_swap(d, x)
     case (c_fused)

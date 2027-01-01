@@ -2,19 +2,20 @@
 ! whether several rounds fit into one. The loop gets its branches back in any case, because single rounds are faster with them.
 module flat_loops
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_bytes, t_i32, o_constant, o_and, o_xor, o_local, o_parameter, o_address, o_load, o_store, &
+  use ir, only: type_bytes, t_i32, o_constant, o_and, o_or, o_xor, o_local, o_parameter, o_address, o_load, o_store, &
                 o_add, o_subtract, o_multiply, o_shift_left, o_convert, o_divide, o_remainder, o_square_root
   use values, only: code_of, type_of, x_of, y_of, z_of, n_of, index_of, scale_of, a_of, lanes_of, block_of, next_of, first_of, &
                     end_kind, end_value, to_1, to_2, operand, operand_from, make_value, link_last, link_before, unlink, &
-                    final_value, is_pure, has_list, same_as, c_phi, c_select, e_none, e_jump, e_branch
+                    final_value, is_pure, is_constant, has_list, same_as, c_phi, c_select, e_none, e_jump, e_branch
   use edges, only: sequence, reached_count, loop_head, position, before_first, before_count, before, rename_before
   use processor, only: is_arm64
   use loops, only: can_always_be_loaded
+  use simplify, only: is_truth
   implicit none
   private
   public :: flatten, put_branches_back
 
-  integer, parameter :: most_blocks = 12, most_values = 200, most_choices = 24
+  integer, parameter :: most_blocks = 24, most_values = 300, most_choices = 24
   integer :: blocks, block_list(most_blocks)         ! of the loop, the first and the last one always run
   integer :: kind_of(most_blocks), value_of(most_blocks), first_way(most_blocks), second_way(most_blocks)
   integer :: count, value_list(most_values), stood_in(most_values)               ! all values in their order
@@ -86,6 +87,7 @@ contains
     integer, intent(in) :: h
     logical, intent(out) :: fits
     integer :: i, k, b, v, last
+    logical :: is_always_run
     fits = .false.
     blocks = 0
     count = 0
@@ -118,6 +120,8 @@ contains
           if (loop_head(before(k)) /= h) return
         end do
       end if
+      is_always_run = i == 1 .or. i == blocks
+      if (.not. is_always_run) is_always_run = all_ways_pass(b, last)
       v = first_of(b)
       do while (v > 0)
         if (count == most_values .or. lanes_of(v) > 0 .or. same_as(v) > 0) return
@@ -127,7 +131,7 @@ contains
         had_x(count) = x_of(v)
         had_y(count) = y_of(v)
         had_z(count) = z_of(v)
-        if (i > 1 .and. i < blocks) then
+        if (.not. is_always_run) then
           if (.not. is_harmless(v)) return
         end if
         v = next_of(v)
@@ -190,7 +194,28 @@ contains
     x_of(v) = one
     y_of(v) = other
     code_of(v) = c_select
+    call join_truths(v)
   end subroutine choose
+
+  subroutine join_truths(v)                          ! a choice of truths as z .and. x or z .or. y, which lanes know
+    integer, intent(in) :: v
+    integer :: w
+    if (.not. is_truth((z_of(v)), 2)) return
+    if (is_constant(y_of(v)) .and. is_truth((x_of(v)), 2)) then
+      if (n_of(y_of(v)) /= 0) return
+      code_of(v) = o_and
+      w = x_of(v)
+    else if (is_constant(x_of(v)) .and. is_truth((y_of(v)), 2)) then
+      if (n_of(x_of(v)) /= 1) return
+      code_of(v) = o_or
+      w = y_of(v)
+    else
+      return
+    end if
+    x_of(v) = z_of(v)
+    y_of(v) = w
+    z_of(v) = 0
+  end subroutine join_truths
 
   function all_ways_pass(d, b) result(answer)        ! d stands on every way from the first block to b
     integer, intent(in) :: d, b
@@ -239,6 +264,7 @@ contains
     if (.not. fits) return
     x = make_value(c_select, (type_of(v)), one, other, 0_int64)
     z_of(x) = final_value(end_value(s))
+    call join_truths(x)
     call link_before(x, v)
     choices = choices + 1
     choice_list(choices) = x

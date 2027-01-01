@@ -9,10 +9,11 @@ module memory
                     values_count, has_list, operand, fact_base, &
                     scope_start, lanes_of, &
                     final_block, s_own
+  use fixed_data, only: is_fixed
   use edges, only: sequence, reached_count, above, dominates, before_first, before_count, before
   implicit none
   private
-  public :: remove_overwritten
+  public :: remove_overwritten, never_changes
   public :: is_private
   public :: open_memory, start_state, note_effect, leave_state, state, state_before, made_by, state_block, passes, are_apart, &
             is_named, are_distinct
@@ -229,16 +230,25 @@ contains
     answer = code == o_call .or. code == o_call_address
   end function is_call
 
-  function never_changes(v) result(answer)
+  function never_changes(v) result(answer)           ! the memory of load v
     integer, intent(in) :: v
     logical :: answer
-    integer :: f
+    integer :: f, x, y, steps
     f = fact_of(v)
     do while (f > 0)
       if (fact_object(f) == 3) exit
       f = fact_outside(f)
     end do
     answer = f > 0
+    x = final_value(x_of(v))
+    do steps = 1, 4                                  ! constant data + places
+      if (answer) return
+      if (code_of(x) == o_address) answer = is_fixed((a_of(x)))
+      if (code_of(x) /= o_add) return
+      y = final_value(y_of(x))
+      x = final_value(x_of(x))
+      if (code_of(y) == o_address) x = y
+    end do
   end function never_changes
 
   ! No call changes what the load v finds between state s and the one before. If a descriptor stays only while an inlined procedure
@@ -314,6 +324,8 @@ contains
       return
     end if
     answer = are_distinct((fact_of(c)), (fact_of(v)), from)
+    if (answer) return
+    if (code_of(v) == o_load) answer = never_changes(v)
     if (answer) return
     x = final_value(x_of(c))
     y = final_value(x_of(v))

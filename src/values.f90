@@ -10,12 +10,12 @@ module values
                 o_negate, o_equal, o_not_equal, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, &
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
                 o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere, o_shared, &
-                o_any_order, o_pure, o_candidate
+                o_any_order, o_pure, o_candidate, o_one_rounding
   use processor, only: is_arm64
   implicit none
   private
   public :: stands_before
-  public :: m_mark, m_complete_mark, m_take, m_release, m_pure, add_variable, wide_form
+  public :: m_mark, m_complete_mark, m_take, m_release, m_pure, is_fused, add_variable, wide_form
   public :: lanes_of, wide_name, wide_used, rare_used, c_splat, c_reduce, c_wide, c_quiet, c_fused, c_wide_call, c_second
   public :: c_pair, c_lane, c_swap, c_add_subtract, c_numbers, c_rare
   public :: c_phi, c_bits, c_select, e_none, e_jump, e_branch, e_switch, e_return
@@ -28,8 +28,8 @@ module values
   public :: returns_twice, order, order_count, is_reached, variables, variable_offset, variable_bytes, own_bytes, &
             frame_bytes
   public :: is_ready_for_threads
-  public :: open_inlining, close_inlining, read_procedure, make_value, link_last, link_first, link_before, unlink, &
-            final_value, new_block, grow, grow_long, only_variable_at, whole_type
+  public :: open_inlining, close_inlining, read_procedure, expand_calls, has_late_calls, make_value, &
+            link_last, link_first, link_before, unlink, final_value, new_block, grow, grow_long, only_variable_at, whole_type
   public :: fact_of, fact_scope, fact_object, fact_outside, fact_base, fact_bytes, scope_start, joined_to, final_block
   public :: s_all, s_own, s_nothing, facts, add_fact, scopes
   public :: is_pure, has_effect, has_list, resolve, new_operands, class_of, is_commutative, is_constant, is_short
@@ -41,6 +41,7 @@ module values
   ! c_bits: the same bits as another type of this size
 
   integer(int64), parameter :: m_mark = 1, m_complete_mark = 2, m_take = 3, m_release = 4      ! n of a call, otherwise 0
+  integer(int64), parameter :: is_fused = 2          ! a product and its sum: they must get one rounding
   integer(int64), parameter :: m_pure = 5            ! its result depends only on its operands
 
   ! x, y, z are the operands. Load and store: x + index*scale + n is the address, y the value. Convert and c_bits: a is the type
@@ -58,7 +59,8 @@ module values
   !
   ! c_rare, also with several lanes: x, or the function a of y if z is not 0. n = 1: if z is 0. The function keeps all registers
   !
-  ! Values with two lanes, see bundles.f90. c_pair: the numbers x and y. c_lane: lane n of x as a number. c_swap: the lanes of x
+  ! Values with two lanes, see bundles.f90. c_pair: the numbers x and y, or
+  ! two halves. n = 1, 2: beside each other lane 0 or 1 of each 16 bytes of x and y. c_lane: lane n of x as a number. c_swap: the lanes of x
   ! exchanged. c_add_subtract: x - y in the low lane, x + y in the high one
   integer :: values_count
   integer :: pure_count = 0                          ! functions of this program with a form for several lanes
@@ -70,6 +72,8 @@ module values
   integer :: wide_name                               ! of the procedure that tells what the processor has, 0: none
   logical :: wide_used                               ! there are values with lanes
   logical :: rare_used                               ! and c_rare
+  logical :: has_late_calls = .false., is_expanding = .false.          ! of functions whose operations follow later
+  integer :: cut_kind, cut_value, cut_to_1, cut_to_2           ! the end of the block that expand_calls has opened
   integer, allocatable :: block_of(:), next_of(:), before_of(:)        ! 0: in no block
   integer, allocatable :: same_as(:)                 ! the value that has taken the place of this one, or 0
   integer, allocatable :: operand(:), operand_from(:)                  ! operand_from: the block before, for c_phi
@@ -158,7 +162,7 @@ module values
   !$omp threadprivate(frame_bytes, returns_twice, fitness, judged_reading, level, inside, given, given_value, given_fact, scope, given_count)
   !$omp threadprivate(local_base, result_place, return_nest, here, stack, stack_fact, popped, depth, nested, nest_code)
   !$omp threadprivate(nest_start, nest_end, nest_depth, nest_type, nest_test, nest_last, nest_value, label_block, labels)
-  !$omp threadprivate(label_shift, is_correct)
+  !$omp threadprivate(label_shift, is_correct, has_late_calls, is_expanding, cut_kind, cut_value, cut_to_1, cut_to_2)
   integer, parameter :: longest_test = 30            ! operations of a loop's test that are written twice
 
 contains
@@ -512,6 +516,8 @@ contains
     wide_name = 0
     wide_used = .false.
     rare_used = .false.
+    has_late_calls = .false.
+    is_expanding = .false.
     level = 0
     facts = 0
     scopes = s_own
@@ -637,7 +643,7 @@ contains
       end if
     case (o_object)
       call note_object(n, int(list%op(i)%a))
-    case (o_elsewhere, o_any_order, o_candidate)
+    case (o_elsewhere, o_any_order, o_candidate, o_one_rounding)
     case (o_pure)
       call note_pure(list, i)
     case (o_vectors)
@@ -690,6 +696,10 @@ contains
         call note_box_use(y)
         n = 0
         if (code == o_add .and. type_is_real(type) .and. list%op(i - 1)%code == o_any_order) n = 1     ! see vectors.f90
+        if (list%op(i - 1)%code == o_one_rounding .and. code_of(y) == o_multiply) then
+          n = is_fused                               ! see fused.f90
+          n_of(y) = is_fused
+        end if
         call push_address(add_value(code, type, x, y, n), fact)
       else if (code >= o_equal .and. code <= o_greater_equal) then
         y = pop()                                    ! a_of: the type of the operands
@@ -715,9 +725,12 @@ contains
         call read_rare(list, i, x)
         return
       end if
-      if (is_inlined(list, i)) then
-        call read_inside(list, i)
-        return
+      if (is_inlined(list, (list%op(i)%a), int(list%op(i)%n))) then
+        if (is_expanding .or. list%op(i - 1)%code /= o_pure .or. wide_form(list%op(i)%a, f_always) == 0) then
+          call read_inside(list, (list%op(i)%a), (list%op(i)%type), int(list%op(i)%n))
+          return
+        end if
+        has_late_calls = .true.
       end if
     end if
     count = int(list%op(i)%n)
@@ -1188,7 +1201,7 @@ contains
     integer, intent(in) :: name
     integer :: length
     length = loop_length
-    if (calls_of(name) == 1) length = single_length
+    if (calls_of(name) == 1 .or. wide_form(name, f_always) > 0) length = single_length
   end function longest_of
 
   subroutine judge(list, name)
@@ -1213,14 +1226,14 @@ contains
     fitness(name) = f_good
   end subroutine judge
 
-  function is_inlined(list, i) result(answer)
+  function is_inlined(list, name, count) result(answer)        ! the operands are on the stack
     type(code_list), intent(in) :: list
-    integer, intent(in) :: i                         ! the call
+    integer, intent(in) :: name, count
     logical :: answer
-    integer :: k, name, length, first, count, from, to
+    integer :: k, length, first, from, to
     answer = .false.
-    if (.not. knows_procedures .or. level == deepest .or. returns_twice .or. values_count > most_values) return
-    name = list%op(i)%a
+    if (.not. knows_procedures .or. level == deepest .or. returns_twice) return
+    if (values_count > most_values .and. wide_form(name, f_always) == 0) return
     do k = 1, level
       if (inside(k) == name) return
     end do
@@ -1231,7 +1244,7 @@ contains
         if (nest_code(k) == o_loop) answer = .true.
       end do
       if (length <= local_length) then               ! variables whose address it gets can move to registers
-        do k = 0, int(list%op(i)%n) - 1
+        do k = 0, count - 1
           if (code_of(stack(depth - k)) == o_local) answer = .true.
         end do
       end if
@@ -1239,7 +1252,6 @@ contains
       answer = .false.
     end if
     first = procedure_at(name)
-    count = int(list%op(i)%n)
     k = first
     do while (list%op(k)%code /= o_end_procedure)    ! the parameters have to be what the procedure loads
       k = k + 1
@@ -1262,14 +1274,11 @@ contains
     a_of(w) = type_of(v)
   end function as_type
 
-  recursive subroutine read_inside(list, call_place)
+  recursive subroutine read_inside(list, name, type, count)
     type(code_list), intent(in) :: list
-    integer, intent(in) :: call_place
-    integer :: i, k, count, name, type, x, old_given, old_nest, old_depth, old_scope, old_shift
+    integer, intent(in) :: name, type, count
+    integer :: i, k, x, old_given, old_nest, old_depth, old_scope, old_shift
     integer(int64) :: old_base, old_result, bytes
-    name = list%op(call_place)%a
-    type = list%op(call_place)%type
-    count = int(list%op(call_place)%n)
     old_given = given
     old_nest = return_nest
     old_base = local_base
@@ -1327,6 +1336,106 @@ contains
     local_base = old_base
     result_place = old_result
   end subroutine read_inside
+
+  ! The operations of the functions that read_call has left as calls. Until now equal calls could become one, and move out of loops
+  subroutine expand_calls(list)
+    type(code_list), intent(in) :: list
+    integer :: v, k, last, name, count, place, old_order
+    has_late_calls = .false.
+    is_expanding = .true.
+    last = values_count
+    do v = 1, last
+      if (block_of(v) == 0 .or. code_of(v) /= o_call) cycle
+      if (n_of(v) /= m_pure) cycle
+      name = a_of(v)
+      if (wide_form(name, f_always) == 0) cycle
+      count = y_of(v)
+      depth = 0
+      do k = 1, count
+        call push(final_value(operand(x_of(v) + k - 1)))
+      end do
+      if (.not. is_inlined(list, name, count)) cycle
+      place = order_count
+      do while (place > 0)
+        if (order(place) == block_of(v)) exit
+        place = place - 1
+      end do
+      if (place == 0) cycle                          ! nothing leads there any more
+      old_order = order_count
+      call open_at(v)
+      call read_inside(list, name, (type_of(v)), count)
+      k = pop()
+      same_as(v) = k
+      call close_at(v, place, old_order)
+    end do
+    is_expanding = .false.
+    if (has_waiting) call settle_facts()
+  end subroutine expand_calls
+
+  subroutine open_at(v)                              ! what follows is read in place of v, which still knows its neighbours
+    integer, intent(in) :: v
+    here = block_of(v)
+    last_of(here) = before_of(v)
+    if (before_of(v) == 0) first_of(here) = 0
+    if (before_of(v) > 0) next_of(before_of(v)) = 0
+    cut_kind = end_kind(here)
+    cut_value = end_value(here)
+    cut_to_1 = to_1(here)
+    cut_to_2 = to_2(here)
+    end_kind(here) = e_none
+  end subroutine open_at
+
+  subroutine close_at(v, place, old_order)                  ! what stood behind v goes on in the present block
+    integer, intent(in) :: v, place, old_order       ! place: of its block in order
+    integer :: b, w, next, k, added
+    b = block_of(v)
+    w = next_of(v)
+    do while (w > 0)
+      next = next_of(w)
+      call link_last(here, w)
+      w = next
+    end do
+    block_of(v) = 0
+    call end_block(cut_kind, cut_value, cut_to_1, cut_to_2)
+    end_type(here) = end_type(b)
+    case_first(here) = case_first(b)
+    case_count(here) = case_count(b)
+    case_count(b) = 0
+    if (cut_kind == e_jump .or. cut_kind == e_branch) call come_from(b, (to_1(here)))
+    if (cut_kind == e_branch .or. cut_kind == e_switch) call come_from(b, (to_2(here)))
+    if (cut_kind == e_switch) then
+      call come_from(b, (to_1(here)))
+      do k = case_first(here), case_first(here) + case_count(here) - 1
+        call come_from(b, (case_to(k)))
+      end do
+    end if
+    added = order_count - old_order                  ! the new blocks stand behind the old one
+    call grow(order, order_count + added)
+    do k = order_count, old_order + 1, -1            ! the new ones wait at the end
+      order(k + added) = order(k)
+    end do
+    do k = old_order, place + 1, -1
+      order(k + added) = order(k)
+    end do
+    do k = 1, added
+      order(place + k) = order(old_order + added + k)
+    end do
+  end subroutine close_at
+
+  subroutine come_from(b, s)                         ! the phis of block s: now from the present block instead of b
+    integer, intent(in) :: b, s
+    integer :: v, k
+    if (s == 0) return
+    v = first_of(s)
+    do while (v > 0)
+      if (code_of(v) == c_phi) then
+        do k = x_of(v), x_of(v) + y_of(v) - 1
+          if (operand_from(k) == b) operand_from(k) = here
+        end do
+      end if
+      v = next_of(v)
+    end do
+  end subroutine come_from
 
   subroutine shift_labels(list, first)               ! of the procedure whose operations begin here
     type(code_list), intent(in) :: list

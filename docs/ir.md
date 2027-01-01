@@ -46,7 +46,8 @@ Operations take their operands from a stack of values and put the result there. 
 | `elsewhere` | | first operation of a procedure whose code stands in another object file. It gets no code here and only serves to be read in place of its calls |
 | `fence` | | loads behind it read memory again |
 | `any_order` | | the `add` of real numbers behind it belongs to a sum whose terms can be added in any order |
-| `pure NAME n` | | the function of the call behind it depends only on its operands and changes no memory. `NAME` does the same for `n` numbers at once, in `ymm0`, `ymm1` and `ymm0`, or for `n = 1` in the lowest lane of `xmm0`, `xmm1` and `xmm0`. `n = -1` and `n = -2`: `NAME` gives this function in `xmm0` or `xmm1` and at the same time its partner, the function with the other of the two numbers, such as sine and cosine. Several lines can stand in front of one call. `n = 0`: there is none |
+| `one_rounding` | | the product and the `add` or `subtract` behind it, whose second operand it is, get one rounding. Only for processors with FMA |
+| `pure NAME n` | | the function of the call behind it depends only on its operands and changes no memory. `NAME` does the same for `n` numbers at once, in `ymm0`, `ymm1` and `ymm0`, or for `n = 1` in the lowest lane of `xmm0`, `xmm1` and `xmm0`. `n = -1` and `n = -2`: `NAME` gives this function in `xmm0` or `xmm1` and at the same time its partner, the function with the other of the two numbers, such as sine and cosine. Several lines can stand in front of one call. `n = 0`: there is none. `n = -3`: the function is its first operand, or `NAME` of the third one if the second one is not 0. `NAME` changes no register. `n = -4`: the operations of the function always replace its call |
 | `candidate NAME n T` | | in front of `call_address n T`: its address can be that of `NAME`. A comparison then leads to a direct call. Several lines can stand there, and other addresses stay possible |
 | `vectors NAME` | | loops of this procedure can use AVX2 if the procedure `NAME` returns 2, see [optimiser](optimiser.md) |
 | `object k n` | address | the same address. It belongs to object k of this procedure, and n bytes exist behind it. 0: not known. n < 0: -n bytes exist if the program uses any of them |
@@ -59,7 +60,7 @@ arguments and allocatable components. The number is 4 i + kind:
 | 0 | variable i, or an allocatable component i of any variable. Components have negative numbers, which mean the same in every procedure |
 | 1 | the descriptor of variable i |
 | 2 | as kind 0, but a pointer can reach it. Number 2 itself is everything that a pointer reaches |
-| 3 | as kind 1, but no call changes the descriptor while the procedure runs. Number 3 itself is memory that never changes |
+| 3 | as kind 1, but no call changes the descriptor while the procedure runs. Number 3 itself is memory that never changes. With n > 0 all places that the program calculates from this address are in it, so it can be loaded before the program asks for it |
 
 An address without `object` can belong to anything. Where memory passes from one object to another, as in `move_alloc`, stands a `fence`.
 

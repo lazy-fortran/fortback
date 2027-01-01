@@ -37,7 +37,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `fixed_data.f90` | loads from tables that no program changes are numbers |
 | `real_arithmetic.f90` | sums, products, quotients and comparisons of real constants, rounded as the processor does |
 | `processor.f90` | what the processor of the program has, set by the front end, and its registers |
-| `fused.f90` | a product that only a sum uses becomes one instruction with one rounding (FMA), if the processor has it |
+| `fused.f90` | a product that only sums use becomes one instruction with each of them, with one rounding (FMA), if the processor has it. It stays rounded if one of these sums depends on another, as in `y = a + p`, `rest = (a - y) + p` |
 | `registers.f90` | time in which each value is alive, one place for the values that a phi joins, registers by use for the time they are needed |
 | `code_layout.f90` | where jumps lead and the order of the moves at the end of a block, for every processor |
 | `machine_code.f90` | instructions of x86-64 as bytes |
@@ -111,6 +111,13 @@ short life share few registers. A result goes on in the register of an operand t
 The frame has the saved registers first, then the values without a register, then the variables. So the distances to these values
 are short: one byte on x86-64, one instruction on ARM64.
 
+## Functions inserted late
+
+A pure function that is always inserted (`pure` with -4, see [ir.md](ir.md)), such as `exp` or `erf` of fortrt, stays a call until the values of its procedure
+are stable. So two calls with the same number become one, a call moves in front of a loop, and `joins.f90` calculates it only on the ways of a
+branch that do not have it yet. Then `expand_calls` opens the block at each call and reads the function there, and the
+passes up to `loops` run once more. Equal results would be hard to find in the operations themselves, which can have branches.
+
 ## Calls of unknown procedures
 
 `candidate` names the procedures that a call through an address can reach. If the bodies are short, comparisons with their addresses
@@ -133,8 +140,10 @@ run time move by one element.
 - No lane is narrower than the widest one that the loop needs, because the number of rounds at once stays the same and each change of width costs an instruction.
 - A loop with at least 8 operations on whole numbers does its last rounds in one more round under a mask (`vpmaskmovd`). A masked store takes 12 cycles on Zen 3. The original loop then only runs if a question in front is answered with no.
 - **Branches:** both ways of a branch are calculated in every round if they have no division, root or call and all their loads are
-  from memory that is there. A store on one way gets a mask (AVX2, numbers of 4 or 8 bytes), or the old value if another store to
+  from memory that is there. What every round does anyway can be anything. A store on one way gets a mask (AVX2, numbers of 4 or 8 bytes), or the old value if another store to
   the same place always takes place.
+- **Tables:** a load of 8 bytes whose place comes from a lane, as in `t(iand(j, 127))` or `a(p(i))`, takes one load for each lane, if the
+  loop has at least 6 other operations for it. Two neighbouring numbers from the same places are loaded as pairs and sorted into two registers.
 - **Signs:** a narrow value widens by its own type up to the width of this type, and beyond it as the operation reads it.
 - **Operations:** loads, stores, sums, products, shifts by constants, logic, comparisons, `c_select`, conversions, square roots.
   Sums over the rounds only with whole numbers, because the order changes the result of real ones. For these the terms come from
@@ -161,13 +170,15 @@ Sine and cosine of the same number are joined before, and equal calls of functio
 ## Functions in place of calls
 
 A front end can name functions that always stand in place of their calls (`o_pure NAME, -4`), such as short series for `exp` or `sin`.
-Such a function has no branch, so loops and bundles take it in lanes. Its last operation is a call `rare(y, is_rare, x)`, marked with
+Loops and bundles take it in lanes. Its last operation is a call `rare(y, is_rare, x)`, marked with
 `o_pure STUB, -3`. The value `c_rare` stands for it: `y`, or in the lanes where `is_rare` holds what the exact function gives for `x`.
 
 - **Code:** one test and a jump behind the procedure, where `STUB` is called. It keeps all registers, so no value moves for it.
 - **`STUB` on x86-64:** `eax` has one bit for each lane that is rare, `ymm0` the arguments, `ymm1` the results.
 - **`STUB` on ARM64:** bits 0 and 32 of `x0`, arguments in `v0`, results in `v1`.
-- **Length:** when a short loop is written out, the function counts as one operation, as its call did.
+- **Second argument:** the front end passes it as `y` where `is_rare` holds, so that `STUB` finds it in the place of the result.
+- **Exact sums:** `one_rounding` asks for FMA where a formula needs what a product lost in its rounding.
+- **Length:** when a short loop is written out, the function counts as one operation, as its call did. It is known by `c_rare` and by loads from its tables.
 
 ## Processors
 
