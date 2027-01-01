@@ -26,6 +26,8 @@ module registers
             loads_at, stores_at
 
   integer, allocatable :: uses(:)                    ! number of uses of each value
+  integer, allocatable :: questions(:)               ! how many branches and choices of its block need the comparison
+  integer, parameter :: most_questions = 3
   logical, allocatable :: folded(:)                  ! a comparison that only the end of its block uses
   integer, allocatable :: place(:)                   ! of the operation in the program
   integer, allocatable :: block_begin(:), block_stop(:)
@@ -77,6 +79,7 @@ module registers
   integer, allocatable :: stay_host(:), stay_loop(:) ! the web that gives its register away for the loop, 0: the register was free
   !$omp threadprivate(stay_host, stay_loop)
   !$omp threadprivate(stays, stay_first, stay_next, stay_web, stay_register, stay_changes, stay_comes_in, stay_now, tried)
+  !$omp threadprivate(questions)
   !$omp threadprivate(uses, folded, place, block_begin, block_stop, use_first, use_place, use_block, used, used_count, parts)
   !$omp threadprivate(part_from, part_to, part_block, part_next, part_of, part_first, part_last, part_in, stamp, web, near)
   !$omp threadprivate(heir, frequency, weight, cost, homeless, in_the_way, meets_call, meets_copy, web_register, web_slot)
@@ -430,6 +433,7 @@ contains
     integer :: i, b, v, k
     do i = 1, values_count
       uses(i) = 0
+      questions(i) = 0
       folded(i) = .false.
     end do
     do i = 1, order_count
@@ -453,24 +457,35 @@ contains
     do i = 1, order_count
       b = order(i)
       v = end_value(b)
-      if (end_kind(b) /= e_branch) cycle
-      if (code_of(v) < o_equal .or. code_of(v) > o_greater_equal) cycle
-      folded(v) = uses(v) == 1 .and. block_of(v) == b
+      if (end_kind(b) == e_branch) call note_question(v, b)
+      v = first_of(b)
+      do while (v > 0)
+        if ((code_of(v) == c_select .or. code_of(v) == c_rare) .and. lanes_of(v) == 0) call note_question((z_of(v)), b)
+        v = next_of(v)
+      end do
     end do
     do i = 1, order_count
+      v = end_value(order(i))
+      if (v > 0 .and. end_kind(order(i)) == e_branch) folded(v) = questions(v) > 0 .and. questions(v) == uses(v)
       v = first_of(order(i))
       do while (v > 0)
-        if ((code_of(v) == c_select .or. code_of(v) == c_rare) .and. lanes_of(v) == 0) call fold_condition((z_of(v)), (block_of(v)))
+        if ((code_of(v) == c_select .or. code_of(v) == c_rare) .and. lanes_of(v) == 0) call fold_condition(z_of(v))
         v = next_of(v)
       end do
     end do
   end subroutine fold_comparisons
 
-  subroutine fold_condition(v, b)                    ! of a choice. Real numbers that are equal need two tests
+  ! A comparison is made where its answer is needed, also for several choices: once more costs less than the answer as a number
+  subroutine note_question(v, b)
     integer, intent(in) :: v, b
-    if (code_of(v) < o_equal .or. code_of(v) > o_greater_equal) return
-    if (type_is_real(a_of(v)) .and. (code_of(v) == o_equal .or. code_of(v) == o_not_equal)) return
-    folded(v) = uses(v) == 1 .and. block_of(v) == b
+    if (code_of(v) < o_equal .or. code_of(v) > o_greater_equal .or. block_of(v) /= b) return
+    questions(v) = questions(v) + 1
+  end subroutine note_question
+
+  subroutine fold_condition(v)                       ! of a choice. Real numbers that are equal need two tests
+    integer, intent(in) :: v
+    folded(v) = questions(v) > 0 .and. questions(v) == uses(v) .and. questions(v) <= most_questions
+    if (type_is_real(a_of(v)) .and. (code_of(v) == o_equal .or. code_of(v) == o_not_equal)) folded(v) = .false.
   end subroutine fold_condition
 
   ! A load whose number only one operation needs is done by this operation, if nothing between them can change the memory. That is
@@ -572,6 +587,7 @@ contains
     integer :: i
     call grow(uses, values_count + 1)
     call grow(place, values_count + 1)
+    call grow(questions, values_count + 1)
     call grow(use_first, values_count + 2)
     call grow(part_first, values_count + 1)
     call grow(part_last, values_count + 1)
@@ -891,6 +907,7 @@ contains
       if (web(i) /= i) cycle
       webs = webs + 1
       ranked(webs) = i
+      if (is_wide_number(i)) weight(i) = (weight(i) + 3)/4     ! most instructions take it from memory as fast as from a register
       cost(i) = min(weight(i), 1099511627776_int64)
       weight(i) = min(weight(i), 1099511627776_int64)*4096/length_of(i)
     end do

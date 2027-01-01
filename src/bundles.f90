@@ -28,6 +28,7 @@ module bundles
   integer(int64), parameter :: one = 4607182418800017408_int64            ! the bits of 1.0
   integer(int64), parameter :: minus = ishft(1_int64, 63)          ! the bit of the sign
   integer :: width
+  logical :: in_loop                                 ! of make_vectors, which has c_quiet behind it
 
   integer :: bundles_count
   integer, allocatable :: kind(:), low(:), high(:)   ! of each bundle: the values in its lanes
@@ -47,6 +48,7 @@ module bundles
   logical :: is_possible
   integer :: accesses                                ! operations with memory, in their order
   integer, allocatable :: access(:)
+  !$omp threadprivate(in_loop)
   !$omp threadprivate(width, bundles_count, kind, low, high, from_x, from_y, users, made, uses, bundle_of, place, mark, state, marks)
   !$omp threadprivate(members, member, new_order, ordered, is_possible, accesses, access)
 
@@ -183,6 +185,8 @@ contains
     if (members < 2) return
     bundles_count = 0
     trees = 0
+    in_loop = .false.
+    if (width == 2) in_loop = goes_on(b)
     do step = 1, 2                                   ! stores first, then what takes long by itself
       do i = 1, members - 1
         v = member(i)
@@ -195,7 +199,8 @@ contains
           if (.not. are_equal(v, w)) cycle
           if (trees == most_trees) exit
           trees = trees + 1
-          least = width - 1                          ! c_quiet
+          least = 0
+          if (width == 2 .and. .not. in_loop) least = 1                ! c_quiet
           if (code_of(v) == o_divide .or. code_of(v) == o_square_root) least = least + 1   ! its results wait for each other
           if (n_of(w) < n_of(v)) call try_tree(w, v, least)
           if (n_of(w) >= n_of(v)) call try_tree(v, w, least)
@@ -626,7 +631,9 @@ contains
     do k = first, bundles_count
       if (kind(k) == b_scaled .or. kind(k) == b_multiple) cycle       ! one product for one
       if (kind(k) /= b_equal) then
-        if (.not. are_constants((low(k)), (high(k)))) gain = gain - 1
+        if (are_constants((low(k)), (high(k)))) cycle
+        if (in_loop .and. low(k) == high(k) .and. place(low(k)) == 0) cycle                    ! made once in front of the loop
+        gain = gain - 1
         cycle
       end if
       code = code_of(low(k))
@@ -746,7 +753,7 @@ contains
         if (uses(low(k)) > users(k)) call take_lane(b, w, 0, (low(k)))
         if (uses(high(k)) > users(k)) call take_lane(b, w, 1, (high(k)))
       end if
-      if (i == last .and. .not. goes_on(b)) then
+      if (i == last .and. .not. in_loop) then
         call make_quiet(b)
         is_loud = .false.
       end if
@@ -813,6 +820,8 @@ contains
           operand_from(x) = 0
         end do
         w = make_value(c_numbers, t_f64, y, 4, 0_int64)
+      else if (is_doubled(final_value(v), 1) .and. is_doubled(w, 2) .and. x_of(final_value(v)) == x_of(w)) then
+        w = make_value(c_swap, t_f64, (x_of(w)), 0, 3_int64)
       else
         w = make_value(c_pair, t_f64, final_value(v), w, 0_int64)
         if (width == 2 .and. x_of(w) == y_of(w) .and. code_of(x_of(w)) == c_pair) then
@@ -871,6 +880,14 @@ contains
     call link_last(b, w)
     made(k) = w
   end function value_of
+
+  function is_doubled(v, half) result(answer)        ! twice the number in lane half - 1 of two
+    integer, intent(in) :: v, half
+    logical :: answer
+    answer = .false.
+    if (width /= 2 .or. code_of(v) /= c_pair) return
+    if (n_of(v) == half .and. x_of(v) == y_of(v)) answer = lanes_of(x_of(v)) == 2
+  end function is_doubled
 
   function product_of(b, x, y, z) result(w)          ! the lanes x times the constants (y, z)
     integer, intent(in) :: b, x, y, z

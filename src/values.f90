@@ -64,9 +64,9 @@ module values
   !
   ! c_rare, also with several lanes: x, or the function a of y if z is not 0. n = 1: if z is 0. The function keeps all registers
   !
-  ! Values with two lanes, see bundles.f90. c_pair: the numbers x and y, or
-  ! two halves. n = 1, 2: beside each other lane 0 or 1 of each 16 bytes of x and y. c_lane: lane n of x as a number. c_swap: the lanes of x
-  ! exchanged, n = 1: its halves, 2: the two lanes in the middle of four. c_add_subtract: x - y in the low lane, x + y in the high one
+  ! Values with two lanes, see bundles.f90. c_pair: the numbers x and y, or two halves. n = 1, 2: beside each other lane 0 or 1 of
+  ! each 16 bytes of x and y. c_lane: lane n of x as a number. c_swap: the lanes of x exchanged, n = 1: its halves, 2: the two lanes
+  ! in the middle of four, 3: the two of x, each twice. c_add_subtract: x - y in the low lane, x + y in the high one
   integer :: values_count
   integer :: pure_count = 0                          ! functions of this program with a form for several lanes
   integer :: pure_name(80), pure_wide(80), pure_lanes(80)

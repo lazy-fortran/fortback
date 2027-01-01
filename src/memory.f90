@@ -14,7 +14,7 @@ module memory
   implicit none
   private
   public :: remove_overwritten, never_changes
-  public :: is_private
+  public :: is_private, is_call
   public :: open_memory, start_state, note_effect, leave_state, state, state_before, made_by, state_block, passes, are_apart, &
             is_named, are_distinct
 

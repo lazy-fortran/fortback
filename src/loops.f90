@@ -15,7 +15,7 @@ module loops
   use values, only: s_nothing, fact_of, fact_object, fact_outside, fact_scope, scope_start, final_block, fact_base, fact_bytes, &
                     final_value
   use processor, only: has_avx2, is_arm64, inverts_divisors
-  use memory, only: is_named, state_block
+  use memory, only: is_named, state_block, is_call
   use simplify, only: state_of
   use fixed_data, only: is_fixed
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_head, loop_before, dominates, successors, &
@@ -698,7 +698,11 @@ contains
             end if
             if (is_load) then                        ! no operation of the loop writes there, and a loop without rounds is no loop
               if (is_in_loop((final_block((state_block(state_of(v))))), h)) exit
-              if (b /= h .and. .not. can_always_be_loaded(v)) exit
+              if (b /= h) then
+                if (.not. can_always_be_loaded(v)) then
+                  if (.not. is_reached_first(v, b, h)) exit
+                end if
+              end if
             end if
             target = front(h)
             h = loop_before(h)
@@ -923,6 +927,36 @@ contains
       if (.not. dominates(b, before(k))) answer = .false.
     end do
   end function runs_always
+
+  ! The first round of the loop h comes to the load v in block b, whatever it finds: it cannot leave the loop or call something before
+  function is_reached_first(v, b, h) result(answer)
+    integer, intent(in) :: v, b, h
+    logical :: answer
+    integer :: i, c, w
+    answer = .false.
+    if (.not. runs_always(b, h)) return
+    w = first_of(b)
+    do while (w > 0 .and. w /= v)
+      if (is_call(code_of(w))) return
+      w = next_of(w)
+    end do
+    do i = 1, reached_count
+      c = sequence(i)
+      if (c == b .or. .not. is_in_loop(c, h)) cycle
+      if (dominates(b, c)) cycle
+      if (end_kind(c) /= e_jump .and. end_kind(c) /= e_branch) return
+      if (.not. is_in_loop((final_block(to_1(c))), h)) return
+      if (end_kind(c) == e_branch) then
+        if (.not. is_in_loop((final_block(to_2(c))), h)) return
+      end if
+      w = first_of(c)
+      do while (w > 0)
+        if (is_call(code_of(w))) return
+        w = next_of(w)
+      end do
+    end do
+    answer = .true.
+  end function is_reached_first
 
   function is_same_in(v, h) result(answer)
     integer, intent(in) :: v, h
