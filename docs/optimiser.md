@@ -80,9 +80,9 @@ Parameters and results of calls have 64 bits, each with the sign of its type.
 | --- | --- |
 | `rax rcx xmm0 xmm1` | within one operation |
 | `rdx` | values. Divisions, memory copies, calls and the other operations that `leaves_spare` does not list change it |
-| `rbx rbp` | values that live across calls. A procedure that uses them saves them, and calls to assembly do so |
-| `rsi rdi r8` to `r13`, `xmm2` to `xmm15` | values. A call changes them. In a procedure with vectors, `xmm15` serves within one operation |
-| `r14` | distance to the data in memory. In an object file, where the linker knows the data, one more register for values |
+| `rbx rbp r12 r13` | values that live across calls. A procedure that uses them saves them, and so does assembly |
+| `rsi rdi r8` to `r11`, `xmm2` to `xmm15` | values. A call changes them. In a procedure with vectors, `xmm15` serves within one operation |
+| `r14` | distance to the data in memory. In an object file, where the linker knows the data, one more register for values, which a call keeps |
 | `r15` | frame |
 
 A value that is needed behind a call gets a copy for each loop without calls, in front of it if it comes from outside, behind it if
@@ -228,8 +228,8 @@ The passes are the same. `arm64_instructions.f90` gives each number its register
 | --- | --- |
 | `x0 x1 x2 d0 d1` | within one operation, as `rax rcx rdx xmm0 xmm1` |
 | `x9 x15 x16 x17 d28` to `d31` | within one instruction of A2, an address, a number |
-| `x27 x29` | values that live across calls |
-| `x3` to `x8`, `x10` to `x14`, `x19` to `x24`, `d2` to `d27` | values. A call changes them |
+| `x23 x24 x27 x29` | values that live across calls |
+| `x3` to `x8`, `x10` to `x14`, `x19` to `x22`, `d2` to `d27` | values. A call changes them |
 | `x25 x26 x28` | distance to the data, frame, stack pointer. A2 calls the first two `t6` and `t7` |
 
 - **Vectors:** NEON with 16 bytes (`arm64_lanes.f90`). Every ARM64 has it, so no loop asks for the processor. There are no accesses under a mask, so the loop as it was does the last rounds.

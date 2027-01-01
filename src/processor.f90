@@ -3,7 +3,7 @@
 module processor
   implicit none
   private
-  public :: whole_register, real_register, is_kept, is_changed_by_copy, is_spare, holds_reals
+  public :: whole_register, real_register, kept, is_kept, is_changed_by_copy, is_spare, holds_reals
   logical, public :: is_arm64 = .false.              ! ARM with 64 bits, otherwise x86-64
   logical, public :: has_avx2 = .false.              ! and AVX: three operands, 32 bytes at once. No question at run time
   logical, public :: has_fma = .false.               ! a product and a sum with one rounding
@@ -20,7 +20,10 @@ module processor
   integer, parameter, public :: first_slot = 64      ! places for values: registers, and from here on slots in memory
   integer, parameter, public :: most_candidates = 26           ! of one kind
   integer, parameter :: whole_of_arm64 = 19
-  integer, parameter :: arm64_choice(whole_of_arm64) = [6, 7, 8, 9, 10, 11, 12, 13, 3, 5, 48, 49, 50, 51, 52, 53, 54, 55, 56]
+  integer, parameter :: arm64_choice(whole_of_arm64) = [6, 7, 8, 9, 10, 11, 48, 49, 50, 51, 52, 53, 54, 12, 13, 55, 56, 3, 5]
+  integer, parameter, public :: kept_count = 5
+  integer, parameter :: x86_kept(kept_count) = [3, 5, 12, 13, 14]              ! rbx rbp r12 r13 r14
+  integer, parameter :: arm64_kept(kept_count) = [3, 5, 55, 56, 14]            ! x27 x29 x23 x24, and no value has the last one
   integer, parameter :: whole_of_x86 = 12, real_of_x86 = 14    ! how many of them, in the order in which they are tried
   integer, parameter :: x86_choice(whole_of_x86) = [2, 6, 7, 8, 9, 10, 11, 12, 13, 3, 5, 14]
 
@@ -49,10 +52,21 @@ contains
     end if
   end function real_register
 
-  pure function is_kept(r) result(answer)            ! by calls: rbx and rbp
+  pure function kept(i) result(r)                    ! the registers that a call keeps
+    integer, intent(in) :: i
+    integer :: r
+    r = x86_kept(i)
+    if (is_arm64) r = arm64_kept(i)
+  end function kept
+
+  pure function is_kept(r) result(answer)            ! by calls
     integer, intent(in) :: r
     logical :: answer
-    answer = r == 3 .or. r == 5
+    integer :: i
+    answer = .false.
+    do i = 1, kept_count
+      if (r == kept(i)) answer = .true.
+    end do
   end function is_kept
 
   pure function is_changed_by_copy(r) result(answer) ! copy_memory and clear_memory: rsi and rdi

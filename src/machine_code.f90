@@ -26,7 +26,7 @@ module machine_code
   use instructions, only: vex, m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
                           place_bytes, at_place, with_memory, is_wide_now, second_now, vex_operand, &
                           m_label, vex_two
-  use processor, only: has_avx2, first_slot
+  use processor, only: has_avx2, first_slot, kept, kept_count
   use wide_code, only: long_now, wide_pair, wide_halves, wide_half, wide_twice, wide_swap, wide_lane, wide_lane_bits, &
                        wide_lanes_of_two, &
                        wide_multiply_short
@@ -37,9 +37,9 @@ module machine_code
   private
   public :: write_machine_code
 
-  integer, parameter :: rax = 0, rcx = 1, rdx = 2, rbx = 3, rsp = 4, rbp = 5, rsi = 6, rdi = 7, r8 = 8, r15 = 15
+  integer, parameter :: rax = 0, rcx = 1, rdx = 2, rsp = 4, rsi = 6, rdi = 7, r8 = 8, r15 = 15
   integer, parameter :: xmm0 = 16, xmm1 = 17
-  ! Below r15: the place of the parameters, rbx and rbp if they are used, the slots, then the variables. So the bytes for the
+  ! Below r15: the place of the parameters, the registers of `kept` that are used, the slots, then the variables. So the bytes for the
   ! distance to a slot are few
   integer(int64) :: frame                            ! bytes of all this
   integer(int64) :: first_bytes                      ! in front of the slots
@@ -59,9 +59,10 @@ contains
     integer :: i, b, v, last
     gives_register = has_registers
     first_bytes = 0
-    if (is_used(rbx)) first_bytes = first_bytes + 8
-    if (is_used(rbp)) first_bytes = first_bytes + 8
-    if (has_wide_slots) first_bytes = 32
+    do i = 1, kept_count
+      if (is_used(kept(i))) first_bytes = first_bytes + 8
+    end do
+    if (has_wide_slots) first_bytes = iand(first_bytes + 8 + 31, -32_int64)       ! with that of the parameters
     frame = first_bytes + 8*slots
     if (needs_frame()) frame = frame + frame_bytes   ! no memory if all variables have become values
     frame = iand(frame + 15, -16_int64)
@@ -121,16 +122,17 @@ contains
     end do
   end subroutine write_machine_code
 
-  subroutine move_kept(code)                         ! rbx and rbp. 137: into the frame, 139: back
+  subroutine move_kept(code)                         ! the registers that a call keeps. 137: into the frame, 139: back
     integer, intent(in) :: code
     integer(int64) :: place
+    integer :: i
     place = -8
     if (has_wide_slots) place = -16
-    if (is_used(rbx)) then
-      call with_memory(0, 1, code, rbx, r15, place)
+    do i = 1, kept_count
+      if (.not. is_used(kept(i))) cycle
+      call with_memory(0, 1, code, kept(i), r15, place)
       place = place - 8
-    end if
-    if (is_used(rbp)) call with_memory(0, 1, code, rbp, r15, place)
+    end do
   end subroutine move_kept
 
   ! Where a block begins while the upper halves of the registers are in use: from the first operation with lanes to c_quiet

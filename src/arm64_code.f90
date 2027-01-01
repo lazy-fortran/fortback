@@ -20,7 +20,7 @@ module arm64_code
   use registers, only: register_of, slot_of, slots, has_wide_slots, is_folded, is_made_again, needs_place, is_used, &
                        enter_block, leave_block, list_stays, stay_now, stay_register, loads_at, stores_at
   use edges, only: loop_depth, loop_head
-  use processor, only: holds_reals, first_slot
+  use processor, only: holds_reals, first_slot, kept, kept_count
   use a2_lines, only: a2_text, line, put_label, labels, is_empty, distance_behind_data, makes_object, open_aside, close_aside, &
                       put_asides
   use arm64_instructions, only: word, three, two_reals, three_reals, add_number, set_number, copy, access, access_at, bit_field, &
@@ -34,7 +34,6 @@ module arm64_code
   public :: write_arm64_code
 
   integer, parameter :: result_register = 19, data_register = 25, frame_register = 26, stack_register = 28     ! t0, t6, t7
-  integer, parameter :: first_kept = 3, second_kept = 5        ! by calls, as numbers of `registers`
 
   ! Instructions with registers. The bits of the registers and that for 64 bits are added
   integer(int64), parameter :: i_add = 184549376_int64, i_subtract = 1258291200_int64, i_and = 167772160_int64, &
@@ -85,9 +84,10 @@ contains
     numbers = 0
     is_near = makes_object .and. values_count < 15000
     first_bytes = 0
-    if (is_used(first_kept)) first_bytes = first_bytes + 8
-    if (is_used(second_kept)) first_bytes = first_bytes + 8
-    if (has_wide_slots) first_bytes = 16
+    do i = 1, kept_count
+      if (is_used(kept(i))) first_bytes = first_bytes + 8
+    end do
+    if (has_wide_slots) first_bytes = iand(first_bytes + 15, -16_int64)
     frame = first_bytes + 8*slots
     if (needs_frame()) frame = frame + frame_bytes
     frame = iand(frame + 15, -16_int64)
@@ -125,12 +125,13 @@ contains
   subroutine move_kept(kind)                         ! 0: into the frame, 1: back
     integer, intent(in) :: kind
     integer(int64) :: place
+    integer :: i
     place = -8
-    if (is_used(first_kept)) then
-      call access(8, kind, .false., x_of_register(first_kept), frame_register, place)
+    do i = 1, kept_count
+      if (.not. is_used(kept(i))) cycle
+      call access(8, kind, .false., x_of_register(kept(i)), frame_register, place)
       place = place - 8
-    end if
-    if (is_used(second_kept)) call access(8, kind, .false., x_of_register(second_kept), frame_register, place)
+    end do
   end subroutine move_kept
 
   ! ------ Values in registers. All numbers of registers from here on are their bits in an instruction
