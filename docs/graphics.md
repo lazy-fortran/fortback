@@ -25,8 +25,8 @@ SPIR-V ── reader ───────────┘                     �
 | `barrier`, atomic operations with their order (step P2) | Fortran, shaders |
 | `f16`, packed numbers of 8 and 16 bits | AI models, shaders |
 | minimum, sum and similar over the lanes of a group | `reduce`, shaders |
-| reading an image with a sampler, writing an image | shaders |
-| input from the stage before, differences to the neighbour point, `discard` | shaders |
+| reading an image with a sampler (`sample`, done for NVIDIA), writing an image | shaders |
+| input from the stage before (`input`, `flat_input`, `output`, done for NVIDIA), differences to the neighbour point, `discard` | shaders |
 
 - An output may refuse the last two rows.
 - Whether a value is the same for all lanes is found by a pass and not written in the IR.

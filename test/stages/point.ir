@@ -1,0 +1,56 @@
+! The colour of a point: two thirds of the cases end early. Parameter: number of an image
+procedure point 32
+stage 2
+input f32 2
+input f32 3
+parameter 0
+load i32
+sample 16
+local 0
+input f32 0
+store f32
+flat_input f32 5
+input f32 -4
+less f32
+if
+local 16
+load f32
+output f32 0
+local 20
+load f32
+output f32 1
+local 24
+load f32
+output f32 2
+local 28
+load f32
+output f32 3
+return
+end
+flat_input i32 6
+constant i32 1
+and i32
+if
+local 0
+load f32
+output f32 0
+local 0
+load f32
+negate f32
+output f32 1
+else
+local 20
+load f32
+output f32 0
+input f32 -3
+output f32 1
+end
+constant f32 1056964608
+output f32 2
+local 0
+load f32
+local 28
+load f32
+multiply f32
+output f32 3
+end_procedure
