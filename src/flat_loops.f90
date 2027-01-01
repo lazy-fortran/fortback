@@ -162,7 +162,7 @@ contains
     if (code == c_phi .or. code == o_constant .or. code == o_local .or. code == o_parameter .or. code == o_address) return
     if (code == o_store) return
     if (code == o_load) then
-      if (can_always_be_loaded(v)) return
+      if (can_always_be_loaded(v, (block_list(1)))) return
       do i = 1, count - 1                            ! the first block is there already
         w = value_list(i)
         if (stood_in(i) /= block_list(1)) exit
