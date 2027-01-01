@@ -2,7 +2,8 @@
 module simplify
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: o_call, type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, &
-                t_f32, o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, o_subtract, &
+                t_f32, t_f64, o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, &
+                    o_subtract, &
                 o_multiply, o_divide, o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, &
                 o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert
   use values, only: values_count, block_count, code_of, type_of, x_of, y_of, z_of, index_of, n_of, a_of, block_of, next_of, &
@@ -11,6 +12,7 @@ module simplify
                     only_variable_at, lanes_of, m_pure, c_phi, c_bits, c_select, c_rare, e_jump, e_branch, is_fused
   use edges, only: sequence, reached_count, dominates
   use fixed_data, only: find_fixed_number
+  use processor, only: inverts_divisors
   use real_arithmetic, only: calculate_real, compare_reals, inverse_power_of_2
   use memory, only: open_memory, start_state, note_effect, leave_state, state, state_before, made_by, passes
   implicit none
@@ -463,6 +465,13 @@ contains
     if (is_known) w = build_constant((type_of(v)), n, v)
   end function simpler_load
 
+  function one_of(type) result(bits)
+    integer, intent(in) :: type
+    integer(int64) :: bits
+    bits = ishft(1023_int64, 52)
+    if (type == t_f32) bits = 1065353216
+  end function one_of
+
   recursive function simpler_real(v) result(w)
     integer, intent(in) :: v
     integer :: w, k, code, type
@@ -471,7 +480,11 @@ contains
     w = v
     code = code_of(v)
     type = type_of(v)
-    if (code == o_negate) return
+    if (code == o_negate) then
+      if (is_constant(x_of(v)) .and. type == t_f64) w = build_constant(type, ieor(n_of(x_of(v)), ishft(1_int64, 63)), v)
+      if (is_constant(x_of(v)) .and. type == t_f32) w = build_constant(type, ieor(n_of(x_of(v)), 2147483648_int64), v)
+      return
+    end if
     if (is_constant(x_of(v)) .and. .not. is_constant(y_of(v)) .and. (code == o_multiply .or. code == o_add)) then
       k = x_of(v)                                    ! numbers stand second, so that equal operations look the same
       x_of(v) = y_of(v)
@@ -489,6 +502,7 @@ contains
       w = x_of(v)
     else if (code == o_divide) then
       call inverse_power_of_2(type, (n_of(y_of(v))), n, is_known)
+      if (.not. is_known .and. inverts_divisors) call calculate_real(o_divide, type, one_of(type), (n_of(y_of(v))), n, is_known)
       if (is_known) w = build(o_multiply, type, x_of(v), build_constant(type, n, v), 0_int64, 0, v)
     end if
   end function simpler_real
@@ -496,8 +510,7 @@ contains
   function is_one(v) result(answer)
     integer, intent(in) :: v
     logical :: answer
-    answer = n_of(v) == ishft(1023_int64, 52)
-    if (type_of(v) == t_f32) answer = n_of(v) == 1065353216
+    answer = n_of(v) == one_of((type_of(v)))
   end function is_one
 
   ! The second operand is a number

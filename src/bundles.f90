@@ -12,7 +12,7 @@ module bundles
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, index_of, block_of, first_of, next_of, lanes_of, &
                     fact_of, end_value, operand, has_list, has_effect, unlink, link_last, resolve, final_value, make_value, &
                     same_as, wide_form, wide_used, grow, m_pure, c_phi, c_wide_call, c_pair, c_lane, c_swap, c_add_subtract, &
-                    c_quiet, c_numbers, c_splat, new_operands, operand_from, is_fused
+                    c_quiet, c_numbers, c_splat, new_operands, operand_from, is_fused, is_rounded
   use edges, only: sequence, reached_count
   use memory, only: open_memory, are_apart
   use simplify, only: remove_unused
@@ -723,6 +723,10 @@ contains
         w = make_value(code, t_f64, x, y, n)
         if (code == c_wide_call) a_of(w) = a_of(v)
       end if
+    end if
+    if (code_of(w) == o_multiply) then
+      if (code_of(v) == o_multiply .and. n_of(v) == is_rounded) n_of(w) = is_rounded
+      if (code_of(high(k)) == o_multiply .and. n_of(high(k)) == is_rounded) n_of(w) = is_rounded
     end if
     lanes_of(w) = 2*width
     call link_last(b, w)

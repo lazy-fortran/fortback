@@ -2,7 +2,7 @@
 module optimiser
   use buffers, only: buffer, open_buffer, put_text, put_byte_to
   use names, only: name_table, put_name
-  use ir, only: code_list, o_call
+  use ir, only: code_list, o_call, o_pure
   use values, only: read_procedure, expand_calls, has_late_calls
   use edges, only: tidy_blocks, find_blocks_before, find_dominators, find_loops, split_edges, keep_loops_together
   use copies, only: split_short_copies
@@ -12,16 +12,18 @@ module optimiser
   use two_results, only: part_results, repeat_conditions
   use promotion, only: promote_variables
   use simplify, only: simplify_values, remove_unused
+  use tail_calls, only: begin_again
   use temporaries, only: place_temporaries
   use memory, only: remove_overwritten
   use branches, only: simplify_branches
   use joins, only: join_ways
-  use loops, only: unroll_short_loops, open_loops, move_out_of_loops, widen_counters
+  use loops, only: unroll_short_loops, open_single_rounds, open_loops, move_out_of_loops, widen_counters
   use places, only: keep_in_loops
   use bundles, only: bundle_operations
   use addresses, only: add_addresses_in_front
   use vectors, only: make_vectors
-  use register_calls, only: call_in_registers, join_functions
+  use register_calls, only: call_in_registers, join_functions, take_from_registers
+  use values, only: f_itself
   use fixed_conditions, only: split_loops, split_for_strides
   use counters, only: drop_counters, share_counters
   use registers, only: choose_addresses, assign_registers, split_at_loops
@@ -43,7 +45,7 @@ contains
     type(code_list), intent(in) :: list
     integer, intent(in) :: first, last
     type(name_table), intent(in) :: table
-    logical :: is_correct, is_changed, is_split, is_joined
+    logical :: is_correct, is_changed, is_split, is_joined, has_registers
     integer :: i, save_name
     labels = 0
     foreign_uses = 0
@@ -52,7 +54,9 @@ contains
     call put_name(a2_text, table, list%op(first)%a)
     call put_byte_to(a2_text, 10)
     save_name = 0
+    has_registers = .false.
     do i = first, last
+      if (list%op(i)%code == o_pure .and. list%op(i)%n == f_itself) has_registers = .true.
       if (list%op(i)%code /= o_call) cycle
       if (is_named(table, list%op(i)%a, 'save_place')) save_name = list%op(i)%a
     end do
@@ -61,6 +65,12 @@ contains
     call tidy_blocks()
     call find_dominators()
     call make_values_stable(is_changed)
+    call begin_again((list%op(first)%a), is_split)
+    if (is_split) then
+      call tidy_blocks()
+      call find_dominators()
+      call make_values_stable(is_changed)
+    end if
     if (has_late_calls) then
       call join_late_calls()
       call expand_calls(list)
@@ -79,6 +89,11 @@ contains
     call call_in_registers(is_changed)
     if (is_changed .or. is_joined) call simplify_values(is_changed)    ! what uses their results
     call part_results(is_changed)
+    if (has_registers) then
+      call take_from_registers(is_correct)
+      if (.not. is_correct .or. is_arm64) call reject(table, list%op(first)%a)
+      call simplify_values(is_changed)
+    end if
     call repeat_conditions()
     call keep_bits_in_place()
     call fuse_products()
@@ -96,7 +111,7 @@ contains
     call assign_registers()
     call keep_loops_together()
     if (is_arm64) call write_arm64_code(table)
-    if (.not. is_arm64) call write_machine_code(table)
+    if (.not. is_arm64) call write_machine_code(table, has_registers)
   end subroutine write_procedure
 
   subroutine make_values_stable(is_changed)
@@ -192,6 +207,12 @@ contains
       call find_blocks_before()
       call find_dominators()
       call simplify_values(is_changed)
+      call open_single_rounds(is_changed)
+      if (is_changed) then
+        call tidy_blocks()
+        call find_dominators()
+        call simplify_values(is_changed)
+      end if
     end if
     call tidy_blocks()
     call find_dominators()

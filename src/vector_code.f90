@@ -3,18 +3,19 @@ module vector_code
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_bytes, type_is_real, t_i8, t_i16, t_i32, t_i64, t_u8, t_u64, t_f64, o_constant, o_load, o_store, o_add, &
                 o_subtract, o_multiply, o_and, o_or, o_shift_left, o_shift_right, o_equal, o_not_equal, o_greater_equal, &
-                o_less_equal, o_convert, o_negate, o_call
+                o_less_equal, o_convert, o_negate, o_call, o_divide, o_square_root
   use values, only: code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, order, &
                     order_count, first_of, end_kind, end_value, to_1, to_2, new_block, new_operands, make_value, link_last, &
                     grow, fact_of, lanes_of, wide_name, wide_used, c_phi, c_bits, c_select, c_rare, &
                     c_splat, c_reduce, c_wide, c_quiet, c_lane, c_pair, &
-                    c_wide_call, wide_form, e_jump, e_branch, stands_before, is_fused
+                    c_wide_call, wide_form, e_jump, e_branch, stands_before, is_fused, is_rounded, is_constant
   use edges, only: add_from, add_operand
   use loops, only: front_of
   use processor, only: has_avx2, is_arm64
   use number_ranges, only: find_range, is_never_negative, has_32_bits
   use vector_loops, only: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, role, need, lane, stride, twin, wide, &
-                          uses, last_value, kept, rest, counter, limit, first_step, needs_last, steps, step_value, step_bytes, &
+                          uses, last_value, begun, kept, rest, counter, limit, first_step, needs_last, steps, step_value, &
+                              step_bytes, &
                           from_round, from_front, role_of, minus_zero, part_sum, most_terms, is_gathered
   use vector_lanes, only: together
   use vector_places, only: checks, check_store, check_other, is_strict
@@ -33,6 +34,13 @@ module vector_code
   !$omp threadprivate(lanes_with_places, block_of_places, place_in_lane)
   integer, parameter :: least_rest = 3, least_work = 8       ! rounds and operations from which on masks are faster
 
+  ! The unrolled loop
+  integer :: pass                                    ! rounds of h in one of the new loop that is written: together or more
+  integer :: copy                                    ! of the round, from 0 on
+  integer, parameter :: most_sums = 4, most_copies = 4, most_left = 24
+  integer :: left_count, left_value(most_left)       ! what the phis of the next loop get from it, in the order of open_phis
+  !$omp threadprivate(pass, copy, left_count, left_value)
+
 contains
 
   !
@@ -50,20 +58,34 @@ contains
   !   behind:  are there rounds left?              otherwise done
   !   some:    the last rounds
   !   done:    the exit of h
+  !
+  ! A short loop gets another one in front, which does several rounds of it in one, with a sum for each. It leaves at least one
+  ! round, so that nothing else changes:
+  !
+  !   prepare: enough for the unrolled loop?       otherwise loop
+  !   ready:   its last counter
+  !   big:     the unrolled loop
+  !   joined:  one sum of all, then loop
 
   subroutine build(h)
     integer, intent(in) :: h
     integer :: front, question, prepare, loop, behind, exit_block, v, count, least, k, new_rest, now_rest, type, left, index
+    integer :: copies, joined
     logical :: has_mask
     wide_used = .true.
     front = front_of(h)
     exit_block = to_1(h)
     if (exit_block == h) exit_block = to_2(h)
     has_mask = takes_mask(h)
-    call new_blocks(h, 4, question)
+    copies = 1
+    if (.not. has_mask) copies = copies_for(h)
+    k = 0
+    if (copies > 1) k = 3
+    call new_blocks(h, 4 + k, question)
     prepare = question + 1
-    loop = question + 2
-    behind = question + 3
+    joined = question + 4
+    loop = question + 2 + k
+    behind = question + 3 + k
     prepare_block = prepare
     splats = 0
     lanes_with_places = 0
@@ -83,7 +105,14 @@ contains
     to_2(question) = h
     end_kind(prepare) = e_jump
     to_1(prepare) = loop
-    call find_ends(h, prepare, count, left, index)
+    masks = 0
+    copy = 0
+    left_count = 0
+    if (copies > 1) call write_unrolled(h, prepare, loop, count, least, copies)
+    pass = together
+    k = 0
+    if (needs_last) k = 1
+    call find_ends(h, prepare, count, k, left, index)
     call open_phis(h, prepare, loop)
     call open_ramps(h, prepare, loop)
     if (rest > 0) then
@@ -91,12 +120,12 @@ contains
     else
       now_rest = new_phi(loop, prepare, type, count)
     end if
-    masks = 0
     call write_round(loop, h)
     new_rest = made(loop, o_add, type, now_rest, whole(loop, type, int(-together, int64)))
     call close_phis(h, loop, new_rest, index)
     call close_ramps(h, loop)
     if (rest == 0) call close_phi(now_rest, loop, new_rest)
+    if (left_count > 0) call add_left(h, joined, now_rest)
     end_kind(loop) = e_branch
     if (index > 0) then
       end_value(loop) = compared(loop, o_not_equal, (type_of(index)), next_index, (last_value(index)))
@@ -126,17 +155,249 @@ contains
     if (k == 1) call add_from(exit_block, h, behind)
   end subroutine build
 
-  ! What is known in front of the loop: the rounds that it leaves over, last_value of each linear phi, and index: the one
-  ! whose last value ends the loop, so that no other counter is needed. 0: none
-  subroutine find_ends(h, b, count, left, index)
-    integer, intent(in) :: h, b, count
+  ! How many rounds of the new loop one of the unrolled loop does. 1: none, because other things than its end take the time
+  function copies_for(h) result(copies)
+    integer, intent(in) :: h
+    integer :: copies, v, work, sums, phis
+    integer(int64) :: rounds
+    copies = 1
+    work = 0
+    sums = 0
+    phis = 1
+    v = first_of(h)
+    do while (v > 0)
+      if (code_of(v) == c_phi) phis = phis + 1
+      if (is_ramp(v, h)) phis = phis + 1
+      if (role(v) == r_ordered .or. is_gathered(v, h)) return
+      if (code_of(v) == o_store .and. .not. is_arm64) return            ! Zen 3 stores faster without it
+      if (role(v) == r_sum .and. code_of(v) == c_phi) sums = sums + 1
+      if (role(v) == r_vector .or. role(v) == r_mask) then
+        if (code_of(v) == o_call .or. code_of(v) == c_rare .or. code_of(v) == o_divide .or. code_of(v) == o_square_root) return
+        work = work + 1
+      end if
+      v = next_of(v)
+    end do
+    if (sums > most_sums .or. phis > most_left) return
+    if (work <= 12) copies = 2
+    if (work <= 6) copies = most_copies
+    if (sums > 0 .and. .not. is_arm64) copies = min(copies, 8/sums)     ! each needs a register
+    if (rest > 0) then                               ! the loop may be too short, if its rounds are known
+      v = from_front(rest, h)
+      if (.not. is_constant(v)) return
+      rounds = n_of(v)
+    else
+      v = from_front(counter, h)
+      if (.not. is_constant(v) .or. .not. is_constant(limit)) return
+      rounds = n_of(limit) - n_of(v) + 1 - first_step
+    end if
+    do while (copies > 1 .and. rounds <= (copies + 1)*together)
+      copies = copies/2
+    end do
+  end function copies_for
+
+  ! What round k of the unrolled loop begins with, from 0 on. origin and start: the phis
+  subroutine begin_copy(h, b, k, origin, start)
+    integer, intent(in) :: h, b, k
+    integer, intent(in) :: origin(:), start(:)
+    integer :: v, i, sum
+    copy = k
+    i = 0
+    sum = k*most_sums
+    v = first_of(h)
+    do while (v > 0)
+      if (is_ramp(v, h) .and. k > 0) then
+        call next_ramp(v, b)
+      else if (role(v) /= r_linear) then
+        wide(v) = 0
+      end if
+      if (k == 1) begun(v) = twin(v)
+      twin(v) = 0
+      if (code_of(v) == c_phi) then
+        i = i + 1
+        twin(v) = origin(i)
+        if (role(v) == r_linear .and. k > 0) then
+          twin(v) = made(b, o_add, (type_of(v)), (origin(i)), whole(b, (type_of(v)), k*together*stride(v)))
+        end if
+        if (role(v) == r_sum) then
+          sum = sum + 1
+          wide(v) = start(sum)
+        end if
+      end if
+      v = next_of(v)
+    end do
+  end subroutine begin_copy
+
+  subroutine next_ramp(v, b)                         ! the numbers of the next round
+    integer, intent(in) :: v, b
+    integer :: step
+    step = splat(whole(prepare_block, t_i64, together*stride(v)), (lane(v)))
+    wide(v) = lanes_value(b, o_add, (lane(v)), (wide(v)), step)
+  end subroutine next_ramp
+
+  ! The phis of the loop also get what the unrolled one leaves
+  subroutine add_left(h, joined, now_rest)
+    integer, intent(in) :: h, joined, now_rest
+    integer :: v, w, i
+    i = 0
+    v = first_of(h)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) exit
+      i = i + 1
+      w = twin(v)
+      if (role(v) == r_sum) w = wide(v)
+      call add_operand(w, (left_value(i)), joined)
+      v = next_of(v)
+    end do
+    v = first_of(h)
+    do while (v > 0)
+      if (is_ramp(v, h)) then
+        i = i + 1
+        call add_operand((wide(v)), (left_value(i)), joined)
+      end if
+      v = next_of(v)
+    end do
+    if (rest == 0) call add_operand(now_rest, (left_value(i + 1)), joined)
+  end subroutine add_left
+
+  subroutine write_unrolled(h, prepare, loop, count, least, copies)
+    integer, intent(in) :: h, prepare, loop, count, least, copies
+    integer :: ready, big, joined, type, left, index, now_rest, new_rest, k, v, i, sums, x, next
+    integer :: start(most_sums*most_copies), total(most_sums*most_copies), origin(most_left), phis
+    integer :: ramp_phi(most_left)
+    type = type_of(count)
+    ready = prepare + 1
+    big = prepare + 2
+    joined = prepare + 3
+    pass = copies*together
+    end_kind(prepare) = e_branch
+    end_value(prepare) = compared(prepare, o_greater_equal, type, count, whole(prepare, type, int(pass + least, int64)))
+    to_1(prepare) = ready
+    to_2(prepare) = loop
+    end_kind(ready) = e_jump
+    to_1(ready) = big
+    call find_ends(h, ready, count, least, left, index)
+    call open_phis(h, ready, big)
+    call open_ramps(h, ready, big)
+    if (rest > 0) then
+      now_rest = twin(rest)
+    else
+      now_rest = new_phi(big, ready, type, count)
+    end if
+    sums = 0                                         ! the same phis of the sums for each copy
+    phis = 0
+    v = first_of(h)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) exit
+      phis = phis + 1
+      origin(phis) = twin(v)
+      if (role(v) == r_sum) then
+        sums = sums + 1
+        start(sums) = wide(v)
+        do k = 1, copies - 1
+          i = sums + k*most_sums
+          start(i) = new_phi(big, ready, (type_of(wide(v))), (operand(x_of(wide(v)))))
+          lanes_of(start(i)) = together
+        end do
+      end if
+      v = next_of(v)
+    end do
+    i = 0
+    v = first_of(h)
+    do while (v > 0)
+      if (is_ramp(v, h)) then
+        i = i + 1
+        ramp_phi(i) = wide(v)
+      end if
+      v = next_of(v)
+    end do
+    do k = 0, copies - 1
+      if (k > 0) call begin_copy(h, big, k, origin, start)
+      call write_round(big, h)
+      i = k*most_sums
+      v = first_of(h)
+      do while (v > 0)
+        if (code_of(v) /= c_phi) exit
+        if (role(v) == r_sum) then
+          i = i + 1
+          total(i) = wide(from_round(v, h))
+        end if
+        v = next_of(v)
+      end do
+    end do
+    call begin_copy(h, big, 0, origin, start)
+    new_rest = made(big, o_add, type, now_rest, whole(big, type, int(-pass, int64)))
+    i = 0
+    v = first_of(h)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) exit
+      left_count = left_count + 1
+      if (role(v) == r_sum) then
+        i = i + 1
+        do k = 0, copies - 1
+          call close_phi((start(i + k*most_sums)), big, (total(i + k*most_sums)))
+        end do
+        next = from_round(v, h)
+        x = total(i)
+        do k = 1, copies - 1
+          x = lanes_value(joined, code_of(next), lane(v), x, total(i + k*most_sums))
+          if (type_is_real(type_of(v))) type_of(x) = type_of(v)
+        end do
+        left_value(left_count) = x
+      else
+        next = new_rest
+        if (v /= rest) next = made(big, o_add, type_of(v), twin(v), whole(big, type_of(v), pass*stride(v)))
+        if (v == index) next_index = next
+        call close_phi((twin(v)), big, next)
+        left_value(left_count) = next
+      end if
+      v = next_of(v)
+    end do
+    i = 0
+    v = first_of(h)
+    do while (v > 0)
+      if (is_ramp(v, h)) then
+        i = i + 1
+        call next_ramp(v, big)
+        call close_phi((ramp_phi(i)), big, (wide(v)))
+        left_count = left_count + 1
+        left_value(left_count) = wide(v)
+      end if
+      v = next_of(v)
+    end do
+    if (rest == 0) then
+      call close_phi(now_rest, big, new_rest)
+      left_count = left_count + 1
+      left_value(left_count) = new_rest
+    end if
+    end_kind(big) = e_branch
+    if (index > 0) then
+      end_value(big) = compared(big, o_not_equal, (type_of(index)), next_index, (last_value(index)))
+    else
+      end_value(big) = compared(big, o_greater_equal, type, new_rest, whole(big, type, int(pass + least, int64)))
+    end if
+    to_1(big) = big
+    to_2(big) = joined
+    end_kind(joined) = e_jump
+    to_1(joined) = loop
+    v = first_of(h)
+    do while (v > 0)                                 ! the next loop begins anew
+      twin(v) = 0
+      wide(v) = 0
+      v = next_of(v)
+    end do
+  end subroutine write_unrolled
+
+  ! What is known in front of the loop: the rounds that it leaves over, at least this many, last_value of each linear phi, and index:
+  ! the one whose last value ends the loop, so that no other counter is needed. 0: none
+  subroutine find_ends(h, b, count, least, left, index)
+    integer, intent(in) :: h, b, count, least
     integer, intent(out) :: left, index
     integer :: v, done, type, rounds
     type = type_of(count)
     left = count
-    if (needs_last) left = made(b, o_add, type, count, whole(b, type, -1_int64))
-    left = made(b, o_and, type, left, whole(b, type, int(together - 1, int64)))
-    if (needs_last) left = made(b, o_add, type, left, whole(b, type, 1_int64))
+    if (least > 0) left = made(b, o_add, type, count, whole(b, type, int(-least, int64)))
+    left = made(b, o_and, type, left, whole(b, type, int(pass - 1, int64)))
+    if (least > 0) left = made(b, o_add, type, left, whole(b, type, int(least, int64)))
     done = made(b, o_subtract, type, count, left)
     index = 0
     v = first_of(h)
@@ -576,7 +837,7 @@ contains
     v = first_of(h)
     do while (v > 0)
       if (is_ramp(v, h)) then
-        w = ramp(splat(first_value(v, prepare, h), (lane(v))), v, prepare)
+        w = ramp(splat(first_value(v, prepare_block, h), (lane(v))), v, prepare_block)     ! as splat does
         wide(v) = new_phi(loop, prepare, type_of_lane((lane(v)), .true.), w)
         lanes_of(wide(v)) = together
       end if
@@ -688,6 +949,21 @@ contains
     twin(v) = w
   end function scalar
 
+  ! The address of a load or store. In an unrolled round all copies take that of the first one, with another distance
+  subroutine find_address(v, b, h, x, distance)
+    integer, intent(in) :: v, b, h
+    integer, intent(out) :: x
+    integer(int64), intent(out) :: distance
+    distance = 0
+    if (copy > 0 .and. role_of(v, h) == r_linear) then
+      x = begun(v)
+      distance = copy*together*stride(v)
+      if (x > 0) return
+      distance = 0
+    end if
+    x = scalar(v, b, h)
+  end subroutine find_address
+
   function splat(v, bytes) result(w)                 ! made in front of the loop
     integer, intent(in) :: v, bytes
     integer :: w, i
@@ -756,6 +1032,7 @@ contains
   subroutine write_vector(v, b, h)
     integer, intent(in) :: v, b, h
     integer :: code, x, y, w, bytes, type, z
+    integer(int64) :: distance
     code = code_of(v)
     type = type_of(v)
     bytes = lane(v)
@@ -763,7 +1040,7 @@ contains
       if (wide(v) == 0) call write_gathered(v, b, h) ! otherwise its neighbour has
       return
     else if (code == o_load .or. code == o_store) then
-      x = scalar((x_of(v)), b, h)
+      call find_address((x_of(v)), b, h, x, distance)
       y = 0
       if (code == o_store) y = in_lanes((y_of(v)), type, bytes, .false., b, h)
       z = 0
@@ -773,7 +1050,7 @@ contains
         if (z > 0) w = lanes_value(b, o_and, bytes, w, z)
         z = w
       end if
-      w = make_value(code, type, x, y, n_of(v))
+      w = make_value(code, type, x, y, n_of(v) + distance)
       fact_of(w) = fact_of(v)
       lanes_of(w) = together
       z_of(w) = z
@@ -843,7 +1120,7 @@ contains
       if (y_of(v) > 0) y = in_lanes((y_of(v)), type, bytes, .false., b, h)
       w = lanes_value(b, code, bytes, x, y)
       if (type_is_real(type)) type_of(w) = type
-      if (type_is_real(type) .and. n_of(v) == is_fused) n_of(w) = is_fused
+      if (type_is_real(type) .and. (n_of(v) == is_fused .or. n_of(v) == is_rounded)) n_of(w) = n_of(v)
       if (code == o_multiply .and. bytes == 8 .and. .not. type_is_real(type)) then      ! n = 2: x also has only 32 bits
         n_of(w) = 1
         if (has_32_bits((x_of(v)))) n_of(w) = 2

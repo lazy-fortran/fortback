@@ -1,13 +1,14 @@
 ! Functions with a form for one number get it in a register and not on the stack, two functions of the same number one call.
 module register_calls
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_is_real, o_call
+  use ir, only: type_is_real, t_u64, t_none, o_call, o_load, o_parameter
   use values, only: values_count, code_of, type_of, x_of, y_of, a_of, n_of, block_of, operand, make_value, link_before, unlink, &
-                    same_as, final_value, c_wide_call, c_second, wide_form, m_pure, stands_before
+                    same_as, final_value, first_of, order, link_first, c_given, c_wide_call, c_second, wide_form, m_pure, &
+                        stands_before
   use edges, only: dominates
   implicit none
   private
-  public :: call_in_registers, join_functions
+  public :: call_in_registers, join_functions, take_from_registers
 
 contains
 
@@ -31,6 +32,31 @@ contains
       y_of(v) = y
     end do
   end subroutine call_in_registers
+
+  ! The procedure has its parameters in the lowest lanes of xmm0 and xmm1, as the functions above. The second one is taken first, as
+  ! its register can be that of the first one afterwards. fits: no other use of the parameters
+  subroutine take_from_registers(fits)
+    logical, intent(out) :: fits
+    integer :: v, k, w, last
+    fits = .true.
+    last = values_count
+    do k = 0, 1
+      w = 0
+      do v = 1, last
+        if (code_of(v) /= o_load .or. block_of(v) == 0) cycle
+        if (code_of(final_value(x_of(v))) /= o_parameter) cycle
+        if (a_of(final_value(x_of(v))) /= k) cycle
+        if (w == 0) then
+          w = make_value(c_given, (type_of(v)), 0, 0, int(k, int64))
+          a_of(w) = k
+          call link_first((order(1)), w)
+        end if
+        if (type_of(v) /= type_of(w) .or. .not. type_is_real(type_of(v)) .or. a_of(v) /= 0 .or. n_of(v) /= 0) fits = .false.
+        same_as(v) = w
+        call unlink(v)
+      end do
+    end do
+  end subroutine take_from_registers
 
   ! Two functions of the same number that one call gives, such as sin and cos. The call stands where the first of them stood
   subroutine join_functions(is_changed)

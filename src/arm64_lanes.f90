@@ -56,9 +56,9 @@ contains
     call word(2657550336_int64 + 32*x + d)
   end subroutine lanes_bits
 
-  subroutine lanes_narrow_bits(d, x)                 ! the lower half of each lane of 8 bytes
-    integer, intent(in) :: d, x
-    call operate(i_narrower, 0, 2, d, x, 0)
+  subroutine lanes_narrow_bits(d, x, bytes)          ! the lower half of each lane
+    integer, intent(in) :: d, x, bytes
+    call operate(i_narrower, 0, power_of(int(bytes/2, int64)), d, x, 0)
   end subroutine lanes_narrow_bits
 
   subroutine lanes_splat(d, x, bytes)                ! x: a whole register

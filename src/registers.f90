@@ -12,7 +12,7 @@ module registers
                     same_as, final_value, unlink, make_value, link_first, link_last, operand_from, block_count, first_of, &
                     end_kind, end_value, to_1, order, order_count, is_reached, grow, grow_long, lanes_of, wide_used, has_list, &
                     is_constant, is_short, is_commutative, returns_twice, c_phi, c_bits, c_select, c_rare, c_quiet, c_fused, &
-                    c_numbers, c_wide_call, c_add_subtract, c_pair, c_lane, c_reduce, e_branch
+                    c_numbers, c_splat, c_wide_call, c_add_subtract, c_pair, c_lane, c_reduce, e_branch
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_depth, loop_head, loop_before, successors, &
                    successor
   use processor, only: registers_count, holds_reals, most_candidates, whole_register, real_register, is_kept, is_changed_by_copy, &
@@ -21,7 +21,7 @@ module registers
   private
   public :: choose_addresses, assign_registers, split_at_loops, register_of, slot_of, slots, has_wide_slots, is_folded, &
             needs_place, &
-            is_made_again
+            is_made_again, is_wide_number
   public :: is_used, enter_block, leave_block, list_stays, stay_now, stay_register, &
             loads_at, stores_at
 
@@ -316,6 +316,14 @@ contains
       if (.not. type_is_real(type_of(v))) answer = is_short(n_of(v))
     end if
   end function is_made_again
+
+  function is_wide_number(v) result(answer)          ! a constant in all lanes. Without a register it is read from behind the procedure
+    integer, intent(in) :: v
+    logical :: answer
+    answer = .false.
+    if (is_arm64 .or. code_of(v) /= c_splat) return
+    answer = code_of(x_of(v)) == o_constant
+  end function is_wide_number
 
   function needs_place(v) result(answer)
     integer, intent(in) :: v
@@ -853,6 +861,7 @@ contains
             c = operand(k)
             if (.not. needs_place(c)) cycle
             if (code_of(c) == o_constant .or. code_of(c) == o_address .or. code_of(c) == o_procedure_address) cycle
+            if (is_wide_number(c)) cycle
             a = web_of(v)
             c = web_of(c)
             if (a == c) cycle
@@ -1273,7 +1282,8 @@ contains
     slots = 0
     has_wide_slots = .false.
     do i = 1, webs
-      if (web_register(ranked(i)) < 0 .and. code_of(ranked(i)) /= o_constant .and. code_of(ranked(i)) /= o_address .and. &
+      if (web_register(ranked(i)) >= 0 .or. is_wide_number(ranked(i))) cycle
+      if (code_of(ranked(i)) /= o_constant .and. code_of(ranked(i)) /= o_address .and. &
           code_of(ranked(i)) /= o_procedure_address) count = count + 1
     end do
     if (count == 0) return
@@ -1284,6 +1294,7 @@ contains
     count = 0
     do i = 1, webs
       w = ranked(i)
+      if (is_wide_number(w)) cycle
       if (web_register(w) >= 0 .or. code_of(w) == o_constant .or. code_of(w) == o_address .or. &
           code_of(w) == o_procedure_address) cycle
       count = count + 1

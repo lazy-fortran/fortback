@@ -69,9 +69,9 @@ contains
     call vex_two(1, 1, 1, 0, 110, d, none, x)        ! vmovq
   end subroutine wide_bits
 
-  subroutine wide_signs(r, x, bytes)                 ! the first bits of all lanes, in the register r for whole numbers
-    integer, intent(in) :: r, x, bytes
-    call vex_two(1, bytes/8, 0, long_now, 80, r, none, x)                 ! vmovmskps, vmovmskpd
+  subroutine wide_signs(r, x, bytes, lanes)          ! the first bits of all lanes, in the register r for whole numbers
+    integer, intent(in) :: r, x, bytes, lanes
+    call vex_two(1, bytes/8, 0, bytes*lanes/32, 80, r, none, x)                 ! vmovmskps, vmovmskpd
   end subroutine wide_signs
 
   subroutine wide_splat(d, x, bytes)                 ! x: any register

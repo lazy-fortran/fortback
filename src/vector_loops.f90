@@ -13,7 +13,8 @@ module vector_loops
   private
   public :: find_counter, from_round, from_front, count_uses, role_of, find_roles, as_vector, minus_zero, part_sum, is_worth_it
   public :: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, most_terms, role, need, lane, stride, twin, wide, uses
-  public :: is_gathered, last_value, kept, are_counted, rest, counter, limit, first_step, needs_last, steps, step_value, step_bytes
+  public :: is_gathered, last_value, begun, kept, are_counted, rest, counter, limit, first_step, needs_last, steps, step_value, &
+      step_bytes
 
   integer :: widest = 32                             ! bytes of a register
   !$omp threadprivate(widest)
@@ -24,6 +25,7 @@ module vector_loops
   integer, allocatable :: twin(:), wide(:)           ! of a value of the loop: the scalar and the vector value in the new one
   integer, allocatable :: uses(:), inner(:)
   integer, allocatable :: last_value(:)              ! of a linear phi: behind the new loop
+  integer, allocatable :: begun(:)                   ! of a linear value: the scalar one in the first copy of a round
   integer, allocatable :: kept(:)                    ! of a fixed value of the loop: the one made in front of the new loop
   integer :: known                                   ! values for which the arrays have room
   logical :: are_counted
@@ -34,7 +36,7 @@ module vector_loops
   integer, parameter :: most_steps = 6, most_terms = 8
   integer :: steps, step_value(most_steps)           ! what addresses grow by in a round, only known at run time, and the bytes
   integer(int64) :: step_bytes(most_steps)           ! of an element, which it has to be
-  !$omp threadprivate(role, need, lane, stride, twin, wide, uses, inner, last_value, kept, known, are_counted, rest, next_rest)
+  !$omp threadprivate(role, need, lane, stride, twin, wide, uses, inner, last_value, begun, kept, known, are_counted, rest, next_rest)
   !$omp threadprivate(counter, limit, first_step, needs_last, steps, step_value, step_bytes)
 
 contains
@@ -121,6 +123,7 @@ contains
     call grow(uses, known + 1)
     call grow(last_value, known + 1)
     call grow(kept, known + 1)
+    call grow(begun, known + 1)
     call grow(inner, known + 1)
     do i = 1, known
       uses(i) = 0

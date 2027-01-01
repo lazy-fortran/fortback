@@ -10,7 +10,7 @@ module promotion
   use edges, only: sequence, reached_count, above, before_first, before_count, before
   implicit none
   private
-  public :: promote_variables, is_shared, owner_of
+  public :: promote_variables, find_shared, is_shared, owner_of
 
   integer :: owners                                  ! variables, and behind them parameters 0, 1, ...
   logical, allocatable :: is_shared(:)               ! the address of the owner is used otherwise

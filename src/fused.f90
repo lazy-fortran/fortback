@@ -2,11 +2,12 @@
 ! It takes the time of the product alone.
 module fused
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_is_real, t_f32, t_f64, o_constant, o_add, o_subtract, o_multiply, o_fence, o_call, o_call_address
+  use ir, only: type_is_real, t_f32, t_f64, o_constant, o_add, o_subtract, o_multiply, o_negate, o_fence, o_call, o_call_address
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, block_of, first_of, next_of, lanes_of, end_value, &
-                    operand, operand_from, has_list, unlink, resolve, final_value, grow, c_fused, c_phi, c_add_subtract, is_fused
+                    operand, operand_from, has_list, unlink, resolve, final_value, grow, c_fused, c_phi, c_splat, c_add_subtract, &
+                    is_fused, is_rounded
   use edges, only: sequence, reached_count
-  use processor, only: has_fma
+  use processor, only: has_fma, rounds_products
   implicit none
   private
   public :: fuse_products
@@ -122,7 +123,7 @@ contains
     logical :: answer
     integer :: w
     answer = code_of(m) == o_multiply .and. n_of(m) == is_fused .and. n_of(v) == is_fused
-    if (answer .or. n_of(v) == is_fused) return
+    if (answer .or. n_of(v) == is_fused .or. n_of(m) == is_rounded .or. rounds_products) return
     if (code_of(m) /= o_multiply .or. block_of(m) /= block_of(v) .or. lanes_of(m) /= lanes_of(v)) return
     if (x_of(v) == y_of(v) .or. (code_of(v) == c_add_subtract .and. m == y_of(v))) return
     w = x_of(v) + y_of(v) - m
@@ -169,9 +170,7 @@ contains
       y_of(v) = x_of(m)
       n_of(v) = 0
       uses(x_of(m)) = uses(x_of(m)) + 1
-      uses(m) = uses(m) - 1
-      sums(m) = sums(m) - 1
-      if (uses(m) == 0) call unlink(m)
+      call leave_product(m)
       return
     end if
     code_of(v) = c_fused
@@ -179,10 +178,59 @@ contains
     z_of(v) = other
     x_of(v) = x_of(m)
     y_of(v) = y_of(m)
+    uses(x_of(m)) = uses(x_of(m)) + 1
+    uses(y_of(m)) = uses(y_of(m)) + 1
+    call leave_product(m)
+    call take_sign(v, x_of(v), .true.)
+    call take_sign(v, y_of(v), .true.)
+    call take_sign(v, z_of(v), .false.)
+  end subroutine fuse
+
+  subroutine leave_product(m)                        ! one sum does without it, maybe the last one
+    integer, intent(in) :: m
     uses(m) = uses(m) - 1
     sums(m) = sums(m) - 1
-    if (uses(m) == 0) call unlink(m)
-  end subroutine fuse
+    if (uses(m) > 0) return
+    uses(x_of(m)) = uses(x_of(m)) - 1
+    uses(y_of(m)) = uses(y_of(m)) - 1
+    call unlink(m)
+  end subroutine leave_product
+
+  subroutine take_sign(v, x, is_factor)              ! of the operand x, which can be minus another value
+    integer, intent(in) :: v
+    integer, intent(inout) :: x
+    logical, intent(in) :: is_factor
+    integer :: minus
+    minus = x
+    if (lanes_of(minus) /= lanes_of(v)) return
+    if (is_factor .and. n_of(v) > 1 .or. .not. is_factor .and. n_of(v) > 0) return
+    if (code_of(minus) == o_negate) then
+      x = x_of(minus)
+    else if (code_of(minus) == o_subtract .and. is_minus_zero(x_of(minus))) then
+      x = y_of(minus)
+    else
+      return
+    end if
+    n_of(v) = 1 - n_of(v)
+    if (.not. is_factor) n_of(v) = 2
+    uses(x) = uses(x) + 1
+    uses(minus) = uses(minus) - 1
+    if (uses(minus) > 0) return
+    uses(x) = uses(x) - 1
+    call unlink(minus)
+  end subroutine take_sign
+
+  function is_minus_zero(v) result(answer)           ! -0.0 - x is -x. With lanes this is how all of them change their sign
+    integer, intent(in) :: v
+    logical :: answer
+    integer :: x
+    answer = .false.
+    x = v
+    if (code_of(x) == c_splat) x = x_of(x)
+    if (code_of(x) /= o_constant) return
+    if (type_of(x) == t_f64) answer = n_of(x) == ishft(-1_int64, 63)
+    if (type_of(x) == t_f32) answer = n_of(x) == 2147483648_int64
+  end function is_minus_zero
 
   function is_minus_one(v) result(answer)
     integer, intent(in) :: v

@@ -11,20 +11,21 @@ module machine_code
   use values, only: grow_long, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, operand_from, &
                     block_count, first_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
                     case_to, order, order_count, frame_bytes, class_of, lanes_of, wide_name, c_splat, c_reduce, c_wide, c_quiet, &
-                    c_fused, c_wide_call, c_second, c_pair, c_lane, c_swap, c_numbers, c_rare, is_commutative, &
+                    c_fused, c_wide_call, c_second, c_pair, c_lane, c_swap, c_numbers, c_rare, c_given, is_commutative, &
                     wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, &
                     e_jump, e_branch, e_switch, e_return
   use code_layout, only: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, has_register, &
                          place_or_none, stands_in_slot, list_moves, next_move, drop_move, move_to, move_from, move_value, &
                          move_class, way_none, way_ring, way_made
-  use registers, only: register_of, slot_of, slots, has_wide_slots, is_folded, is_made_again, needs_place, is_used, &
+  use registers, only: register_of, slot_of, slots, has_wide_slots, is_folded, is_made_again, is_wide_number, needs_place, &
+      is_used, &
                        enter_block, leave_block, &
                        list_stays, stay_now, stay_register, loads_at, stores_at
   use edges, only: successors, successor, loop_depth, loop_head
   use a2_lines, only: a2_text, line, put_label, labels, write_address, makes_object, open_aside, close_aside, put_asides
   use instructions, only: vex, m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
                           place_bytes, at_place, with_memory, is_wide_now, second_now, vex_operand, &
-                          m_label
+                          m_label, vex_two
   use processor, only: has_avx2, first_slot
   use wide_code, only: long_now, wide_pair, wide_halves, wide_half, wide_twice, wide_swap, wide_lane, wide_lane_bits, &
                        wide_lanes_of_two, &
@@ -44,16 +45,19 @@ module machine_code
   integer(int64) :: first_bytes                      ! in front of the slots
   integer :: block_labels                            ! label of block b: block_labels + b
   integer, allocatable :: begins_wide(:)             ! 1: the upper halves of the registers are in use where the block begins
+  logical :: gives_register                          ! xmm0 for the result
   integer :: numbers                                 ! real constants that stand behind the procedure
   integer(int64), allocatable :: number_of(:)
   integer, allocatable :: number_bytes_of(:), number_label(:)
-  !$omp threadprivate(frame, first_bytes, block_labels, begins_wide, numbers, number_of, number_bytes_of, number_label)
+  !$omp threadprivate(frame, first_bytes, block_labels, begins_wide, gives_register, numbers, number_of, number_bytes_of, number_label)
 
 contains
 
-  subroutine write_machine_code(table)
+  subroutine write_machine_code(table, has_registers)          ! for its parameters and its result, see take_from_registers
     type(name_table), intent(in) :: table
+    logical, intent(in) :: has_registers
     integer :: i, b, v, last
+    gives_register = has_registers
     first_bytes = 0
     if (is_used(rbx)) first_bytes = first_bytes + 8
     if (is_used(rbp)) first_bytes = first_bytes + 8
@@ -106,7 +110,13 @@ contains
     call put_asides()
     do i = 1, numbers
       call put_label(':', number_label(i))
-      call number_bytes(number_of(i), number_bytes_of(i))
+      if (number_bytes_of(i) == 32) then
+        do v = 1, 4
+          call number_bytes(number_of(i), 8)
+        end do
+      else
+        call number_bytes(number_of(i), number_bytes_of(i))
+      end if
       call end_line()
     end do
   end subroutine write_machine_code
@@ -196,6 +206,41 @@ contains
     label = new_number(v)
     i = new_number(w)
   end function label_of_pair
+
+  function label_of_wide_number(v) result(label)     ! 32 bytes with the number in all lanes
+    integer, intent(in) :: v
+    integer :: label, i, bytes
+    integer(int64) :: n
+    n = n_of(x_of(v))
+    bytes = type_bytes(type_of(v))
+    if (bytes < 8) n = iand(n, ishft(1_int64, 8*bytes) - 1)
+    do while (bytes < 8)
+      n = ior(n, ishft(n, 8*bytes))
+      bytes = 2*bytes
+    end do
+    do i = numbers, max(1, numbers - 64), -1
+      if (number_of(i) == n .and. number_bytes_of(i) == 32) then
+        label = number_label(i)
+        return
+      end if
+    end do
+    label = new_number((x_of(v)))
+    number_of(numbers) = n
+    number_bytes_of(numbers) = 32
+  end function label_of_wide_number
+
+  subroutine load_wide_number(d, v)
+    integer, intent(in) :: d, v
+    integer :: size
+    if (n_of(x_of(v)) == 0) then
+      call vex_two(1, 0, 0, 0, 87, d, d, d)          ! vxorps, which clears the upper half too
+      return
+    end if
+    size = 1
+    if (lanes_of(v)*type_bytes(type_of(v)) <= 16) size = 0
+    m_label = label_of_wide_number(v)
+    call vex_operand(1, 1, 0, size, 16, d, 16)       ! vmovupd
+  end subroutine load_wide_number
 
   subroutine load_pair(d, v, w)                      ! two constants into the lanes of d
     integer, intent(in) :: d, v, w
@@ -344,6 +389,8 @@ contains
       end if
     else if (code_of(v) == o_address .or. code_of(v) == o_procedure_address) then
       call write_address(r, code_of(v), (a_of(v)), (n_of(v)), table)
+    else if (is_wide_number(v)) then
+      call load_wide_number(r, v)
     else
       call with_memory(0, 1, 141, r, base_of(v, r), frame_place(v))
     end if
@@ -458,6 +505,7 @@ contains
     if (is_folded(v)) return
     if (lanes_of(v) > 0) then
       if (lanes_of(v) == 2) long_now = 0
+      if (code >= o_add .and. code < o_convert .and. lanes_of(v)*type_bytes(type_of(v)) == 16) long_now = 0
       call write_wide(v, table)
       long_now = 1
       return
@@ -518,6 +566,8 @@ contains
       else
         call wide_lane_bits(home(v), r)
       end if
+    case (c_given)
+      call copy(home(v), xmm0 + a_of(v), class_of(type_of(v)))
     case (c_second)
       call copy(home(v), xmm1, class_of(type_of(v)))
     case (c_reduce)
@@ -571,6 +621,9 @@ contains
       else
         call wide_bits(d, fetch(x, rax, table))
       end if
+    else if (is_wide_number(v)) then
+      if (register_of(v) < 0) return                 ! read at each use
+      call load_wide_number(d, v)
     else if (code == c_splat) then
       x = fetch((x_of(v)), spare_of((x_of(v))), table)
       call wide_splat(d, x, bytes)
@@ -665,6 +718,9 @@ contains
     else if (is_folded(v)) then
       call find_memory(v, table)
       r = in_memory
+    else if (stands_in_wide_slot(v) .and. is_wide_number(v)) then
+      m_label = label_of_wide_number(v)
+      r = in_memory
     else if (stands_in_wide_slot(v)) then
       m_base = r15
       m_index = -1
@@ -679,7 +735,7 @@ contains
     integer, intent(in) :: v
     logical :: answer
     answer = lanes_of(v) > 0 .and. .not. is_made_again(v)
-    if (answer) answer = register_of(v) < 0 .and. slot_of(v) > 0
+    if (answer) answer = register_of(v) < 0 .and. (slot_of(v) > 0 .or. is_wide_number(v))
   end function stands_in_wide_slot
 
   subroutine put_slot_second(v)                      ! of the factors, because the instruction can read this one there
@@ -1386,7 +1442,7 @@ contains
     bits = 1
     if (lanes_of(v) > 0) then
       bits = ishft(1, lanes_of(v)) - 1
-      call wide_signs(rax, fetch(z, scratch, table), type_bytes(type_of(v)))
+      call wide_signs(rax, fetch(z, scratch, table), type_bytes(type_of(v)), lanes_of(v))
       if (n_of(v) == 0) call two(0, 0, 133, rax, rax)
       if (n_of(v) == 1) call with_number(0, 0, 7, rax, int(bits, int64))
     else if (is_folded(z)) then
@@ -1773,7 +1829,9 @@ contains
     case (e_return)
       if (v > 0) then
         r = fetch(v, spare_of(v), table)
-        if (type_is_real(end_type(b))) then
+        if (gives_register) then
+          call copy(xmm0, r, class_of(end_type(b)))
+        else if (type_is_real(end_type(b))) then
           call copy(r8, r, class_of(end_type(b)))
         else
           call widen((end_type(b)), r8, r)
@@ -1885,7 +1943,9 @@ contains
           if (move_class(k) > 2) r = xmm0
         end if
         call make_again((move_value(k)), r, table)
-        if (move_to(k) >= first_slot) call store_slot(r, move_to(k) - first_slot)
+        if (move_to(k) >= first_slot .and. move_class(k) < 5) call store_slot(r, move_to(k) - first_slot)
+        if (move_to(k) >= first_slot .and. move_class(k) >= 5) call store_wide_slot(r, move_to(k) - first_slot, &
+            4 - 2*(move_class(k) - 5))
         call drop_move(k)
       case default
         call move((move_to(k)), (move_from(k)), (move_class(k)))
