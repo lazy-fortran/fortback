@@ -10,7 +10,7 @@ module arm64_instructions
   public :: x_of_register, place_register, second_register, call_register, real_spare
 
   ! Entry r + 1 has the bits that stand for register r, x0 to x28 or d0 to d31. The first three serve within one operation, as rax, rcx and rdx on
-  ! x86-64. x19, x25, x26 and x28 are t0, t6, t7 and the stack pointer of A2. Calls keep x27 and x29. A2 uses x9
+  ! x86-64. x19, x25, x26 and x28 are t0, t6, t7 and the stack pointer of A2. Calls keep x23, x24, x27 and x29. A2 uses x9
   integer, parameter :: register_bits(57) = [0, 1, 2, 27, 28, 29, 3, 4, 19, 10, 11, 12, 13, 14, 25, 26, &
                                                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, &
                                              16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, &

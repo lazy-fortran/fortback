@@ -1257,6 +1257,11 @@ contains
     end do
     length = length_of(list, name)
     if (length > longest_of(name)) return
+    if (length > loop_length .and. wide_form(name, f_always) == 0) then
+      do k = 1, level                                ! its only call is in a procedure that can have several copies
+        if (calls_of(inside(k)) /= 1) return
+      end do
+    end if
     if (length > always_length .and. wide_form(name, f_always) == 0) then
       do k = 1, nested
         if (nest_code(k) == o_loop) answer = .true.
