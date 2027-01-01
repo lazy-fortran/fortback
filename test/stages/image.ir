@@ -1,0 +1,21 @@
+! A point of image number 9, turned around. The number is there at once, so the place has to be waited for
+procedure image 16
+stage 2
+input f32 1
+input f32 0
+negate f32
+constant i32 9
+sample 0
+local 0
+load f32
+output f32 0
+local 4
+load f32
+output f32 1
+local 8
+load f32
+output f32 2
+local 12
+load f32
+output f32 3
+end_procedure

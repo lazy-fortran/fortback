@@ -3,15 +3,19 @@
 ! long and ends with a barrier. Who reads or writes a register too early stops the test, where the card would go on with a wrong
 ! number. What it does not know stops the test, too.
 !
+! Programs for corners and points take their numbers from attributes, one for each four bytes of the addresses of the card, and leave
+! theirs in given and colours.
+!
 ! Facts from: Mesa 26.3.3, src/nouveau/compiler/nak (MIT): meaning of codes and fields, waiting times.
 module nv_machine
-  use, intrinsic :: iso_fortran_env, only: int8, int32, int64, real32
+  use, intrinsic :: iso_fortran_env, only: int8, int32, int64, real32, real64
   implicit none
   private
-  public :: run_thread, memory, memory_start, problem
+  public :: run_thread, memory, memory_start, problem, attributes, given, colours, image
 
   integer(int64), parameter :: memory_start = int(z'7f1200000000', int64)
   integer(int8) :: memory(0:65535)
+  integer(int32) :: attributes(0:255), given(0:255), colours(0:3)
   character(len=:), allocatable :: problem           ! why the last run stopped, '' if it came to its end
 
   integer, parameter :: slow = 200, usual = 30       ! clocks
@@ -71,6 +75,7 @@ contains
         do k = 0, 255
           call need(written_at(k) <= now, 'leaves before a result is there')
         end do
+        colours = r(:3)
         return
       case (int(z'945'))
         call need(.not. region(field(16, 4)), 'region opened twice')
@@ -94,6 +99,28 @@ contains
         k = field(38, 16)/4
         if (field(73, 3) == 4) call write_slowly(to, table(k:k))
         if (field(73, 3) == 5) call write_slowly(to, table(k:k + 1))
+      case (int(z'321'))
+        call need(field(24, 8) == 255 .and. field(32, 8) == 255 .and. field(74, 6) == 0, 'form of an input')
+        call write_slowly(to, attributes(field(42, 8):field(42, 8)))
+      case (int(z'322'))
+        call need(field(24, 8) == 255 .and. field(64, 8) == 255 .and. field(74, 4) == 0, 'form of an output')
+        given(field(42, 8)) = value(32)
+        if (field(32, 8) /= 255) call keep_sources(field(32, 8), 1)
+      case (int(z'326'))
+        call need(field(32, 8) == 255 .and. field(76, 2) == 0 .and. field(81, 3) == 7, 'form of an input of a point')
+        k = field(64, 8)
+        call need(field(78, 2) == 0 .or. (field(78, 2) == 1 .and. k >= 32), 'kind of an input of a point')
+        call write_slowly(to, attributes(k:k))
+      case (int(z'd61'))
+        call need(field(40, 16) == 65535 .and. field(56, 8) == 32 .and. field(64, 8) == to + 2 .and. field(72, 9) == 15 .and. &
+                  field(81, 3) == 7 .and. field(87, 4) == 0 .and. bit(91), 'form of an image')
+        call need(mod(field(24, 8), 2) == 0, 'registers of a place')
+        call need(to + 3 < 254, 'registers of an image')
+        k = field(24, 8)
+        call write_slowly(to, transfer(image(transfer(register_at(k), real_x), transfer(register_at(k + 1), real_x), &
+                                             value(32)), r, 4))
+        call keep_sources(k, 2)
+        call keep_sources(field(32, 8), 1)
       case (int(z'981'), int(z'986'))
         call reach_memory(opcode == int(z'986'))
       case default
@@ -124,7 +151,12 @@ contains
           if (form == 2) call write_soon(to, [transfer(real_x + real_z, x)])
           if (form /= 2) call write_soon(to, [transfer(real_x + real_y, x)])
         case (32)
-          call write_soon(to, [transfer(real_x*real_y, x)])
+          call need(field(78, 2) == 0 .or. field(78, 2) == 3, 'direction of rounding')
+          if (field(78, 2) == 3) then
+            call write_soon(to, [transfer(shortened(real(real_x, real64)*real_y), x)])
+          else
+            call write_soon(to, [transfer(real_x*real_y, x)])
+          end if
         case (9)
           call use_predicate(field(87, 3))
           if (p(field(87, 3)) .neqv. bit(90)) then
@@ -187,6 +219,20 @@ contains
     end do
     call need(.false., 'no end')
   end subroutine run_thread
+
+  function shortened(exact) result(x)                ! rounded toward zero
+    real(real64), intent(in) :: exact
+    real(real32) :: x
+    x = real(exact, real32)
+    if (abs(real(x, real64)) > abs(exact)) x = nearest(x, -sign(1.0, x))
+  end function shortened
+
+  function image(u, v, handle) result(numbers)       ! any four numbers that show each operand and its place
+    real(real32), intent(in) :: u, v
+    integer(int32), intent(in) :: handle
+    real(real32) :: numbers(4)
+    numbers = [u - 2*v, u*v, real(handle), v]
+  end function image
 
   subroutine add_up(to, x, y, z)
     integer, intent(in) :: to

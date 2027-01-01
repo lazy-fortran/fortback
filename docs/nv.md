@@ -25,6 +25,11 @@ For n rounds, n/32 groups with 32 threads start first. If a rest remains, one gr
 - `if`, `loop` and `branch` are jumps. Threads that part in a region meet again at its end, if no jump leads from the region to a place further out.
 - Real numbers below the normal ones exist, as on x86-64. Products and sums are rounded one by one.
 
+## Corners and points
+
+With `stage`, a header of 128 bytes stands in front of the machine code. It tells the card which attributes come and go and whether the program uses memory. Parameters are those of a kernel. The number of an image is its place in the table of images,
+plus 2^20 times the place of its sampler in the table of samplers. An input in perspective is the number that the card interpolates, times the reciprocal of the interpolated 1/w, rounded toward zero as Mesa does.
+
 ## Waiting
 
 The card does not notice when a result is read too early. [nv_waits.f90](../src/nv_waits.f90) is the last step and decides for each instruction how many clocks pass until the next one, and for which of six barriers it waits. At the end of each region everything is finished.

@@ -12,6 +12,7 @@ module nv_instructions
   public :: whole_sum, whole_sum_go_on, whole_product, whole_product_wide, whole_comparison, whole_comparison_go_on, &
             bits_together, shift, move, choice, choice_of_numbers, real_from_whole, whole_from_real
   public :: load_memory, store_memory, load_constant, special_number
+  public :: read_attribute, write_attribute, interpolate, sample_image
   public :: branch_to, open_region, close_region, leave_program, pause
   public :: when_less, when_equal, when_less_equal, when_greater, when_not_equal, when_greater_equal
   public :: f_root_of_reciprocal, f_reciprocal, f_root
@@ -108,12 +109,14 @@ contains
     end if
   end function real_sum
 
-  function real_product(to, x, y) result(i)
+  function real_product(to, x, y, direction) result(i)
     integer, intent(in) :: to
     type(nv_operand), intent(in) :: x, y             ! x is a register
+    integer, intent(in), optional :: direction       ! of rounding
     type(nv_instruction) :: i
     i = calculation(32, to, x, y, register(no_register))
     call put(i, 84, 3, 4)                            ! not divided by a power of two
+    if (present(direction)) call put(i, 78, 2, direction)
   end function real_product
 
   function real_fused(to, x, y, z) result(i)         ! x*y + z, rounded once. x is a register, and y or z
@@ -380,6 +383,73 @@ contains
     i%to_count = 1
     i%is_open_ended = .true.
   end function special_number
+
+  ! ------ Stages of a picture. byte: place among the attributes of a corner
+
+  function read_attribute(to, byte) result(i)        ! of the corner that this thread calculates
+    integer, intent(in) :: to, byte
+    type(nv_instruction) :: i
+    call put(i, 0, 12, 801)
+    call put(i, 16, 8, to)
+    call put(i, 24, 8, no_register)
+    call put(i, 32, 8, no_register)
+    call put(i, 40, 10, byte)
+    i%to = to
+    i%to_count = 1
+    i%is_open_ended = .true.
+  end function read_attribute
+
+  function write_attribute(from, byte) result(i)
+    integer, intent(in) :: from, byte
+    type(nv_instruction) :: i
+    call put(i, 0, 12, 802)
+    call put(i, 24, 8, no_register)
+    call put(i, 32, 8, from)
+    call put(i, 40, 10, byte)
+    call put(i, 64, 8, no_register)
+    i%from(1) = from
+    if (from /= no_register) i%from_count(1) = 1
+    i%is_open_ended = .true.
+  end function write_attribute
+
+  ! An attribute at the middle of a point, linear on the screen. is_flat: that of one corner for the whole triangle
+  function interpolate(to, byte, is_flat) result(i)
+    integer, intent(in) :: to, byte
+    logical, intent(in) :: is_flat
+    type(nv_instruction) :: i
+    call put(i, 0, 12, 806)
+    call put(i, 16, 8, to)
+    call put(i, 32, 8, no_register)
+    call put(i, 64, 8, byte/4)
+    if (is_flat) call put(i, 78, 2, 1)
+    call put_predicate(i, 81, always)
+    i%to = to
+    i%to_count = 1
+    i%is_open_ended = .true.
+  end function interpolate
+
+  ! Four numbers of an image with two directions. place: two registers, handle: one. The card finds the level itself
+  function sample_image(to, place, handle) result(i)
+    integer, intent(in) :: to, place, handle
+    type(nv_instruction) :: i
+    call put(i, 0, 12, 3425)
+    call put(i, 16, 8, to)
+    call put(i, 24, 8, place)
+    call put(i, 32, 8, handle)
+    call put(i, 40, 8, no_register)
+    call put(i, 48, 8, no_register)
+    call put(i, 61, 3, 1)                            ! two directions
+    call put(i, 64, 8, to + 2)
+    call put(i, 72, 4, 15)                           ! all four numbers
+    call put_predicate(i, 81, always)
+    call put(i, 84, 3, 1)                            ! stays in the cache as usual
+    call put(i, 91, 1, 1)
+    i%to = to
+    i%to_count = 4
+    i%from(1:2) = [place, handle]
+    i%from_count(1:2) = [2, 1]
+    i%is_open_ended = .true.
+  end function sample_image
 
   ! ------ Order
 

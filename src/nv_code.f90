@@ -1,4 +1,5 @@
-! A kernel as machine code for NVIDIA cards, see docs/nv.md: one round in each thread.
+! A kernel as machine code for NVIDIA cards, see docs/nv.md: one round in each thread. The same for the programs that calculate
+! the corners of triangles and the colours of points. In front of these stands a header of 128 bytes for the card.
 !
 ! The operations are read twice. The first time shows which variables there are and how long each one is needed, the second time
 ! makes the instructions. As for Intel, the stack keeps what a value is, and an instruction is only made when a value is needed.
@@ -10,11 +11,12 @@ module nv_code
   use nv_waits, only: set_waits
   implicit none
   private
-  public :: write_nv_kernel, no_problem, too_many_values, first_parameter, threads_of_a_group
+  public :: header_bytes, write_nv_kernel, no_problem, too_many_values, first_parameter, threads_of_a_group
 
   integer, parameter :: no_problem = 0, too_many_values = -1
   integer, parameter :: first_parameter = 16         ! its byte in table 0 of constants. Bytes 0, 4, 8: the first rounds of this start
   integer, parameter :: threads_of_a_group = 32
+  integer, parameter :: header_bytes = 128           ! in front of a program for corners or points
 
   ! What stands on the stack. e_register: a register, or two for 64 bits, and then n is still to be added. e_constant: n is its
   ! byte in table 0. e_condition: a predicate. e_parameter, e_place: the address of parameter n, of byte n of the local memory
@@ -65,6 +67,14 @@ module nv_code
   integer :: round_register, here
   logical :: fits, has_room, is_quick, only_looks
 
+  ! Attributes of a corner, in bytes. Number n that one stage gives to the next one stands at first_attribute + 4*n
+  integer, parameter :: place_attribute = 112, first_attribute = 128, copy_attribute = 760, corner_attribute = 764
+  integer, parameter :: most_attributes = 128, most_colours = 4
+  integer, parameter :: of_kernel = 0, of_corner = 1, of_point = 2
+  integer :: stage, inverse_w                        ! inverse_w: register of 1/(1/w), nowhere without an input that needs it
+  logical :: header(0:8*header_bytes - 1)
+  logical :: is_flat(0:most_attributes - 1), is_smooth(0:most_attributes - 1)            ! inputs of a point
+
 contains
 
   ! first: o_procedure, last: o_end_procedure. problem: the operation that has no machine code here, or one of the two above.
@@ -86,6 +96,7 @@ contains
     call read_operations(list, first, last, problem)
     if (problem /= no_problem) return
     registers = max(least_registers, register_count + registers_of_the_card)
+    if (stage /= of_kernel) call write_header(code)
     call write_bytes(code)
   end subroutine write_nv_kernel
 
@@ -136,12 +147,30 @@ contains
   subroutine start_kernel(list, first, last)
     type(code_list), intent(in) :: list
     integer, intent(in) :: first, last
-    integer :: i, group, start
+    integer :: i, group, start, colour
     logical :: counts
     counts = .false.
+    stage = of_kernel
     do i = first, last
       if (list%op(i)%code == o_round .and. list%op(i)%n == 0) counts = .true.
+      if (list%op(i)%code == o_stage) stage = int(max(-1_int64, min(list%op(i)%n, 99_int64)))
     end do
+    header = .false.
+    is_flat = .false.
+    is_smooth = .false.
+    inverse_w = nowhere
+    if (stage == of_point) then                      ! the card takes the colours from the first registers
+      do i = 1, most_colours
+        call take(1, colour)
+      end do
+      if (any(list%op(first:last)%code == o_input .and. list%op(first:last)%n >= 0)) then
+        call take(1, inverse_w)
+        call add(interpolate(inverse_w, place_attribute + 12, .false.))
+        call add(real_function(inverse_w, register(inverse_w), f_reciprocal))
+        header(160 + place_attribute/4 + 3) = .true.
+      end if
+    end if
+    if (stage /= of_kernel) counts = .false.
     round_register = nowhere
     if (.not. counts) return
     call take(1, round_register)
@@ -244,10 +273,24 @@ contains
     case (o_constant)
       call push(entry(e_number, op%type, 0, op%n))
       if (.not. is_known(op%type)) fits = .false.
+    case (o_stage)
+      if (op%n /= of_corner .and. op%n /= of_point) fits = .false.
     case (o_round)
-      if (op%n == 0) call push(entry(e_register, t_i32, round_register, 0_int64))
-      if (op%n == 1 .or. op%n == 2) call push_group(int(op%n))
-      if (op%n < 0 .or. op%n > 2) fits = .false.
+      if (op%n < 0 .or. op%n > 2 .or. (stage == of_corner .and. op%n == 2) .or. stage == of_point) fits = .false.
+      if (.not. fits) return
+      if (stage == of_corner) then
+        call read_number(merge(corner_attribute, copy_attribute, op%n == 0), t_i32)
+      else if (op%n == 0) then
+        call push(entry(e_register, t_i32, round_register, 0_int64))
+      else
+        call push_group(int(op%n))
+      end if
+    case (o_input, o_flat_input)
+      call take_input(op%type, op%n, op%code == o_flat_input)
+    case (o_output)
+      call give_output(op%type, op%n)
+    case (o_sample)
+      call sample(op%n)
     case (o_parameter)
       call push(entry(e_parameter, t_u64, 0, op%n))
     case (o_local)
@@ -328,6 +371,106 @@ contains
     call push_new(t_i32, to)
   end subroutine push_group
 
+  subroutine read_number(byte, type)                 ! an attribute of this corner
+    integer, intent(in) :: byte, type
+    integer :: to
+    call take(1, to)
+    call add(read_attribute(to, byte))
+    if (byte < first_attribute) then
+      header(160 + byte/4) = .true.
+    else if (byte < first_attribute + 4*most_attributes) then
+      header(192 + (byte - first_attribute)/4) = .true.
+    else
+      header(336 + (byte - 704)/4) = .true.
+    end if
+    call push_new(type, to)
+  end subroutine read_number
+
+  subroutine take_input(type, n, flat)               ! number n of the stage before, or the place of a point for n = -4 to -1
+    integer, intent(in) :: type
+    integer(int64), intent(in) :: n
+    logical, intent(in) :: flat
+    integer :: to, k
+    if (.not. is_known(type) .or. n < -4 .or. n >= most_attributes .or. stage == of_kernel) fits = .false.
+    if (stage == of_corner .and. (n < 0 .or. flat)) fits = .false.
+    if (stage == of_point .and. .not. flat .and. type /= t_f32) fits = .false.
+    if (n < 0 .and. flat) fits = .false.
+    if (.not. fits) return
+    if (type_bytes(type) /= 4) fits = .false.
+    if (.not. fits) return
+    k = int(n)
+    if (stage == of_corner) then
+      call read_number(first_attribute + 4*k, type)
+      return
+    end if
+    call take(1, to)
+    if (k < 0) then
+      call add(interpolate(to, first_attribute + 4*k, .false.))
+      header(160 + first_attribute/4 + k) = .true.
+    else
+      call add(interpolate(to, first_attribute + 4*k, flat))
+      if (flat) is_flat(k) = .true.
+      if (.not. flat) is_smooth(k) = .true.
+      if (is_flat(k) .and. is_smooth(k)) fits = .false.
+      header(192 + 2*k) = flat
+      header(193 + 2*k) = .not. flat
+      if (.not. flat) call add(real_product(to, register(to), register(inverse_w), to_zero))
+    end if
+    call push_new(type, to)
+  end subroutine take_input
+
+  subroutine give_output(type, n)                    ! number n for the next stage, or the place of a corner for n = -4 to -1
+    integer, intent(in) :: type
+    integer(int64), intent(in) :: n
+    type(entry) :: x
+    integer :: k
+    call pop(x)
+    if (.not. is_known(type) .or. .not. is_value(x) .or. n < -4 .or. n >= most_attributes .or. stage == of_kernel) fits = .false.
+    if (stage == of_point .and. (n < 0 .or. n >= most_colours)) fits = .false.
+    if (.not. fits) return
+    if (type_bytes(type) /= 4) fits = .false.
+    if (.not. fits) return
+    x%type = type
+    k = int(n)
+    if (stage == of_point) then
+      call copy(x, k)
+      header(576 + k) = .true.
+    else
+      call put_in_register(x)
+      call add(write_attribute(x%register, first_attribute + 4*k))
+      if (k < 0) header(400 + first_attribute/4 + k) = .true.
+      if (k >= 0) header(432 + k) = .true.
+    end if
+    call release(x)
+  end subroutine give_output
+
+  subroutine sample(byte)                            ! four numbers go to the local memory
+    integer(int64), intent(in) :: byte
+    type(entry) :: x, y, handle
+    integer :: place, result, to, k
+    call pop(handle)
+    call pop(y)
+    call pop(x)
+    if (stage /= of_point .or. .not. is_value(x) .or. .not. is_value(y) .or. .not. is_value(handle)) fits = .false.
+    if (.not. fits) return
+    call put_in_register(handle)
+    call take(2, place)
+    call copy(x, place)
+    call copy(y, place + 1)
+    call release(x)
+    call release(y)
+    call take(4, result)
+    call add(sample_image(result, place, handle%register))
+    call release(handle)
+    call give_back(2, place)
+    do k = 0, 3
+      call find_variable(byte + 4*k, t_f32, to)
+      call keep_from(to, 1)
+      call add(move(to, register(result + k)))
+    end do
+    call give_back(4, result)
+  end subroutine sample
+
   subroutine load(type)
     integer, intent(in) :: type
     type(entry) :: address
@@ -345,6 +488,7 @@ contains
       call make_address(address)
       call take(registers_of(type), to)
       call add(load_memory(to, address%register, int(address%n), type_bytes(type)))
+      header(26) = .true.
       call release(address)
       call push_new(type, to)
     end select
@@ -366,6 +510,8 @@ contains
       call copy(x, to)
     else
       call make_address(address)
+      header(16) = .true.
+      header(26) = .true.
       if (x%kind == e_number .and. x%n == 0) then
         call add(store_memory(no_register, address%register, int(address%n), type_bytes(type)))
       else
@@ -1148,6 +1294,34 @@ contains
     made_count = made_count + 1
     made(made_count) = x
   end subroutine add
+
+  ! What the card has to know about a program for corners or points before it starts it. The bits of inputs, outputs and memory
+  ! are already there
+  subroutine write_header(code)
+    type(buffer), intent(inout) :: code
+    integer :: i, k, byte
+    call put_field(0, stage)                         ! layout of this header
+    call put_field(5, 4)                             ! its version
+    call put_field(10, merge(1, 5, stage == of_corner))
+    call put_field(17, 1)
+    if (stage == of_corner) call put_field(140, 255) ! nobody reads the outputs of another corner
+    if (stage == of_point) call put_field(14, 1)     ! the colour goes only to its own picture
+    do i = 0, header_bytes - 1
+      byte = 0
+      do k = 0, 7
+        if (header(8*i + k)) byte = ibset(byte, k)
+      end do
+      call put_byte_to(code, byte)
+    end do
+  end subroutine write_header
+
+  subroutine put_field(first, n)
+    integer, intent(in) :: first, n
+    integer :: k
+    do k = 0, 7
+      if (btest(n, k)) header(first + k) = .true.
+    end do
+  end subroutine put_field
 
   subroutine write_bytes(code)
     type(buffer), intent(inout) :: code

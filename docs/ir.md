@@ -47,6 +47,11 @@ Operations take their operands from a stack of values and put the result there. 
 | `absolute T`, `round_down T` | a | real types: \|a\|, the largest whole number that is not greater than a. Only NVIDIA |
 | `smaller T`, `larger T` | a, b | real types: one of both. If one of them is not a number, the other one. Only NVIDIA |
 | `choose T` | a, b, condition `i32` | a if the condition is not 0, otherwise b. Both are calculated. Only NVIDIA |
+| `stage n` | | this procedure calculates a corner of a triangle (n = 1) or the colour of a point (n = 2). For a corner, `round 0` is its number and `round 1` that of the copy. Only NVIDIA, as the next four |
+| `input T n` | | number n of a corner, or number n that the corners of a triangle gave to a point between them, in perspective. n = -4 and -3: the place of a point on the screen in x and y, -2: its depth |
+| `flat_input T n` | | number n that one corner gave for the whole triangle |
+| `output T n` | value | number n for the points, or n = 0 to 3 of a colour. n = -4 to -1: the place x, y, z, w of a corner |
+| `sample n` | u, v, number of the image `i32` | four `f32` from byte n of the local memory on: the image at this place, as its table says |
 | `elsewhere` | | first operation of a procedure whose code stands in another object file. It gets no code here and only serves to be read in place of its calls |
 | `fence` | | loads behind it read memory again |
 | `any_order` | | the `add` of real numbers behind it belongs to a sum whose terms can be added in any order |
