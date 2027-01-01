@@ -1040,6 +1040,7 @@ contains
     call take_apart((x_of(v)), h, 4, .false., (type_of(v)), i, factor, times, rest, fits)
     if (.not. fits .or. i == 0 .or. factor /= -1) return
     if (has_loop_inside(h)) return                   ! another counter would only take a register from it
+    if (.not. is_in_address(v, h, 4)) return         ! lanes calculate other numbers faster with 32 bits
     factor = 0
     call take_apart((x_of(v)), h, 4, .true., (type_of(v)), i, factor, times, rest, fits)
     w = make_value(o_convert, (type_of(v)), i, 0, 0_int64)
@@ -1063,6 +1064,26 @@ contains
     call unlink(v)
     is_changed = .true.
   end subroutine widen_index
+
+  recursive function is_in_address(v, h, depth) result(answer)           ! of a load or store in the loop h
+    integer, intent(in) :: v, h, depth
+    logical :: answer
+    integer :: i, w
+    answer = .false.
+    do i = 1, reached_count
+      if (loop_head(sequence(i)) /= h) cycle
+      w = first_of(sequence(i))
+      do while (w > 0 .and. .not. answer)
+        if (code_of(w) == o_load .or. code_of(w) == o_store) then
+          answer = final_value(x_of(w)) == v
+        else if (depth > 0 .and. (code_of(w) == o_add .or. code_of(w) == o_subtract .or. code_of(w) == o_multiply)) then
+          if (final_value(x_of(w)) == v .or. final_value(y_of(w)) == v) answer = is_in_address(w, h, depth - 1)
+        end if
+        w = next_of(w)
+      end do
+      if (answer) return
+    end do
+  end function is_in_address
 
   function has_loop_inside(h) result(answer)
     integer, intent(in) :: h
