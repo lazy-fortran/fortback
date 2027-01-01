@@ -795,6 +795,10 @@ contains
     do while (f > 0 .and. .not. answer)
       at = n_of(v)
       x = final_value((fact_base(f)))
+      if (x == 0) then                               ! never written
+        f = fact_outside(f)
+        cycle
+      end if
       if (code_of(x) == o_add) then
         if (is_constant(y_of(x))) then
           at = at - n_of(y_of(x))
@@ -820,6 +824,10 @@ contains
       at = n_of(v)
       before_it = 0
       x = final_value((fact_base(f)))
+      if (x == 0) then                               ! never written
+        f = fact_outside(f)
+        cycle
+      end if
       if (code_of(x) == o_add) then
         if (is_constant(y_of(x))) then
           before_it = n_of(y_of(x))
