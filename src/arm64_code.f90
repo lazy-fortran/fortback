@@ -17,7 +17,7 @@ module arm64_code
   use code_layout, only: goal, find_goals, following, needs_frame, known_zeros, power_of, list_moves, next_move, drop_move, &
                          move_to, move_from, move_value, move_class, way_none, way_ring, way_made
   use registers, only: register_of, slot_of, slots, is_folded, is_made_again, needs_place, is_used, enter_block, leave_block, &
-                       list_stays, stay_now, stay_web, stay_register
+                       list_stays, stay_now, stay_register, loads_at, stores_at
   use edges, only: loop_depth
   use processor, only: holds_reals, first_slot
   use a2_lines, only: a2_text, line, put_label, labels, is_empty, distance_behind_data, makes_object, open_aside, close_aside, &
@@ -1120,14 +1120,14 @@ contains
   subroutine write_stays(b, at_begin)                ! what has a register only in a loop comes from memory or goes there
     integer, intent(in) :: b
     logical, intent(in) :: at_begin
-    integer :: i, k, count, w, slot
+    integer :: i, k, count, w
     call list_stays(b, at_begin, count)
     do i = 1, count
       k = stay_now(i)
-      w = stay_web(k)
-      slot = first_slot + slot_of(w)
-      if (at_begin) call move(slot, (stay_register(k)), class_of(type_of(w)))
-      if (.not. at_begin) call move((stay_register(k)), slot, class_of(type_of(w)))
+      w = stores_at(k, b, at_begin)
+      if (w > 0) call move(first_slot + slot_of(w), (stay_register(k)), class_of(type_of(w)))
+      w = loads_at(k, b, at_begin)
+      if (w > 0) call move((stay_register(k)), first_slot + slot_of(w), class_of(type_of(w)))
     end do
   end subroutine write_stays
 

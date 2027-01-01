@@ -91,6 +91,9 @@ operand from memory if this value has no register.
 A value without a register can still have one during a loop: one that no value of the loop needs. It is loaded in front of the loop and,
 if the loop changes it, stored on each way out (`stay_in_loops`).
 
+If each register has a value there, it takes that of a value which the loop neither uses nor changes (`find_host`). This one goes to
+memory in front of the loop and comes back on each way out. Each of these ways must lead to a block that only the loop reaches.
+
 An innermost loop on x86-64 that would cross a border of 64 bytes begins at such a border if it then lies in fewer blocks of 64 bytes. The
 assembler of the front end finds the place between the lines `.loop` and `.again`.
 

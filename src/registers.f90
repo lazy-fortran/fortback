@@ -21,7 +21,8 @@ module registers
   public :: choose_addresses, assign_registers, split_at_loops, register_of, slot_of, slots, has_wide_slots, is_folded, &
             needs_place, &
             is_made_again
-  public :: is_used, enter_block, leave_block, list_stays, stay_now, stay_web, stay_register
+  public :: is_used, enter_block, leave_block, list_stays, stay_now, stay_register, &
+            loads_at, stores_at
 
   integer, allocatable :: uses(:)                    ! number of uses of each value
   logical, allocatable :: folded(:)                  ! a comparison that only the end of its block uses
@@ -72,6 +73,8 @@ module registers
   integer, allocatable :: stay_first(:), stay_next(:)          ! of each loop, by its first block
   integer, allocatable :: stay_web(:), stay_register(:), stay_changes(:), stay_comes_in(:)
   integer, allocatable :: stay_now(:), tried(:)
+  integer, allocatable :: stay_host(:), stay_loop(:) ! the web that gives its register away for the loop, 0: the register was free
+  !$omp threadprivate(stay_host, stay_loop)
   !$omp threadprivate(stays, stay_first, stay_next, stay_web, stay_register, stay_changes, stay_comes_in, stay_now, tried)
   !$omp threadprivate(uses, folded, place, block_begin, block_stop, use_first, use_place, use_block, used, used_count, parts)
   !$omp threadprivate(part_from, part_to, part_block, part_next, part_of, part_first, part_last, part_in, stamp, web, near)
@@ -1289,7 +1292,8 @@ contains
 
   ! A web that stands in memory gets a register for a loop in which one is free: loaded at the end of the block in front, and stored
   ! where each way out begins if the loop changes it. The outermost loop that has one counts. Between enter_block and leave_block
-  ! register_of answers for this block
+  ! register_of answers for this block. If none is free, a web that the loop does not use gives its own away: stored in front of the
+  ! loop, and loaded again on each way out that needs it
   subroutine stay_in_loops()
     integer :: i, w, p, h, level
     logical :: has_more
@@ -1357,8 +1361,8 @@ contains
 
   subroutine try_to_stay(w, h)
     integer, intent(in) :: w, h
-    integer :: p, e, k, r, v, last, front, changes, comes_in
-    integer(int64) :: gain
+    integer :: p, e, k, r, v, last, front, changes, comes_in, host, best, best_host
+    integer(int64) :: gain, price, least
     logical :: has_call, has_copy
     front = only_way_in(h)
     if (front == 0) return
@@ -1399,43 +1403,139 @@ contains
       p = part_first(w)
       do while (p > 0)
         if (part_from(p) == block_begin(part_block(p)) .and. is_exit((part_block(p)), h)) then
-          if (.not. is_clean_exit((part_block(p)))) return
+          if (.not. is_clean_exit((part_block(p)), h)) return
           gain = gain - frequency(part_block(p))
         end if
         p = part_next(p)
       end do
     end if
     if (gain <= 0) return
+    best = -1
+    best_host = 0
+    least = gain
     do k = 1, most_candidates
       r = candidate(w, k)
-      if (r < 0) return
+      if (r < 0) exit
       if (.not. is_allowed(w, r, has_call, has_copy)) cycle
-      if (.not. is_free_within(w, r, h)) cycle
-      stays = stays + 1
-      call grow(stay_web, stays)
-      call grow(stay_register, stays)
-      call grow(stay_next, stays)
-      call grow(stay_changes, stays)
-      call grow(stay_comes_in, stays)
-      stay_web(stays) = w
-      stay_register(stays) = r
-      stay_changes(stays) = changes
-      stay_comes_in(stays) = comes_in
-      stay_next(stays) = stay_first(h)
-      stay_first(h) = stays
-      is_taken(r + 1) = .true.
-      p = part_first(w)
-      do while (p > 0)
-        if (is_within((loop_head(part_block(p))), h)) then
-          e = r + 1 + registers_count*(part_block(p) - 1)
-          taken_next(p) = taken_first(e)
-          taken_first(e) = p
-        end if
-        p = part_next(p)
-      end do
-      return
+      if (is_free_within(w, r, h)) then
+        best = r
+        best_host = 0
+        exit
+      end if
+      call find_host(w, r, h, front, host, price)
+      if (host == 0 .or. price >= least) cycle
+      least = price
+      best = r
+      best_host = host
+    end do
+    if (best < 0) return
+    stays = stays + 1
+    call grow(stay_web, stays)
+    call grow(stay_register, stays)
+    call grow(stay_next, stays)
+    call grow(stay_changes, stays)
+    call grow(stay_comes_in, stays)
+    call grow(stay_host, stays)
+    call grow(stay_loop, stays)
+    stay_web(stays) = w
+    stay_register(stays) = best
+    stay_changes(stays) = changes
+    stay_comes_in(stays) = comes_in
+    stay_host(stays) = best_host
+    stay_loop(stays) = h
+    stay_next(stays) = stay_first(h)
+    stay_first(h) = stays
+    is_taken(best + 1) = .true.
+    if (best_host > 0) then
+      if (web_slot(best_host) == 0) then
+        slots = slots + 1
+        web_slot(best_host) = slots
+      end if
+    end if
+    p = part_first(w)
+    do while (p > 0)
+      if (is_within((loop_head(part_block(p))), h)) then
+        e = best + 1 + registers_count*(part_block(p) - 1)
+        taken_next(p) = taken_first(e)
+        taken_first(e) = p
+      end if
+      p = part_next(p)
     end do
   end subroutine try_to_stay
+
+  ! The only web with register r that meets w in the loop h, if the loop neither uses nor changes it. price: of its way to memory
+  subroutine find_host(w, r, h, front, host, price)
+    integer, intent(in) :: w, r, h, front
+    integer, intent(out) :: host
+    integer(int64), intent(out) :: price
+    integer :: p, q, other, k, v, found
+    host = 0
+    price = 0
+    found = 0
+    p = part_first(w)
+    do while (p > 0)
+      if (is_within((loop_head(part_block(p))), h)) then
+        q = taken_first(r + 1 + registers_count*(part_block(p) - 1))
+        do while (q > 0)
+          if (part_from(p) < part_to(q) .and. part_from(q) < part_to(p)) then
+            other = web_of((part_of(q)))
+            if (found > 0 .and. other /= found) return
+            found = other
+          end if
+          q = taken_next(q)
+        end do
+      end if
+      p = part_next(p)
+    end do
+    if (found == 0) return
+    if (web_register(found) /= r .or. lanes_of(found) > 0) return           ! itself there only for a loop
+    do k = 1, stays
+      if (stay_host(k) /= found) cycle
+      if (is_within((stay_loop(k)), h) .or. is_within(h, (stay_loop(k)))) return
+    end do
+    price = frequency(front)
+    p = part_first(found)
+    do while (p > 0)
+      v = part_of(p)
+      if (is_within((loop_head(block_of(v))), h)) return
+      do k = use_first(v), use_first(v) + uses(v) - 1
+        if (is_within((loop_head(use_block(k))), h)) return
+      end do
+      if (part_from(p) == block_begin(part_block(p)) .and. is_exit((part_block(p)), h)) then
+        if (.not. leads_only_from((part_block(p)), h)) return
+        if (code_of(v) == c_phi .and. block_of(v) == part_block(p)) return  ! set on the way out of the loop
+        price = price + frequency(part_block(p))
+      end if
+      p = part_next(p)
+    end do
+    host = found
+  end subroutine find_host
+
+  function loads_at(k, b, at_begin) result(w)        ! the web that stay k loads there, 0: none
+    integer, intent(in) :: k, b
+    logical, intent(in) :: at_begin
+    integer :: w
+    w = 0
+    if (at_begin) then
+      if (stay_host(k) == 0) return
+      if (lives_into((stay_host(k)), b)) w = stay_host(k)
+    else if (stay_comes_in(k) == 1) then
+      w = stay_web(k)
+    end if
+  end function loads_at
+
+  function stores_at(k, b, at_begin) result(w)       ! before that
+    integer, intent(in) :: k, b
+    logical, intent(in) :: at_begin
+    integer :: w
+    w = 0
+    if (at_begin) then
+      if (stay_changes(k) == 0) return
+      if (lives_into((stay_web(k)), b)) w = stay_web(k)
+    else
+      w = stay_host(k)
+    end if
+  end function stores_at
 
   function is_free_within(w, r, h) result(answer)
     integer, intent(in) :: w, r, h
@@ -1469,12 +1569,23 @@ contains
     answer = .false.
   end function is_exit
 
-  function is_clean_exit(s) result(answer)           ! nothing happens before its first operation
-    integer, intent(in) :: s
+  function is_clean_exit(s, h) result(answer)        ! only the loop h leads there and nothing happens before its first operation
+    integer, intent(in) :: s, h
     logical :: answer
-    answer = before_count(s) == 1
+    answer = leads_only_from(s, h)
     if (answer .and. first_of(s) > 0) answer = code_of(first_of(s)) /= c_phi
   end function is_clean_exit
+
+  function leads_only_from(s, h) result(answer)
+    integer, intent(in) :: s, h
+    logical :: answer
+    integer :: k
+    answer = .false.
+    do k = before_first(s), before_first(s) + before_count(s) - 1
+      if (.not. is_within((loop_head(before(k))), h)) return
+    end do
+    answer = .true.
+  end function leads_only_from
 
   subroutine enter_block(b)
     integer, intent(in) :: b
@@ -1515,7 +1626,7 @@ contains
     count = 0
     if (stays == 0) return
     if (at_begin) then
-      if (before_count(b) /= 1) return
+      if (before_count(b) == 0) return
       h = loop_head(before(before_first(b)))
     else
       if (successors(b) /= 1) return
@@ -1526,13 +1637,14 @@ contains
     do while (h > 0)
       if (at_begin) then
         if (is_within((loop_head(b)), h)) return
+        if (.not. leads_only_from(b, h)) then
+          h = loop_before(h)
+          cycle
+        end if
       end if
       k = stay_first(h)
       do while (k > 0)
-        if (.not. at_begin .and. stay_comes_in(k) == 1) call add_stay(k, count)
-        if (at_begin .and. stay_changes(k) == 1) then
-          if (lives_into((stay_web(k)), b)) call add_stay(k, count)
-        end if
+        if (loads_at(k, b, at_begin) > 0 .or. stores_at(k, b, at_begin) > 0) call add_stay(k, count)
         k = stay_next(k)
       end do
       if (.not. at_begin) return
