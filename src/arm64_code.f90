@@ -4,7 +4,8 @@ module arm64_code
   use, intrinsic :: iso_fortran_env, only: int64
   use buffers, only: put_text, put_byte_to, put_hexadecimal
   use names, only: name_table, put_name
-  use ir, only: type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_f32, &
+  use ir, only: o_leading_zeros, o_multiply_high, &
+                type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_f32, &
                 o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, o_subtract, o_multiply, &
                 o_divide, o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, o_not_equal, o_less, &
                 o_less_equal, o_greater, o_greater_equal, o_convert, o_call, o_call_address, o_copy_memory, o_clear_memory, &
@@ -17,7 +18,8 @@ module arm64_code
   use code_layout, only: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, list_moves, next_move, &
                         drop_move, &
                          move_to, move_from, move_value, move_class, way_none, way_ring, way_made, are_dense
-  use registers, only: register_of, slot_of, slots, has_wide_slots, is_folded, is_made_again, needs_place, is_used, &
+  use registers, only: register_of, slot_of, slots, given_slot, stays_given, &
+                       has_wide_slots, is_folded, is_made_again, needs_place, is_used, &
                        enter_block, leave_block, list_stays, stay_now, stay_register, loads_at, stores_at
   use edges, only: loop_depth, loop_head
   use processor, only: holds_reals, first_slot, kept, kept_count
@@ -51,6 +53,8 @@ module arm64_code
                                i_real_compare = 505421824_int64, i_real_compare_order = 505421840_int64, &
                                i_to_64 = 505593856_int64, i_to_32 = 509755392_int64
   integer(int64), parameter :: i_product_and = 520093696_int64, i_minus_product = 520126464_int64, i_product_minus = 522223616_int64
+  integer(int64), parameter :: i_leading_zeros = 3670020096_int64, i_multiply_high = 2613083136_int64
+  integer(int64), parameter :: i_minus_both = 522190848_int64
   integer(int64), parameter :: i_from_signed = 505544704_int64, i_from_unsigned = 505610240_int64, i_to_signed = 2654470144_int64, &
                                i_to_unsigned = 2654535680_int64, i_real_zero = 788587520_int64, &
                                i_real_number = 505417728_int64, i_load_near = 469762048_int64
@@ -316,7 +320,10 @@ contains
   subroutine move_slot(kind, on_real, r, s)          ! kind 0: store, 1: load
     integer, intent(in) :: kind, r, s
     logical, intent(in) :: on_real
-    call access(8, kind, on_real, r, frame_register, -(first_bytes + 8*s))
+    integer(int64) :: distance
+    distance = -(first_bytes + 8*s)
+    if (s > given_slot) distance = s - given_slot
+    call access(8, kind, on_real, r, frame_register, distance)
   end subroutine move_slot
 
   subroutine move_wide_slot(kind, r, s)              ! four slots, s is the last one with the lowest address
@@ -359,7 +366,7 @@ contains
   subroutine write_value(v, table)
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
-    integer :: code, x
+    integer :: code, x, y
     code = code_of(v)
     if (is_folded(v) .or. code == c_quiet) return
     if (lanes_of(v) > 0) then
@@ -384,6 +391,7 @@ contains
     end select
     if (.not. needs_place(v)) return
     if (register_of(v) < 0 .and. slot_of(v) == 0) return       ! made at each use
+    if (stays_given(v)) return
     select case (code)
     case (o_constant, o_address, o_procedure_address)
       call make_again(v, home(v), table)
@@ -416,6 +424,11 @@ contains
       call lanes_reduce(home(v), fetch((x_of(v)), 0, table), int(n_of(v)), (type_of(v)), lanes_of(x_of(v)))
     case (o_negate, o_square_root)
       call write_single(v, table)
+    case (o_leading_zeros)
+      call three(i_leading_zeros, 0, home(v), fetch((x_of(v)), 0, table), 0)
+    case (o_multiply_high)
+      y = fetch((y_of(v)), 1, table)
+      call three(i_multiply_high, 0, home(v), fetch((x_of(v)), 0, table), y)
     case default
       if (code >= o_equal .and. code <= o_greater_equal) then
         call write_comparison(v, table)
@@ -682,7 +695,7 @@ contains
     call three_reals(code, wide_type(type_of(v)), d, x, y)
   end subroutine write_real
 
-  subroutine write_fused(v, table)                   ! n = 0: x*y + z, 1: z - x*y, 2: x*y - z, with one rounding
+  subroutine write_fused(v, table)                   ! n = 0: x*y + z, 1: z - x*y, 2: x*y - z, 6: -x*y - z, with one rounding
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
     integer :: x, y, z
@@ -693,6 +706,7 @@ contains
     code = i_product_and
     if (n_of(v) == 1) code = i_minus_product
     if (n_of(v) == 2) code = i_product_minus
+    if (n_of(v) == 6) code = i_minus_both
     call three_reals(code + 1024*z, wide_type(type_of(v)), home(v), x, y)
   end subroutine write_fused
 

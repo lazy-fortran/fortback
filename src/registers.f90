@@ -4,7 +4,8 @@
 ! processor.f90 names the registers and those that a call keeps.
 module registers
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: o_remainder, o_square_root, type_is_real, type_bytes, t_none, t_i32, t_i64, t_u32, t_u64, &
+  use ir, only: o_leading_zeros, &
+                o_remainder, o_square_root, type_is_real, type_bytes, t_none, t_i32, t_i64, t_u32, t_u64, &
                 o_convert, o_constant, o_local, o_parameter, &
                 o_load, o_store, o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, o_fence, o_call, o_call_address, &
                 o_copy_memory, o_clear_memory, o_equal, o_not_equal, o_greater_equal, o_address, o_procedure_address
@@ -19,9 +20,8 @@ module registers
                        is_spare, is_arm64
   implicit none
   private
-  public :: choose_addresses, assign_registers, split_at_loops, register_of, slot_of, slots, has_wide_slots, is_folded, &
-            needs_place, &
-            is_made_again, is_wide_number
+  public :: choose_addresses, assign_registers, split_at_loops, register_of, slot_of, slots, given_slot, &
+            stays_given, has_wide_slots, is_folded, needs_place, is_made_again, is_wide_number
   public :: is_used, enter_block, leave_block, list_stays, stay_now, stay_register, &
             loads_at, stores_at
 
@@ -57,6 +57,7 @@ module registers
   integer, allocatable :: taken_next(:)
   integer, parameter :: most_in_the_way = 200
   integer :: slots
+  integer, parameter :: given_slot = 1000000         ! above it: the distance of a parameter from the frame, which is its own slot
   logical :: has_wide_slots                          ! four slots each, that begin at a multiple of 32 bytes if the frame does
   !$omp threadprivate(has_wide_slots)
   integer :: marks
@@ -683,7 +684,7 @@ contains
     end if
     if (code >= o_and .and. code <= o_convert) return
     if (code == o_square_root .or. code == c_bits .or. code == c_select .or. code == c_fused .or. code == c_quiet) return
-    if (code == c_lane .or. code == c_reduce) return
+    if (code == c_lane .or. code == c_reduce .or. code == o_leading_zeros) return
     if (lanes_of(v) > 0) then
       if (code /= c_rare .and. code /= c_wide_call) return
     end if
@@ -1293,8 +1294,54 @@ contains
     slots = last
   end subroutine find_four_slots
 
+  function is_parameter(v) result(answer)            ! the number that the procedure got, which fills its place
+    integer, intent(in) :: v
+    logical :: answer
+    answer = .false.
+    if (code_of(v) /= o_load .or. index_of(v) /= 0 .or. n_of(v) /= 0) return
+    if (code_of(x_of(v)) /= o_parameter .or. type_bytes(type_of(v)) /= 8) return
+    answer = n_of(x_of(v)) == 0
+  end function is_parameter
+
+  function has_fixed_parameters() result(answer)     ! nothing but loads uses their places
+    logical :: answer
+    integer :: i, k, v
+    answer = .false.
+    do i = 1, order_count
+      v = first_of(order(i))
+      do while (v > 0)
+        if (has_list(code_of(v))) then
+          do k = x_of(v), x_of(v) + y_of(v) - 1
+            if (is_place((operand(k)))) return
+          end do
+        else
+          if (code_of(v) /= o_load .and. is_place((x_of(v)))) return
+          if (is_place((y_of(v)))) return
+        end if
+        if (is_place((z_of(v)))) return
+        v = next_of(v)
+      end do
+      if (is_place((end_value(order(i))))) return
+    end do
+    answer = .true.
+  end function has_fixed_parameters
+
+  function is_place(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = .false.
+    if (v > 0) answer = code_of(v) == o_parameter
+  end function is_place
+
+  function stays_given(v) result(answer)             ! v needs no instruction, its parameter is the slot
+    integer, intent(in) :: v
+    logical :: answer
+    answer = register_of(v) < 0 .and. slot_of(v) > given_slot
+  end function stays_given
+
   subroutine choose_slots()                          ! webs without a register: a place in memory, again free behind their last use
     integer :: i, k, w, count, p, moved, gap
+    logical :: keeps_parameters
     count = 0
     slots = 0
     has_wide_slots = .false.
@@ -1326,6 +1373,11 @@ contains
       end do
       near(count) = w
     end do
+    keeps_parameters = .not. returns_twice
+    do i = 1, count
+      if (lanes_of(near(i)) > 0) keeps_parameters = .false.          ! the frame begins elsewhere
+    end do
+    if (keeps_parameters) keeps_parameters = has_fixed_parameters()
     gap = count/2                                    ! sorted by their beginning, after Shell
     do while (gap > 0)
       do i = gap + 1, count
@@ -1349,6 +1401,10 @@ contains
           free_at(k) = last_place(list(i))
         end do
         web_slot(near(list(i))) = p
+        cycle
+      end if
+      if (keeps_parameters .and. is_parameter(near(list(i)))) then
+        web_slot(near(list(i))) = given_slot + 16 + 8*a_of(x_of(near(list(i))))
         cycle
       end if
       p = 0

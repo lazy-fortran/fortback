@@ -10,7 +10,8 @@ module values
                 o_negate, o_equal, o_not_equal, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, &
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
                 o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere, o_shared, &
-                o_any_order, o_pure, o_candidate, o_one_rounding, o_rounded, o_distant, o_subtract
+                o_any_order, o_pure, o_candidate, o_one_rounding, o_rounded, o_distant, o_subtract, o_leading_zeros, &
+                o_multiply_high
   use processor, only: is_arm64
   implicit none
   private
@@ -60,7 +61,8 @@ module values
   ! c_second: directly behind the call x of a function with two results, the second one.
   ! c_fused, also with several lanes: x*y + z with one rounding. n = 1: -x*y + z, 2: x*y - z,
   ! 3: x*y - z in the low lane, x*y + z in the high one, 4: z minus the product of x and lane 1 of y there, z plus that with lane 0,
-  ! 5: these signs exchanged. In 4 and 5 only lane 1 of x counts. c_by_lane: x times lane 0 of y. Both exist on ARM64
+  ! 5: these signs exchanged. In 4 and 5 only lane 1 of x counts. c_by_lane: x times lane 0 of y. Both exist on ARM64. 6: -x*y - z,
+  ! on ARM64 only for one number
   !
   ! c_rare, also with several lanes: x, or the function a of y if z is not 0. n = 1: if z is 0. The function keeps all registers
   !
@@ -137,7 +139,7 @@ module values
   integer, allocatable :: procedure_at(:), fitness(:), calls_of(:)
   logical :: knows_procedures = .false.
   integer, parameter :: f_unknown = 0, f_good = 1, f_bad = 2
-  integer, parameter :: always_length = 20, local_length = 40, loop_length = 200, single_length = 1000
+  integer, parameter :: always_length = 20, local_length = 100, loop_length = 200, single_length = 1000
   integer, parameter :: deepest = 8, most_values = 20000, most_kept = 60
   integer(int64), parameter :: largest_frame = 4096
   integer :: level                                   ! of procedures within procedures now
@@ -343,6 +345,7 @@ contains
     logical :: answer
     answer = code == o_constant .or. (code >= o_address .and. code <= o_parameter) .or. &
              (code >= o_add .and. code <= o_convert) .or. code == o_square_root .or. code == c_bits .or. &
+             code == o_leading_zeros .or. code == o_multiply_high .or. &
              code == c_select .or. code == c_rare .or. (code >= c_pair .and. code <= c_add_subtract)
   end function is_pure
 
@@ -625,7 +628,7 @@ contains
       call push_address(v, fact)
     case (o_discard)
       v = pop()
-    case (o_negate, o_square_root)
+    case (o_negate, o_square_root, o_leading_zeros)
       x = pop()
       x = fitted(x, type)
       call push(add_value(code, type, x, 0, 0_int64))
@@ -697,7 +700,7 @@ contains
       v = add_value(code, t_none, x, y, 0_int64)
       fact_of(v) = fact
     case default
-      if (code >= o_add .and. code <= o_shift_right) then
+      if (code >= o_add .and. code <= o_shift_right .or. code == o_multiply_high) then
         y = pop()
         second = popped
         x = pop()
@@ -1266,6 +1269,7 @@ contains
       do k = 1, nested
         if (nest_code(k) == o_loop) answer = .true.
       end do
+      if (calls_of(name) == 1) answer = .true.
       if (length <= local_length) then               ! variables whose address it gets can move to registers
         do k = 0, count - 1
           if (code_of(stack(depth - k)) == o_local) answer = .true.

@@ -194,7 +194,7 @@ contains
     call vex_two(1, 1, 0, 1, 212, d, d, scratch)
   end subroutine wide_multiply_long
 
-  ! d = x*y + z, signs = 1: -x*y + z, 2: x*y - z. Its instruction puts the result into one of its operands. y or z can be in_memory
+  ! d = x*y + z, signs = 1: -x*y + z, 2: x*y - z, 6: -x*y - z. Its instruction puts the result into one of its operands. y or z can be in_memory
   subroutine write_fused(d, x, y, z, signs, bytes, is_wide)
     integer, intent(in) :: d, x, y, z, signs, bytes
     logical, intent(in) :: is_wide
@@ -202,6 +202,7 @@ contains
     code = 184                                       ! b8: d = x*y + d
     if (signs == 1) code = 188
     if (signs == 2) code = 186
+    if (signs == 6) code = 190
     double = 0
     if (bytes == 8) double = 1
     if (signs == 3) code = 182

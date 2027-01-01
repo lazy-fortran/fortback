@@ -3,7 +3,8 @@ module machine_code
   use, intrinsic :: iso_fortran_env, only: int64
   use buffers, only: put_text, put_byte_to
   use names, only: name_table, put_name
-  use ir, only: type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_f32, &
+  use ir, only: o_leading_zeros, o_multiply_high, &
+                type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_f32, &
                 t_f64, o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, o_subtract, &
                 o_multiply, o_divide, o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, &
                 o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert, o_call, o_call_address, o_copy_memory, &
@@ -17,10 +18,9 @@ module machine_code
   use code_layout, only: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, has_register, &
                          place_or_none, stands_in_slot, list_moves, next_move, drop_move, move_to, move_from, move_value, &
                          move_class, way_none, way_ring, way_made, are_dense
-  use registers, only: register_of, slot_of, slots, has_wide_slots, is_folded, is_made_again, is_wide_number, needs_place, &
-      is_used, &
-                       enter_block, leave_block, &
-                       list_stays, stay_now, stay_register, loads_at, stores_at
+  use registers, only: register_of, slot_of, slots, given_slot, stays_given, has_wide_slots, is_folded, is_made_again, &
+                       is_wide_number, needs_place, is_used, enter_block, leave_block, list_stays, stay_now, stay_register, &
+                       loads_at, stores_at
   use edges, only: successors, successor, loop_depth, loop_head
   use a2_lines, only: a2_text, line, put_label, labels, write_address, makes_object, open_aside, close_aside, put_asides
   use instructions, only: vex, m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
@@ -309,6 +309,7 @@ contains
     integer, intent(in) :: s
     integer(int64) :: distance
     distance = -(first_bytes + 8*s)
+    if (s > given_slot) distance = s - given_slot
   end function slot_place
 
   subroutine copy(to, from, class)
@@ -537,6 +538,7 @@ contains
     end select
     if (.not. needs_place(v)) return
     if (register_of(v) < 0 .and. slot_of(v) == 0) return       ! made at each use
+    if (stays_given(v)) return
     select case (code)
     case (o_constant, o_address, o_procedure_address)
       call make_again(v, register_of(v), table)
@@ -584,6 +586,13 @@ contains
       call write_fused_real(v, table)
     case (o_negate, o_square_root)
       call write_single(v, table)
+    case (o_leading_zeros)
+      call write_leading_zeros(v, table)
+    case (o_multiply_high)
+      r = fetch((y_of(v)), rcx, table)
+      call copy(rax, fetch((x_of(v)), rax, table), 2)
+      call two(0, 1, 247, 4, r)
+      call copy(home(v), rdx, 2)
     case default
       if (code >= o_equal .and. code <= o_greater_equal) then
         call write_comparison(v, table)
@@ -1165,6 +1174,22 @@ contains
       call wrap(type, d)
     end if
   end subroutine write_single
+
+  subroutine write_leading_zeros(v, table)           ! of 64 bits
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: d, x
+    d = home(v)
+    x = fetch((x_of(v)), rax, table)
+    if (has_avx2) then                               ! each of these processors has lzcnt
+      call two(243, 1, 4029, d, x)
+      return
+    end if
+    call two(0, 1, 4029, d, x)                       ! bsr: the place of the highest bit, if there is one
+    call set_number(rcx, 127_int64, 0)
+    call two(0, 1, 3908, d, rcx)                     ! cmovz
+    call with_number(0, 1, 6, d, 63_int64)
+  end subroutine write_leading_zeros
 
   function real_code(v) result(code)
     integer, intent(in) :: v

@@ -23,6 +23,7 @@ contains
   subroutine fuse_products()
     integer :: i, k, v, next, x, y
     if (.not. has_fma) return
+    call turn_factors()
     call grow(uses, values_count + 1)
     call grow(sums, values_count + 1)
     call grow(depends, values_count + 1)
@@ -77,6 +78,80 @@ contains
       end do
     end do
   end subroutine fuse_products
+
+  ! -(x*number) is x*(-number) if nothing else needs the product. Otherwise a sum could take that in, which then loses its rounding
+  subroutine turn_factors()
+    integer :: i, v, x, w, count
+    integer(int64) :: sign
+    count = 0
+    do i = 1, reached_count
+      v = first_of(sequence(i))
+      do while (v > 0)
+        if (is_turned_number(v)) count = count + 1
+        v = next_of(v)
+      end do
+    end do
+    if (count == 0) return
+    call count_uses()
+    do i = 1, reached_count
+      v = first_of(sequence(i))
+      do while (v > 0)
+        if (is_turned_number(v)) then
+          x = x_of(v)
+          if (uses(x) == 1) then
+            sign = ishft(1_int64, 63)
+            if (type_of(v) == t_f32) sign = 2147483648_int64
+            w = make_value(o_constant, (type_of(v)), 0, 0, ieor(n_of(y_of(x)), sign))
+            call link_before(w, v)
+            code_of(v) = o_multiply
+            n_of(v) = n_of(x)
+            x_of(v) = x_of(x)
+            y_of(v) = w
+            call unlink(x)
+          end if
+        end if
+        v = next_of(v)
+      end do
+    end do
+  end subroutine turn_factors
+
+  function is_turned_number(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    integer :: x
+    answer = .false.
+    if (code_of(v) /= o_negate .or. .not. type_is_real(type_of(v)) .or. lanes_of(v) > 0) return
+    x = final_value(x_of(v))
+    x_of(v) = x
+    if (code_of(x) /= o_multiply .or. n_of(x) == is_fused .or. block_of(x) /= block_of(v)) return
+    answer = code_of(final_value(y_of(x))) == o_constant
+    if (answer) y_of(x) = final_value(y_of(x))
+  end function is_turned_number
+
+  subroutine count_uses()
+    integer :: i, k, v
+    call grow(uses, values_count + 1)
+    do i = 1, values_count
+      uses(i) = 0
+    end do
+    do i = 1, reached_count
+      v = first_of(sequence(i))
+      do while (v > 0)
+        call resolve(v)
+        if (has_list(code_of(v))) then
+          do k = x_of(v), x_of(v) + y_of(v) - 1
+            call count_one((operand(k)))
+          end do
+        else
+          call count_one((x_of(v)))
+          call count_one((y_of(v)))
+        end if
+        call count_one((z_of(v)))
+        v = next_of(v)
+      end do
+      call count_one(final_value(end_value(sequence(i))))
+    end do
+  end subroutine count_uses
 
   ! The complex product x*y with both parts of x in lanes of their own: x whole is enough for the instructions
   subroutine join_parts()
@@ -339,10 +414,12 @@ contains
     integer, intent(in) :: v
     integer, intent(inout) :: x
     logical, intent(in) :: is_factor
-    integer :: minus
+    integer :: minus, signs
     minus = x
     if (lanes_of(minus) /= lanes_of(v)) return
-    if (is_factor .and. n_of(v) > 1 .or. .not. is_factor .and. n_of(v) > 0) return
+    if (n_of(v) >= 3 .and. n_of(v) <= 5) return
+    signs = turned(int(n_of(v)), is_factor)
+    if (signs == 6 .and. is_arm64 .and. lanes_of(v) > 0) return
     if (code_of(minus) == o_negate) then
       x = x_of(minus)
     else if (code_of(minus) == o_subtract .and. is_minus_zero(x_of(minus))) then
@@ -350,14 +427,23 @@ contains
     else
       return
     end if
-    n_of(v) = 1 - n_of(v)
-    if (.not. is_factor) n_of(v) = 2
+    n_of(v) = signs
     uses(x) = uses(x) + 1
     uses(minus) = uses(minus) - 1
     if (uses(minus) > 0) return
     uses(x) = uses(x) - 1
     call unlink(minus)
   end subroutine take_sign
+
+  function turned(signs, is_factor) result(new)      ! n of c_fused with the other sign of the product or of the number z
+    integer, intent(in) :: signs
+    logical, intent(in) :: is_factor
+    integer :: new
+    new = 0
+    if (signs == 0 .and. is_factor .or. signs == 6 .and. .not. is_factor) new = 1
+    if (signs == 0 .and. .not. is_factor .or. signs == 6 .and. is_factor) new = 2
+    if (signs == 1 .and. .not. is_factor .or. signs == 2 .and. is_factor) new = 6
+  end function turned
 
   function is_minus_zero(v) result(answer)           ! -0.0 - x is -x. With lanes this is how all of them change their sign
     integer, intent(in) :: v

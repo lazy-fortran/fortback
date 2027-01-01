@@ -11,8 +11,8 @@ module copies
   private
   public :: split_short_copies
 
-  integer, parameter :: most_parts = 8
-  integer(int64), parameter :: longest = 64
+  integer, parameter :: most_parts = 24
+  integer(int64), parameter :: longest = 128
   integer :: parts
   integer, allocatable :: first_part(:), next_part(:), part_type(:)          ! of each variable
   integer(int64), allocatable :: part_place(:)

@@ -10,7 +10,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | --- | --- |
 | `values.f90` | operations of a stack become numbered values in blocks (SSA form). Small procedures are read in place of their calls. A loop that begins with its test gets the test again at its end |
 | `edges.f90` | reached blocks, blocks before each one, dominators, loops, fewer blocks, order of the blocks |
-| `copies.f90` | a copy of up to 64 bytes from or to a local variable becomes loads and stores of its parts, such as the two of a complex number |
+| `copies.f90` | a copy of up to 128 bytes from or to a local variable becomes loads and stores of its parts, such as the two of a complex number |
 | `promotion.f90` | local variables, their components and parameters become values if their address only serves to load and store |
 | `simplify.f90` | constants, sums with the number at the end, equal values and loads once, division by constants as multiplication, unused values gone |
 | `memory.f90` | which stores a load can see, by address and by `object`. Stores that a later one overwrites are gone |
