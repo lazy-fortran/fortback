@@ -6,10 +6,9 @@ module vector_code
                 o_greater_equal, o_less_equal, o_convert, o_negate, o_call, o_divide, o_square_root
   use values, only: code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, order, &
                     order_count, first_of, end_kind, end_value, to_1, to_2, new_block, new_operands, make_value, link_last, &
-                    grow, fact_of, lanes_of, wide_name, wide_used, c_phi, c_bits, c_select, c_rare, &
-                    c_splat, c_reduce, c_wide, c_quiet, c_lane, c_pair, &
-                    c_wide_call, wide_form, e_jump, e_branch, stands_before, is_fused, is_rounded, is_constant, &
-                    same_as, link_before, unlink
+                    grow, fact_of, lanes_of, wide_name, wide_used, c_phi, c_bits, c_select, c_rare, c_splat, c_reduce, c_wide, &
+                    c_quiet, c_lane, c_pair, c_wide_call, wide_form, e_jump, e_branch, stands_before, is_fused, is_rounded, &
+                    is_constant, link_before, replace
   use edges, only: add_from, add_operand
   use loops, only: front_of
   use processor, only: has_avx2, is_arm64
@@ -34,10 +33,7 @@ module vector_code
   integer :: masks                                   ! 1 while the last rounds are written, which only use some lanes
   integer :: mask_for(8)                             ! by the bytes of a lane, 4 or 8
   integer, allocatable :: other(:)                   ! what wide is for the first of two rounds side by side, for the second
-  !$omp threadprivate(other)
-  !$omp threadprivate(next_index, splats, splat_of, splat_lane, splat_value, prepare_block, masks, mask_for)
   integer :: lanes_with_places, block_of_places, place_in_lane(4)      ! the addresses that were last taken out of lanes
-  !$omp threadprivate(lanes_with_places, block_of_places, place_in_lane)
   integer, parameter :: least_rest = 3, least_work = 8       ! rounds and operations from which on masks are faster
 
   ! The unrolled loop
@@ -45,7 +41,6 @@ module vector_code
   integer :: copy                                    ! of the round, from 0 on
   integer, parameter :: most_sums = 4, most_copies = 4, most_left = 24
   integer :: left_count, left_value(most_left)       ! what the phis of the next loop get from it, in the order of open_phis
-  !$omp threadprivate(pass, copy, left_count, left_value)
 
 contains
 
@@ -205,8 +200,7 @@ contains
         end do
         k = new_phi(both, behind, (type_of(next)), from_lanes)
         call close_phi(k, h, w)
-        same_as(next) = k
-        call unlink(next)
+        call replace(next, k)
       end if
       v = next_of(v)
     end do

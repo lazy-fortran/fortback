@@ -11,7 +11,7 @@ module optimiser
   use real_bits, only: keep_bits_in_place
   use two_results, only: part_results, repeat_conditions
   use promotion, only: promote_variables
-  use simplify, only: simplify_values, remove_unused
+  use simplify, only: simplify_values, has_fewer_edges, remove_unused
   use tail_calls, only: begin_again
   use temporaries, only: place_temporaries
   use memory, only: remove_overwritten
@@ -38,7 +38,6 @@ module optimiser
   public :: write_procedure
 
   type(buffer) :: message
-  !$omp threadprivate(message)
 
 contains
 
@@ -256,9 +255,11 @@ contains
     integer :: round
     do round = 1, 4
       call simplify_values(is_changed)
+      if (has_fewer_edges) then
+        call tidy_blocks()
+        call find_dominators()
+      end if
       if (.not. is_changed) exit
-      call tidy_blocks()
-      call find_dominators()
     end do
     call remove_unused()
   end subroutine simplify_until_stable

@@ -11,9 +11,10 @@ module counters
   use ir, only: type_bytes, type_is_real, t_i32, t_i64, t_u64, o_load, o_store, o_constant, o_add, o_subtract, o_multiply, &
                 o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert, &
                 o_local, o_parameter
-  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, first_of, next_of, index_of, operand, &
-                    operand_from, end_kind, end_value, to_1, to_2, has_list, make_value, link_last, link_before, is_constant, &
-                    is_short, grow, c_phi, e_jump, e_branch
+  use values, only: values_count, code_of, type_of, x_of, y_of, a_of, n_of, block_of, first_of, next_of, operand, operand_from, &
+                    end_kind, end_value, to_1, to_2, make_value, link_last, link_before, is_constant, is_short, grow, c_phi, &
+                    e_jump, e_branch
+  use operands, only: count_uses
   use edges, only: above, sequence, reached_count, before_first, before_count, before, loop_head, loop_before
   use loops, only: is_in_loop, is_outside
   implicit none
@@ -27,20 +28,18 @@ module counters
   integer, allocatable :: list(:), leader(:)         ! the counters of a loop, leader: 0 none, -1 the counter leads itself
   integer :: counted                                 ! values that these arrays know
   integer :: start_block, last_block                 ! in front of the loop, and the one that leads back to its beginning
-  !$omp threadprivate(uses, places, from_start, from_last, has_inner, list, leader, counted, start_block, last_block)
 
 contains
 
-  subroutine count_uses()
-    integer :: i, k, v, b
+  subroutine count_places()
+    integer :: i, v, b
     counted = values_count
-    call grow(uses, counted + 1)
+    call count_uses(uses)
     call grow(places, counted + 1)
     call grow(from_start, counted + 1)
     call grow(from_last, counted + 1)
     call grow(leader, counted + 1)
     do i = 1, counted
-      uses(i) = 0
       places(i) = 0
       leader(i) = 0
     end do
@@ -48,27 +47,11 @@ contains
       b = sequence(i)
       v = first_of(b)
       do while (v > 0)
-        if (has_list(code_of(v))) then
-          do k = x_of(v), x_of(v) + y_of(v) - 1
-            call count_use((operand(k)))
-          end do
-        else
-          call count_use((x_of(v)))
-          call count_use((y_of(v)))
-        end if
-        call count_use((z_of(v)))
-        call count_use((index_of(v)))
         if (is_access(v)) places(x_of(v)) = places(x_of(v)) + 1
         v = next_of(v)
       end do
-      call count_use((end_value(b)))
     end do
-  end subroutine count_uses
-
-  subroutine count_use(v)
-    integer, intent(in) :: v
-    if (v > 0) uses(v) = uses(v) + 1
-  end subroutine count_use
+  end subroutine count_places
 
   function is_access(v) result(answer)
     integer, intent(in) :: v
@@ -125,7 +108,7 @@ contains
     integer :: i, h
     logical :: fits
     is_changed = .false.
-    call count_uses()
+    call count_places()
     do i = 1, reached_count
       h = sequence(i)
       if (loop_head(h) /= h) cycle
@@ -304,7 +287,7 @@ contains
     integer :: i, h, count, v
     logical :: fits
     is_changed = .false.
-    call count_uses()
+    call count_places()
     call find_inner_loops()
     do i = 1, reached_count                          ! an address and a sum that is only an address
       v = first_of(sequence(i))

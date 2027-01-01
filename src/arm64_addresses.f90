@@ -4,8 +4,9 @@
 module arm64_addresses
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: t_i64, t_u64, t_f32, t_f64, o_constant, o_add, o_load, o_store
-  use values, only: code_of, type_of, x_of, n_of, index_of, first_of, next_of, make_value, link_last, resolve, &
-                    y_of, z_of, a_of, has_list, unlink, is_constant, c_pair
+  use values, only: code_of, type_of, x_of, n_of, index_of, first_of, next_of, make_value, link_last, resolve, y_of, a_of, &
+                    has_list, unlink, is_constant, c_pair
+  use operands, only: operand_at, put_operand
   use edges, only: sequence, reached_count, loop_head
   use loops, only: front_of, is_outside
   implicit none
@@ -56,7 +57,7 @@ contains
   end subroutine add_distances_in_front
 
   subroutine put_constants_in_front()
-    integer :: known(most), copy(most), count, i, h, b, v, x, last, next, front
+    integer :: known(most), copy(most), count, i, h, b, v, x, last, next, front, k
     count = 0
     last = 0
     do i = 1, reached_count
@@ -75,15 +76,11 @@ contains
           call link_last(front, v)
         else if (.not. has_list(code_of(v))) then
           call resolve(v)
-          x = x_of(v)
-          call take_constant(x, front, known, copy, count)
-          x_of(v) = x
-          x = y_of(v)
-          call take_constant(x, front, known, copy, count)
-          y_of(v) = x
-          x = z_of(v)
-          call take_constant(x, front, known, copy, count)
-          z_of(v) = x
+          do k = 1, 3
+            x = operand_at(v, k)
+            call take_constant(x, front, known, copy, count)
+            call put_operand(v, k, x)
+          end do
         end if
         v = next
       end do

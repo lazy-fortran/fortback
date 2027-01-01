@@ -9,9 +9,10 @@ module a2_output
   use fixed_data, only: note_fixed_data
   use a2_lines, only: a2_text, makes_object, label_base, line, empty_place, foreign_name, foreign_count, foreign_rows, &
                       procedure_number, is_empty, foreign_number
-  use values, only: open_inlining, close_inlining, is_ready_for_threads
+  use values, only: open_inlining, close_inlining
   use processor, only: is_arm64
   use optimiser, only: write_procedure
+  use workers, only: begin_workers, take_share, give_buffer, end_worker, find_share, take_buffer
   implicit none
   private
   public :: move_data_text, declare_name, leave_out_data
@@ -23,11 +24,11 @@ module a2_output
   logical :: in_data
   integer :: procedures                              ! so many are written
 
-  ! Several threads share a program with many procedures. Few of them, because a build translates several files at once
+  ! Several processes share a program with many procedures. Few of them, because a build translates several files at once
   type(buffer), allocatable :: texts(:), rows(:)     ! of each procedure
   type(buffer) :: all_text, all_rows                 ! in front of them
-  integer, parameter :: most_threads = 8
-  integer, parameter :: enough_operations = 20000    ! for a second thread, which takes about 0.1 ms to start
+  integer, parameter :: most_workers = 8
+  integer, parameter :: enough_operations = 20000    ! for one more of them, which takes less than 1 ms to start
 
   ! Large data without any value need not stand in the program. They follow the other data in memory, which is zero there
   integer(int64), parameter :: large = 4096
@@ -162,7 +163,7 @@ contains
       end if
       if (list%op(i)%code == o_end_data) in_data = .false.
     end do
-    if (last - first < enough_operations .or. count == 1 .or. .not. is_ready_for_threads()) then
+    if (last - first < enough_operations .or. count < 2) then
       do i = 1, count
         procedure_number = procedures + i
         call write_procedure(list, starts(i), ends(i), table)
@@ -173,32 +174,47 @@ contains
     procedures = procedures + count
   end subroutine write_unit
 
-  !> Each thread writes the next procedure into a text of its own. These follow each other as if one thread had written them
+  !> Each worker writes the next procedure into a text of its own. These follow each other as if one had written them
   subroutine write_together(list, starts, ends, count, table)
     type(code_list), intent(in) :: list
     integer, intent(in) :: starts(:), ends(:), count
     type(name_table), intent(in) :: table
-    integer :: i
+    integer :: i, k, own, workers, operations
     if (allocated(texts)) deallocate (texts, rows)     ! they are empty
     allocate (texts(count), rows(count))
     call move_text(a2_text, all_text)
     call move_text(foreign_rows, all_rows)
-    !$omp parallel do schedule(dynamic) num_threads(most_threads)
-    do i = 1, count
+    operations = ends(count) - starts(1)
+    call begin_workers(min(most_workers, 1 + operations/enough_operations), count, own, workers)
+    do
+      call take_share(i)
+      if (i == 0) exit
       call open_buffer(a2_text, 65536)
       call open_buffer(foreign_rows, 1000)
       procedure_number = procedures + i
       call write_procedure(list, starts(i), ends(i), table)
-      call move_text(a2_text, texts(i))
-      call move_text(foreign_rows, rows(i))
+      if (own > 0) then
+        call give_buffer(a2_text)
+        call give_buffer(foreign_rows)
+      else
+        call move_text(a2_text, texts(i))
+        call move_text(foreign_rows, rows(i))
+      end if
     end do
-    !$omp end parallel do
+    if (own > 0) call end_worker()
+    do k = 1, workers - 1
+      do
+        call find_share(k, i)
+        if (i == 0) exit
+        call take_buffer(k, texts(i))
+        call take_buffer(k, rows(i))
+      end do
+    end do
     call move_text(all_text, a2_text)
     call move_text(all_rows, foreign_rows)
     do i = 1, count
       call put_buffer(a2_text, texts(i))
       deallocate (texts(i)%c)
-      if (.not. allocated(rows(i)%c)) cycle
       if (rows(i)%length > 0) call put_buffer(foreign_rows, rows(i))
       deallocate (rows(i)%c)
     end do

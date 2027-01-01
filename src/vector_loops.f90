@@ -7,18 +7,17 @@ module vector_loops
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, &
                     first_of, end_value, to_1, has_list, is_constant, grow, grow_long, c_phi, c_select, c_bits, c_rare, &
                     wide_form, m_pure, is_distant, fact_of
-  use edges, only: sequence, reached_count
+  use operands, only: list_operands, listed, listed_count, count_uses
   use memory, only: are_distinct
   use processor, only: has_free_sums
   implicit none
   private
-  public :: find_counter, from_round, from_front, count_uses, role_of, find_roles, as_vector, minus_zero, part_sum, is_worth_it
+  public :: find_counter, from_round, from_front, open_counts, role_of, find_roles, as_vector, minus_zero, part_sum, is_worth_it
   public :: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, most_terms, role, need, lane, stride, twin, wide, uses
   public :: is_gathered, is_spread, partner_of, last_value, begun, kept, are_counted, rest, counter, limit, first_step
   public :: needs_last, needs_sums, steps, step_value, step_bytes, r_strided, step_of, known_step
 
   integer :: widest = 32                             ! bytes of a register
-  !$omp threadprivate(widest)
   integer, parameter :: r_other = 0, r_fixed = 1, r_linear = 2, r_vector = 3, r_mask = 4, r_control = 5, r_sum = 6
   integer, parameter :: r_ordered = 7                ! a sum of real numbers that keeps the order of its terms, one after the other
   integer, parameter :: r_strided = 8                ! it grows by step_of*stride, where step_of is known in front of the loop
@@ -41,8 +40,6 @@ module vector_loops
   integer, parameter :: most_steps = 6, most_terms = 8
   integer :: steps, step_value(most_steps)           ! what addresses grow by in a round, only known at run time, and the bytes
   integer(int64) :: step_bytes(most_steps)           ! of an element, which it has to be
-  !$omp threadprivate(role, need, lane, stride, partner_of, twin, wide, uses, inner, last_value, begun, kept, known, are_counted, rest, next_rest)
-  !$omp threadprivate(step_of, counter, limit, first_step, needs_last, needs_sums, steps, step_value, step_bytes)
 
 contains
 
@@ -115,8 +112,8 @@ contains
     x = operand(k)
   end function from_front
 
-  subroutine count_uses()
-    integer :: i, v
+  subroutine open_counts()
+    integer :: i
     are_counted = .true.
     known = values_count
     call grow(role, known + 1)
@@ -127,43 +124,25 @@ contains
     call grow(step_of, known + 1)
     call grow(partner_of, known + 1)
     call grow(wide, known + 1)
-    call grow(uses, known + 1)
+    call count_uses(uses)
     call grow(last_value, known + 1)
     call grow(kept, known + 1)
     call grow(begun, known + 1)
     call grow(inner, known + 1)
     do i = 1, known
-      uses(i) = 0
       inner(i) = 0
     end do
-    do i = 1, reached_count
-      v = first_of(sequence(i))
-      do while (v > 0)
-        call count_of(v, uses)
-        v = next_of(v)
-      end do
-      v = end_value(sequence(i))
-      if (v > 0) uses(v) = uses(v) + 1
-    end do
-  end subroutine count_uses
+  end subroutine open_counts
 
   subroutine count_of(v, counts)                     ! the operands of v
     integer, intent(in) :: v
     integer, intent(inout) :: counts(:)
     integer :: k, x
-    if (has_list(code_of(v))) then
-      do k = x_of(v), x_of(v) + y_of(v) - 1
-        x = operand(k)
-        if (x > 0 .and. x <= known) counts(x) = counts(x) + 1
-      end do
-    else
-      x = x_of(v)
-      if (x > 0 .and. x <= known) counts(x) = counts(x) + 1
-      x = y_of(v)
-      if (x > 0 .and. x <= known) counts(x) = counts(x) + 1
-    end if
-    x = z_of(v)
-    if (x > 0 .and. x <= known) counts(x) = counts(x) + 1
+    call list_operands(v)
+    do k = 1, listed_count
+      x = listed(k)
+      if (x <= known) counts(x) = counts(x) + 1
+    end do
   end subroutine count_of
 
   function role_of(v, h) result(r)

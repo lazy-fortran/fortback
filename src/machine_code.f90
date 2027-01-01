@@ -9,12 +9,11 @@ module machine_code
                 o_multiply, o_divide, o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, &
                 o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert, o_call, o_call_address, o_copy_memory, &
                 o_clear_memory, o_square_root
-  use values, only: grow_long, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, operand_from, &
+  use values, only: grow_long, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, &
                     block_count, first_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
                     case_to, order, order_count, frame_bytes, class_of, lanes_of, wide_name, c_splat, c_reduce, c_wide, c_quiet, &
                     c_fused, c_wide_call, c_second, c_pair, c_lane, c_swap, c_numbers, c_rare, c_given, is_commutative, &
-                    wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, &
-                    e_jump, e_branch, e_switch, e_return
+                    wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return
   use code_layout, only: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, has_register, &
                          place_or_none, stands_in_slot, list_moves, next_move, drop_move, move_to, move_from, move_value, &
                          move_class, way_none, way_ring, way_made, are_dense
@@ -49,7 +48,6 @@ module machine_code
   integer :: numbers                                 ! real constants that stand behind the procedure
   integer(int64), allocatable :: number_of(:)
   integer, allocatable :: number_bytes_of(:), number_label(:)
-  !$omp threadprivate(frame, first_bytes, block_labels, begins_wide, gives_register, numbers, number_of, number_bytes_of, number_label)
 
 contains
 

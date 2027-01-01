@@ -18,7 +18,6 @@ module code_layout
   integer, allocatable :: goal(:)                    ! where a jump to a block leads, behind blocks without any instruction
   integer :: move_count
   integer, allocatable :: move_to(:), move_from(:), move_value(:), move_class(:)
-  !$omp threadprivate(goal, move_count, move_to, move_from, move_value, move_class)
 
   integer, parameter :: way_none = 0, way_copy = 1   ! no move is left, a copy from place to place
   integer, parameter :: way_ring = 2                 ! the value has to wait in a spare register, from where it moves later

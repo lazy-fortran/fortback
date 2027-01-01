@@ -9,10 +9,11 @@ module fixed_conditions
                 t_i32, t_i64, t_u64, type_bytes
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, first_of, operand, &
                     operand_from, order, order_count, block_count, end_kind, end_value, end_type, to_1, to_2, has_list, &
-                    new_block, new_operands, make_value, link_first, link_last, link_before, resolve, final_value, grow, c_phi, &
-                    e_jump, e_branch, e_switch, fact_of, facts, fact_scope, fact_object, fact_outside, fact_base, fact_bytes, &
-                    add_fact, scopes, scope_start, final_block, s_own, case_first, case_count, case_total, case_number, &
-                    case_to, grow_long, returns_twice
+                    new_block, new_operands, make_value, link_first, link_last, link_before, final_value, grow, c_phi, e_jump, &
+                    e_branch, e_switch, fact_of, facts, fact_scope, fact_object, fact_outside, fact_base, fact_bytes, add_fact, &
+                    scopes, scope_start, final_block, s_own, case_first, case_count, case_total, case_number, case_to, &
+                    grow_long, returns_twice
+  use operands, only: places_in, operand_at, put_operand, resolve_all
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_head, dominates, successors, successor
   use loops, only: front_of, is_in_loop, is_outside
   implicit none
@@ -36,10 +37,6 @@ module fixed_conditions
   integer, allocatable :: factors(:)                 ! values from a description by which something is multiplied
   integer :: factor_count
   integer :: new_values
-  !$omp threadprivate(is_member, block_copy, copy_of, fact_copy, scope_copy, members, member_count, first_new, first_fact)
-  !$omp threadprivate(first_scope, ways, way, is_own, uses, used, use_way, use_value, use_place, use_phi, new_values)
-  !$omp threadprivate(strides, stride, bytes_of, places, place_value, place_stride, place_low, place_high)
-  !$omp threadprivate(factors, factor_count)
   integer, parameter :: at_x = -1, at_y = -2, at_z = -3, at_end = -4   ! places of a use, otherwise the number of an operand
 
 contains
@@ -114,11 +111,11 @@ contains
   subroutine find_factors()
     integer :: i, v
     factor_count = 0
+    call resolve_all()
     do i = 1, reached_count
       v = first_of(sequence(i))
       do while (v > 0)
         if (code_of(v) == o_multiply .and. (type_of(v) == t_i64 .or. type_of(v) == t_u64)) then
-          call resolve(v)
           call note_factor((x_of(v)))
           call note_factor((y_of(v)))
         end if
@@ -323,6 +320,7 @@ contains
     integer, intent(out) :: length
     integer :: i, b, v, k, s
     length = 0
+    call resolve_all()
     member_count = 0
     ways = 0
     do i = at, total
@@ -334,7 +332,6 @@ contains
       is_member(b) = h
       v = first_of(b)
       do while (v > 0)
-        call resolve(v)
         if (code_of(v) /= o_constant) length = length + 1
         v = next_of(v)
       end do
@@ -415,12 +412,12 @@ contains
     answer = .false.
     uses = 0
     h = is_member(members(1))
+    call resolve_all()
     do i = 1, reached_count
       b = sequence(i)
       if (is_member(b) == h) cycle
       v = first_of(b)
       do while (v > 0)
-        call resolve(v)
         if (has_list(code_of(v))) then
           do k = x_of(v), x_of(v) + y_of(v) - 1
             if (code_of(v) /= c_phi) then
@@ -437,7 +434,6 @@ contains
         if (uses > most_uses) return
         v = next_of(v)
       end do
-      end_value(b) = final_value(end_value(b))
       call note_use((end_value(b)), b, b, at_end)
       if (uses > most_uses) return
     end do
@@ -609,18 +605,12 @@ contains
     v = first_of(b)
     do while (v > 0)
       w = copy_of(v)
-      if (has_list(code_of(v))) then
-        do k = x_of(w), x_of(w) + y_of(w) - 1
-          operand(k) = copied((operand(k)))
-          if (code_of(v) /= c_phi) cycle
-          from = operand_from(k)
-          if (is_member(from) == is_member(b)) operand_from(k) = block_copy(from)
-        end do
-      else
-        x_of(w) = copied((x_of(w)))
-        y_of(w) = copied((y_of(w)))
-      end if
-      z_of(w) = copied((z_of(w)))
+      do k = 1, places_in(w)
+        call put_operand(w, k, copied((operand_at(w, k))))
+        if (code_of(v) /= c_phi .or. k > y_of(w)) cycle
+        from = operand_from(x_of(w) + k - 1)
+        if (is_member(from) == is_member(b)) operand_from(x_of(w) + k - 1) = block_copy(from)
+      end do
       call copy_fact((fact_of(v)), fact)
       fact_of(w) = fact
       if (code_of(v) == o_copy_memory) then

@@ -4,10 +4,10 @@ module fused
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_is_real, t_f32, t_f64, o_constant, o_add, o_subtract, o_multiply, o_negate, o_fence, o_call, o_call_address, &
                 o_load
-  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, block_of, first_of, next_of, lanes_of, end_value, &
-                    operand, operand_from, has_list, unlink, resolve, final_value, grow, c_fused, c_phi, c_splat, c_add_subtract, &
-                    c_pair, c_swap, c_lane, c_by_lane, make_value, link_before, a_of, fact_of, has_effect, &
-                    is_fused, is_rounded
+  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, block_of, first_of, next_of, lanes_of, operand, &
+                    has_list, unlink, final_value, grow, c_fused, c_phi, c_splat, c_add_subtract, c_pair, c_swap, c_lane, &
+                    c_by_lane, make_value, link_before, a_of, fact_of, has_effect, is_fused, is_rounded
+  use operands, only: resolve_all, count_uses
   use edges, only: sequence, reached_count
   use processor, only: has_fma, rounds_products, is_arm64
   implicit none
@@ -16,35 +16,24 @@ module fused
 
   integer, allocatable :: uses(:), sums(:)           ! of each product: all uses, and those that can take it in
   integer, allocatable :: depends(:)                 ! on a sum with this product
-  !$omp threadprivate(uses, sums, depends)
 
 contains
 
   subroutine fuse_products()
-    integer :: i, k, v, next, x, y
+    integer :: i, v, next, x, y
     if (.not. has_fma) return
     call turn_factors()
-    call grow(uses, values_count + 1)
+    call resolve_all()
+    call count_uses(uses)
     call grow(sums, values_count + 1)
     call grow(depends, values_count + 1)
     do i = 1, values_count
-      uses(i) = 0
       sums(i) = 0
       depends(i) = 0
     end do
     do i = 1, reached_count
       v = first_of(sequence(i))
       do while (v > 0)
-        call resolve(v)
-        if (has_list(code_of(v))) then
-          do k = x_of(v), x_of(v) + y_of(v) - 1
-            call count_one((operand(k)))
-          end do
-        else
-          call count_one((x_of(v)))
-          call count_one((y_of(v)))
-        end if
-        call count_one((z_of(v)))
         if (is_sum(v)) then
           x = x_of(v)
           y = y_of(v)
@@ -56,8 +45,6 @@ contains
         end if
         v = next_of(v)
       end do
-      end_value(sequence(i)) = final_value(end_value(sequence(i)))
-      call count_one((end_value(sequence(i))))
     end do
     do i = 1, reached_count
       v = first_of(sequence(i))
@@ -92,7 +79,8 @@ contains
       end do
     end do
     if (count == 0) return
-    call count_uses()
+    call resolve_all()
+    call count_uses(uses)
     do i = 1, reached_count
       v = first_of(sequence(i))
       do while (v > 0)
@@ -127,31 +115,6 @@ contains
     answer = code_of(final_value(y_of(x))) == o_constant
     if (answer) y_of(x) = final_value(y_of(x))
   end function is_turned_number
-
-  subroutine count_uses()
-    integer :: i, k, v
-    call grow(uses, values_count + 1)
-    do i = 1, values_count
-      uses(i) = 0
-    end do
-    do i = 1, reached_count
-      v = first_of(sequence(i))
-      do while (v > 0)
-        call resolve(v)
-        if (has_list(code_of(v))) then
-          do k = x_of(v), x_of(v) + y_of(v) - 1
-            call count_one((operand(k)))
-          end do
-        else
-          call count_one((x_of(v)))
-          call count_one((y_of(v)))
-        end if
-        call count_one((z_of(v)))
-        v = next_of(v)
-      end do
-      call count_one(final_value(end_value(sequence(i))))
-    end do
-  end subroutine count_uses
 
   ! The complex product x*y with both parts of x in lanes of their own: x whole is enough for the instructions
   subroutine join_parts()
@@ -272,11 +235,6 @@ contains
     answer = .false.
     if (w > 0) answer = depends(w) == m .and. block_of(w) == block_of(m)
   end function follows
-
-  subroutine count_one(v)
-    integer, intent(in) :: v
-    if (v > 0) uses(v) = uses(v) + 1
-  end subroutine count_one
 
   function is_sum(v) result(answer)
     integer, intent(in) :: v

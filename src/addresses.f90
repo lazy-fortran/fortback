@@ -28,7 +28,6 @@ module addresses
   logical :: fits
   integer :: known, known_from(most_known), known_to(most_known)         ! addresses that this block has already
   integer(int64) :: known_distance(most_known)
-  !$omp threadprivate(terms, value, scale, narrow, factor, distance, fits, known, known_from, known_to, known_distance)
 
 contains
 

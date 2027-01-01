@@ -7,13 +7,14 @@
 ! the two has. Behind the last value with four lanes, and in front of calls, c_quiet empties the upper halves of the registers.
 module bundles
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: t_f64, t_i32, t_none, o_call_address, o_copy_memory, o_clear_memory, o_load, o_store, o_add, o_subtract, &
-                o_multiply, o_divide, o_square_root, o_negate, o_xor, o_call, o_constant, type_is_real
-  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, index_of, block_of, first_of, next_of, lanes_of, &
-                    fact_of, end_value, operand, has_list, has_effect, unlink, link_before, link_last, resolve, final_value, &
-                    make_value, same_as, wide_form, wide_used, grow, m_pure, c_phi, c_wide_call, c_pair, c_lane, c_swap, &
-                    c_add_subtract, c_quiet, c_numbers, c_splat, new_operands, operand_from, is_fused, is_rounded, &
-                    end_kind, to_1, to_2, e_branch
+  use ir, only: t_f64, t_i32, o_call_address, o_copy_memory, o_clear_memory, o_load, o_store, o_add, o_subtract, o_multiply, &
+                o_divide, o_square_root, o_negate, o_xor, o_call, o_constant, type_is_real
+  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, index_of, block_of, first_of, next_of, &
+                    lanes_of, fact_of, operand, has_effect, unlink, link_before, link_last, resolve, final_value, make_value, &
+                    wide_form, wide_used, grow, m_pure, c_phi, c_wide_call, c_pair, c_lane, c_swap, c_add_subtract, c_quiet, &
+                    c_numbers, c_splat, new_operands, operand_from, is_fused, is_rounded, end_kind, to_1, to_2, e_branch, &
+                    replace
+  use operands, only: places_in, operand_at, resolve_all, count_uses
   use edges, only: sequence, reached_count
   use memory, only: open_memory, are_apart
   use simplify, only: remove_unused
@@ -48,9 +49,6 @@ module bundles
   logical :: is_possible
   integer :: accesses                                ! operations with memory, in their order
   integer, allocatable :: access(:)
-  !$omp threadprivate(in_loop)
-  !$omp threadprivate(width, bundles_count, kind, low, high, from_x, from_y, users, made, uses, bundle_of, place, mark, state, marks)
-  !$omp threadprivate(members, member, new_order, ordered, is_possible, accesses, access)
 
 contains
 
@@ -132,50 +130,26 @@ contains
 
   subroutine bundle_blocks(is_changed)
     logical, intent(out) :: is_changed
-    integer :: i, v, k
+    integer :: i
     is_changed = .false.
-    call grow(uses, values_count + 1)
     call grow(bundle_of, values_count + 1)
     call grow(place, values_count + 1)
     call grow(mark, values_count + 1)
     call grow(state, values_count + 1)
     do i = 1, values_count
-      uses(i) = 0
       bundle_of(i) = 0
       place(i) = 0
       mark(i) = 0
       state(i) = 0
     end do
     marks = 0
-    do i = 1, reached_count
-      v = first_of(sequence(i))
-      do while (v > 0)
-        call resolve(v)
-        if (has_list(code_of(v))) then
-          do k = x_of(v), x_of(v) + y_of(v) - 1
-            call count_one((operand(k)))
-          end do
-        else
-          call count_one((x_of(v)))
-          call count_one((y_of(v)))
-        end if
-        call count_one((z_of(v)))
-        call count_one((index_of(v)))
-        v = next_of(v)
-      end do
-      end_value(sequence(i)) = final_value(end_value(sequence(i)))
-      call count_one((end_value(sequence(i))))
-    end do
+    call resolve_all()
+    call count_uses(uses)
     call open_memory()
     do i = 1, reached_count
       call bundle_block((sequence(i)), is_changed)
     end do
   end subroutine bundle_blocks
-
-  subroutine count_one(v)
-    integer, intent(in) :: v
-    if (v > 0) uses(v) = uses(v) + 1
-  end subroutine count_one
 
   subroutine bundle_block(b, is_changed)
     integer, intent(in) :: b
@@ -370,20 +344,10 @@ contains
     if (answer) return
     if (place(v) <= place(w) .or. mark(v) == marks) return
     mark(v) = marks
-    if (has_list(code_of(v))) then
-      do k = x_of(v), x_of(v) + y_of(v) - 1
-        answer = finds((operand(k)), w)
-        if (answer) return
-      end do
-    else
-      answer = finds((x_of(v)), w)
+    do k = 1, places_in(v)
+      answer = finds((operand_at(v, k)), w)
       if (answer) return
-      answer = finds((y_of(v)), w)
-      if (answer) return
-    end if
-    answer = finds((z_of(v)), w)
-    if (answer) return
-    answer = finds((index_of(v)), w)
+    end do
   end function finds
 
   ! ------ Trees of bundles
@@ -694,21 +658,15 @@ contains
   recursive subroutine place_needs(v)
     integer, intent(in) :: v
     integer :: k, w
-    if (has_list(code_of(v))) then
-      do k = x_of(v), x_of(v) + y_of(v) - 1
-        call place_value((operand(k)))
-      end do
-    else
-      call place_value((x_of(v)))
-      call place_value((y_of(v)))
-    end if
-    call place_value((z_of(v)))
-    call place_value((index_of(v)))
+    do k = 1, places_in(v)
+      call place_value((operand_at(v, k)))
+    end do
     if (.not. touches_memory(v)) return
     do k = 1, accesses
       w = access(k)
       if (w == v .or. .not. is_possible) return
       if (code_of(v) == o_load .and. code_of(w) == o_load) cycle
+      if (is_placed(w)) cycle
       if (bundle_of(v) > 0 .and. bundle_of(v) == bundle_of(w)) cycle      ! two stores side by side
       if (code_of(w) == o_store .and. (code_of(v) == o_load .or. code_of(v) == o_store)) then
         if (are_apart(w, v, 0)) cycle
@@ -718,6 +676,15 @@ contains
       call place_value(w)
     end do
   end subroutine place_needs
+
+  function is_placed(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    integer :: w
+    w = v
+    if (bundle_of(v) > 0) w = low(bundle_of(v))
+    answer = state(w) == 2
+  end function is_placed
 
   ! ------ The block as it will be
 
@@ -796,7 +763,7 @@ contains
     s = make_value(c_lane, t_f64, w, 0, int(lane, int64))
     lanes_of(s) = lanes_now()
     call link_last(b, s)
-    same_as(v) = s
+    call replace(v, s)
   end subroutine take_lane
 
   recursive function value_of(b, k) result(w)

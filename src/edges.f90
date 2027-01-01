@@ -1,15 +1,16 @@
 ! What follows from the edges between the blocks: which blocks are reached, the blocks before each one, dominators and loops.
 module edges
-  use values, only: code_of, x_of, y_of, block_of, next_of, before_of, same_as, operand, operand_from, block_count, first_of, &
-                    last_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_to, order, order_count, &
-                    is_reached, joined_to, new_block, new_operands, unlink, grow, c_phi, e_jump, e_branch, e_switch
+  use values, only: code_of, x_of, y_of, block_of, next_of, before_of, operand, operand_from, block_count, first_of, last_of, &
+                    end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_to, order, order_count, is_reached, &
+                    joined_to, new_block, new_operands, grow, c_phi, e_jump, e_branch, e_switch, replace
   implicit none
   private
+  public :: is_open, is_entered
   public :: comes_before, rename_before, add_from, add_edge, add_operand, set_successor, shorten_phis
   public :: replace_successor, tidy_blocks, find_blocks_before, find_dominators, find_loops, split_edges, dominates, &
             keep_loops_together, &
             successors, successor
-  public :: before_first, before_count, before, sequence, reached_count, above, loop_head, loop_depth, position, loop_before
+  public :: before_first, before_count, before, sequence, walk, reached_count, above, loop_head, loop_depth, position, loop_before
 
   integer, allocatable :: before_first(:), before_count(:), before(:)  ! blocks from which one comes to b, each once
   integer, allocatable :: sequence(:)                ! reached blocks, each behind those that dominate it
@@ -18,12 +19,12 @@ module edges
   integer :: before_total                            ! elements of before in use
   integer, allocatable :: above(:)                   ! the nearest dominator, 0 for the first block
   integer, allocatable :: enter(:), leave(:)         ! of a walk through the tree of dominators
+  integer, allocatable :: walk(:)                    ! reached blocks in this order, each also behind all from which one comes to it,
+                                                     ! except along loops. What a block dominates follows it at once
   integer, allocatable :: loop_head(:)               ! first block of the innermost loop around b, 0: none
   integer, allocatable :: loop_before(:)             ! for the first block of a loop: head of the loop around it
   integer, allocatable :: loop_depth(:)
   integer, allocatable :: waiting(:), step(:), child(:), sister(:), mark(:), more(:), behind(:)
-  !$omp threadprivate(before_first, before_count, before, sequence, position, reached_count, before_total, above, enter, leave)
-  !$omp threadprivate(loop_head, loop_before, loop_depth, waiting, step, child, sister, mark, more, behind)
 
 contains
 
@@ -76,6 +77,7 @@ contains
     call grow(above, block_count + 1)
     call grow(enter, block_count + 1)
     call grow(leave, block_count + 1)
+    call grow(walk, block_count + 1)
     call grow(loop_head, block_count + 1)
     call grow(loop_before, block_count + 1)
     call grow(loop_depth, block_count + 1)
@@ -248,8 +250,7 @@ contains
     v = first_of(s)
     do while (v > 0)                                 ! its phis have one operand
       if (code_of(v) /= c_phi) exit
-      same_as(v) = operand(x_of(v))
-      call unlink(v)
+      call replace(v, (operand(x_of(v))))
       v = first_of(s)
     end do
     v = first_of(s)
@@ -461,6 +462,7 @@ contains
     b = sequence(1)
     count = count + 1
     enter(b) = count
+    walk(count) = b
     do while (b > 0)
       if (child(b) > 0) then
         k = child(b)
@@ -468,6 +470,7 @@ contains
         b = k
         count = count + 1
         enter(b) = count
+        walk(count) = b
       else
         leave(b) = count
         b = above(b)
@@ -489,6 +492,35 @@ contains
       end do
     end do
   end function common
+
+  ! For a pass that follows `walk` and takes edges away: does the block b still have an edge from p? If p comes later, along a loop, it has
+  function is_open(p, b) result(answer)
+    integer, intent(in) :: p, b
+    logical :: answer
+    integer :: k
+    answer = enter(p) >= enter(b)
+    if (answer .or. .not. is_reached(p)) return
+    answer = .true.
+    do k = 1, successors(p)
+      if (successor(p, k) == b) return
+    end do
+    answer = .false.
+  end function is_open
+
+  function is_entered(b) result(answer)              ! at all, on a way that is not that of a loop. Otherwise it counts as not reached
+    integer, intent(in) :: b
+    logical :: answer
+    integer :: k, p
+    answer = .true.
+    if (b == sequence(1)) return
+    do k = before_first(b), before_first(b) + before_count(b) - 1
+      p = before(k)
+      if (dominates(b, p)) cycle                     ! the loop comes back
+      if (is_open(p, b)) return
+    end do
+    answer = .false.
+    is_reached(b) = .false.
+  end function is_entered
 
   function dominates(a, b) result(answer)
     integer, intent(in) :: a, b

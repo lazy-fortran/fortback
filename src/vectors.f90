@@ -11,10 +11,10 @@ module vectors
                     n_of, block_of, first_of, next_of, make_value, link_before, is_constant, c_select, c_rare, c_phi
   use edges, only: sequence, reached_count, loop_head
   use loops, only: front_of
-  use simplify, only: is_truth
+  use value_facts, only: is_truth_within
   use flat_loops, only: flatten, put_branches_back
   use processor, only: is_arm64, has_free_sums
-  use vector_loops, only: widest, r_fixed, are_counted, rest, limit, find_counter, count_uses, role_of, find_roles, is_worth_it, &
+  use vector_loops, only: widest, r_fixed, are_counted, rest, limit, find_counter, open_counts, role_of, find_roles, is_worth_it, &
                           from_round, uses, most_terms, needs_last, needs_sums
   use vector_lanes, only: choose_lanes
   use vector_places, only: find_dependences
@@ -76,7 +76,7 @@ contains
       if (code_of(v) /= c_phi) return
       if (type_is_real(type_of(v)) .and. y_of(v) == 2) then
         do k = 1, most_terms
-          if (.not. are_counted) call count_uses()
+          if (.not. are_counted) call open_counts()
           next = from_round(v, h)
           if (next == 0) exit
           if (.not. is_free_sum(next, h) .or. uses(v) /= 1) exit
@@ -133,7 +133,7 @@ contains
     do while (v > 0)
       if (code_of(v) == o_not_equal .or. code_of(v) == o_equal) then
         if (.not. (is_constant(x_of(v)) .or. is_constant(y_of(v)))) then
-          if (is_truth((x_of(v)), 4) .and. is_truth((y_of(v)), 4)) then
+          if (is_truth_within((x_of(v)), 4) .and. is_truth_within((y_of(v)), 4)) then
             if (code_of(v) == o_equal) then
               one = make_value(o_constant, t_i32, 0, 0, 1_int64)
               call link_before(one, v)
@@ -169,7 +169,7 @@ contains
     integer :: code
     code = code_of(v)
     answer = code >= o_equal .and. code <= o_greater_equal .or. is_constant(v) .or. depth == 0
-    if (code == c_select) answer = is_truth(v, depth)
+    if (code == c_select) answer = is_truth_within(v, depth)
     if (answer .or. code /= o_and .and. code /= o_or .and. code /= o_xor) return
     answer = is_question((x_of(v)), depth - 1)
     if (answer) answer = is_question((y_of(v)), depth - 1)
@@ -178,7 +178,7 @@ contains
   subroutine judge(h, fits)
     integer, intent(in) :: h
     logical, intent(out) :: fits
-    if (.not. are_counted) call count_uses()
+    if (.not. are_counted) call open_counts()
     call find_roles(h, fits)
     if (fits .and. rest == 0) fits = role_of(limit, h) == r_fixed
     if (fits) fits = is_worth_it(h)

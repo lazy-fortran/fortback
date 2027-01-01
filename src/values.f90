@@ -29,9 +29,9 @@ module values
   public :: variable_is_shared
   public :: returns_twice, order, order_count, is_reached, variables, variable_offset, variable_bytes, own_bytes, &
             frame_bytes
-  public :: is_ready_for_threads
   public :: open_inlining, close_inlining, read_procedure, expand_calls, has_late_calls, make_value, &
-            link_last, link_first, link_before, unlink, final_value, new_block, grow, grow_long, only_variable_at, whole_type
+            link_last, link_first, link_before, unlink, final_value, new_block, grow, grow_long, only_variable_at, whole_type, &
+            need_value_room, replace, pass_uses
   public :: fact_of, fact_scope, fact_object, fact_outside, fact_base, fact_bytes, scope_start, joined_to, final_block
   public :: s_all, s_own, s_nothing, facts, add_fact, scopes
   public :: is_pure, has_effect, has_list, resolve, new_operands, class_of, is_commutative, is_constant, is_short
@@ -85,6 +85,7 @@ module values
   integer :: cut_kind, cut_value, cut_to_1, cut_to_2           ! the end of the block that expand_calls has opened
   integer, allocatable :: block_of(:), next_of(:), before_of(:)        ! 0: in no block
   integer, allocatable :: same_as(:)                 ! the value that has taken the place of this one, or 0
+  logical, public :: has_replaced = .true.           ! some operand can have a replacement
   integer, allocatable :: operand(:), operand_from(:)                  ! operand_from: the block before, for c_phi
   integer :: operands
 
@@ -162,16 +163,6 @@ module values
   integer, allocatable :: label_block(:)
   integer :: labels, label_shift                     ! of all procedures read here. The shift is that of the present one
   logical :: is_correct
-  !$omp threadprivate(values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, a_of, n_of, lanes_of, is_distant, wide_name)
-  !$omp threadprivate(wide_used, rare_used, block_of, next_of, before_of, same_as, operand, operand_from, operands, fact_of, facts)
-  !$omp threadprivate(fact_waited, has_waiting, fact_scope, fact_outside, fact_object, fact_base, fact_bytes, kept_fact)
-  !$omp threadprivate(waiting_fact, scopes, scope_start, joined_to, block_count, first_of, last_of, end_kind, end_value)
-  !$omp threadprivate(end_type, to_1, to_2, case_first, case_count, case_number, case_to, case_total, order, order_count)
-  !$omp threadprivate(is_reached, variables, variable_offset, variable_bytes, variable_is_shared, known, known_count, own_bytes)
-  !$omp threadprivate(frame_bytes, returns_twice, fitness, judged_reading, level, inside, given, given_value, given_fact, scope, given_count)
-  !$omp threadprivate(local_base, result_place, return_nest, here, stack, stack_fact, popped, depth, nested, nest_code)
-  !$omp threadprivate(nest_start, nest_end, nest_depth, nest_type, nest_test, nest_last, nest_value, label_block, labels)
-  !$omp threadprivate(label_shift, is_correct, has_late_calls, is_expanding, cut_kind, cut_value, cut_to_1, cut_to_2)
   integer, parameter :: longest_test = 30            ! operations of a loop's test that are written twice
 
 contains
@@ -315,6 +306,19 @@ contains
     block_of(v) = 0
   end subroutine unlink
 
+  subroutine replace(v, w)                           ! by w. The operands follow with resolve
+    integer, intent(in) :: v, w
+    if (v == w) return
+    call pass_uses(v, w)
+    if (block_of(v) > 0) call unlink(v)
+  end subroutine replace
+
+  subroutine pass_uses(v, w)                         ! the same for a v that stays in its block or stands in none
+    integer, intent(in) :: v, w
+    same_as(v) = w
+    has_replaced = .true.
+  end subroutine pass_uses
+
   function final_value(v) result(w)                  ! behind all replacements
     integer, intent(in) :: v
     integer :: w, k, next
@@ -367,15 +371,21 @@ contains
     integer :: k
     if (has_list(code_of(v))) then
       do k = x_of(v), x_of(v) + y_of(v) - 1
-        operand(k) = final_value(operand(k))
+        call pass_replaced(operand(k))
       end do
     else
-      x_of(v) = final_value(x_of(v))
-      y_of(v) = final_value(y_of(v))
+      call pass_replaced(x_of(v))
+      call pass_replaced(y_of(v))
     end if
-    z_of(v) = final_value(z_of(v))
-    index_of(v) = final_value(index_of(v))
+    call pass_replaced(z_of(v))
+    call pass_replaced(index_of(v))
   end subroutine resolve
+
+  subroutine pass_replaced(v)
+    integer, intent(inout) :: v
+    if (v == 0) return
+    if (same_as(v) > 0) v = final_value(v)
+  end subroutine pass_replaced
 
   function is_commutative(code) result(answer)
     integer, intent(in) :: code
@@ -1168,16 +1178,11 @@ contains
     do i = 1, list%count
       if (list%op(i)%code == o_procedure) procedure_at(list%op(i)%a) = i
       if (list%op(i)%code == o_call .or. list%op(i)%code == o_candidate) calls_of(list%op(i)%a) = calls_of(list%op(i)%a) + 1
-      if (list%op(i)%code == o_pure) call note_pure(list, i)         ! now, because later threads only read it
+      if (list%op(i)%code == o_pure) call note_pure(list, i)
     end do
     readings = readings + 1
     knows_procedures = .true.
   end subroutine open_inlining
-
-  function is_ready_for_threads() result(answer)     ! what the procedures share is known and no longer changes
-    logical :: answer
-    answer = knows_procedures
-  end function is_ready_for_threads
 
   subroutine close_inlining()
     knows_procedures = .false.
@@ -1191,7 +1196,7 @@ contains
              code /= o_block .and. code /= o_loop .and. code /= o_end .and. code /= o_convert
   end function is_counted
 
-  subroutine open_fitness()                          ! each thread finds it out on its own
+  subroutine open_fitness()
     integer :: i
     call grow(fitness, size(procedure_at))
     do i = 1, size(fitness)
@@ -1392,7 +1397,7 @@ contains
       call open_at(v)
       call read_inside(list, name, (type_of(v)), count)
       k = pop()
-      same_as(v) = k
+      call pass_uses(v, k)
       call close_at(v, place, old_order)
     end do
     is_expanding = .false.

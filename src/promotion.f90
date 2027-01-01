@@ -3,11 +3,12 @@
 module promotion
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_bytes, type_is_real, t_u64, o_constant, o_local, o_parameter, o_load, o_store, o_convert
-  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, block_of, next_of, same_as, operand, &
-                    operand_from, first_of, end_value, order, block_count, variables, variable_offset, variable_bytes, &
-                    variable_is_shared, only_variable_at, returns_twice, final_value, make_value, link_first, link_before, unlink, &
-                    new_operands, grow, grow_long, has_list, resolve, c_phi, c_bits
-  use edges, only: sequence, reached_count, above, before_first, before_count, before
+  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, block_of, next_of, operand, operand_from, &
+                    first_of, end_value, order, block_count, variables, variable_offset, variable_bytes, variable_is_shared, &
+                    returns_twice, final_value, make_value, link_first, link_before, unlink, new_operands, grow, grow_long, &
+                    c_phi, c_bits, pass_uses
+  use operands, only: places_in, operand_at, resolve_all
+  use edges, only: dominates, sequence, reached_count, above, before_first, before_count, before
   implicit none
   private
   public :: promote_variables, find_shared, is_shared, owner_of
@@ -28,12 +29,9 @@ module promotion
   integer :: borders
   ! For each block, valid if the stamp is that of the present piece
   integer, allocatable :: value_out(:), out_stamp(:), value_in(:), in_stamp(:), store_stamp(:), phi_of(:), phi_stamp(:)
+  integer :: only_store                              ! the block that stores the piece if no others do and it needs no phi. 0: none, -1: others
   integer, allocatable :: waiting(:)
   integer :: stamp, first_value            ! first_value: of the piece at the start of the procedure
-  !$omp threadprivate(owners, is_shared, whole_parameters, whole_own, whole_frame, pieces, piece_first, piece_next, piece_bytes)
-  !$omp threadprivate(piece_type, piece_owner, first_use, last_use, piece_offset, mixed, next_use, border_first, border_next)
-  !$omp threadprivate(border_block, borders, value_out, out_stamp, value_in, in_stamp, store_stamp, phi_of, phi_stamp, waiting)
-  !$omp threadprivate(stamp, first_value)
 
 contains
 
@@ -114,6 +112,7 @@ contains
     do i = 1, owners
       is_shared(i) = .false.
     end do
+    call resolve_all()
     whole_parameters = returns_twice
     whole_own = .false.
     whole_frame = returns_twice
@@ -121,22 +120,12 @@ contains
       b = sequence(i)
       v = first_of(b)
       do while (v > 0)
-        call resolve(v)
-        if (code_of(v) == o_load .or. code_of(v) == o_store) then
-          call check_range(v)
-          call share(y_of(v))
-        else if (has_list(code_of(v))) then
-          do k = x_of(v), x_of(v) + y_of(v) - 1
-            call share(operand(k))
-          end do
-        else
-          call share(x_of(v))
-          call share(y_of(v))
-        end if
-        call share(z_of(v))
+        if (code_of(v) == o_load .or. code_of(v) == o_store) call check_range(v)
+        do k = 1, places_in(v)
+          if (k > 1 .or. code_of(v) /= o_load .and. code_of(v) /= o_store) call share(operand_at(v, k))
+        end do
         v = next_of(v)
       end do
-      end_value(b) = final_value(end_value(b))
       call share(end_value(b))
     end do
     do i = 1, variables
@@ -285,7 +274,10 @@ contains
       v = next_use(v)
     end do
     phis = 0
+    only_store = 0
+    if (stores > 0) only_store = waiting(1)
     if (needs_phis) call place_phis(p, stores, phis)
+    if (stores > 1 .or. phis > 0) only_store = -1
     v = first_use(p)
     do while (v > 0)
       next = next_use(v)
@@ -298,7 +290,7 @@ contains
         if (out_stamp(b) == stamp) x = value_out(b)
         if (out_stamp(b) /= stamp) x = value_before(p, b)
         k = cast(final_value(x), piece_type(p), type_of(v), v)
-        same_as(v) = k                               ! behind the call, because the array can move
+        call pass_uses(v, k)
       end if
       call unlink(v)
       v = next
@@ -352,6 +344,14 @@ contains
   function value_before(p, b) result(v)              ! of the piece at the beginning of block b
     integer, intent(in) :: p, b
     integer :: v, d, k, next
+    if (only_store >= 0) then
+      v = 0
+      if (only_store > 0 .and. only_store /= b) then
+        if (dominates(only_store, b)) v = value_out(only_store)
+      end if
+      if (v == 0) v = value_at_start(p)
+      return
+    end if
     v = 0
     d = b
     do while (d > 0)

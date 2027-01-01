@@ -9,11 +9,12 @@ module registers
                 o_convert, o_constant, o_local, o_parameter, &
                 o_load, o_store, o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, o_fence, o_call, o_call_address, &
                 o_copy_memory, o_clear_memory, o_equal, o_not_equal, o_greater_equal, o_address, o_procedure_address
-  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, operand, &
-                    same_as, final_value, unlink, make_value, link_first, link_last, operand_from, block_count, first_of, &
-                    end_kind, end_value, to_1, order, order_count, is_reached, grow, grow_long, lanes_of, wide_used, has_list, &
-                    is_constant, is_short, is_commutative, returns_twice, c_phi, c_bits, c_select, c_rare, c_quiet, c_fused, &
-                    c_numbers, c_splat, c_wide_call, c_add_subtract, c_pair, c_lane, c_reduce, e_branch
+  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, &
+                    operand, final_value, make_value, link_first, link_last, operand_from, block_count, first_of, end_kind, &
+                    end_value, to_1, order, order_count, grow, grow_long, lanes_of, wide_used, has_list, is_constant, is_short, &
+                    is_commutative, returns_twice, c_phi, c_bits, c_select, c_rare, c_quiet, c_fused, c_numbers, c_splat, &
+                    c_wide_call, c_add_subtract, c_pair, c_lane, c_reduce, e_branch, replace
+  use operands, only: list_operands, listed, listed_count, places_in, operand_at, put_operand, count_uses
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_depth, loop_head, loop_before, successors, &
                    successor
   use processor, only: registers_count, holds_reals, most_candidates, whole_register, real_register, is_kept, is_changed_by_copy, &
@@ -51,15 +52,16 @@ module registers
   integer, allocatable :: ranked(:)
   integer :: webs
 
-  integer, allocatable :: event_first(:), event_next(:), event_place(:), event_kind(:)      ! 1: a call, 2: changes rsi and rdi, 3: rdx
-  integer :: events
   integer, allocatable :: taken_first(:)             ! for each register and block: parts there
   integer, allocatable :: taken_next(:)
+  integer(int64), allocatable :: busy(:)             ! one bit for each register, or kind of event, and place in the program
+  integer, parameter :: e_call = registers_count, e_copy = registers_count + 1       ! a copy changes rsi and rdi
+  integer, parameter :: e_spare = registers_count + 2          ! changes rdx
+  integer :: busy_words                              ! of 64 bits for each register
   integer, parameter :: most_in_the_way = 200
   integer :: slots
   integer, parameter :: given_slot = 1000000         ! above it: the distance of a parameter from the frame, which is its own slot
   logical :: has_wide_slots                          ! four slots each, that begin at a multiple of 32 bytes if the frame does
-  !$omp threadprivate(has_wide_slots)
   integer :: marks
   integer, allocatable :: waiting(:), free_at(:), first_place(:), last_place(:), list(:)
   logical :: is_taken(registers_count)               ! by any value of the procedure, for register r at r + 1
@@ -77,22 +79,20 @@ module registers
   integer, allocatable :: stay_first(:), stay_next(:)          ! of each loop, by its first block
   integer, allocatable :: stay_web(:), stay_register(:), stay_changes(:), stay_comes_in(:)
   integer, allocatable :: stay_now(:), tried(:)
+  integer, allocatable :: needed_by(:)               ! of a loop: the last web that it sets or uses
   integer, allocatable :: stay_host(:), stay_loop(:) ! the web that gives its register away for the loop, 0: the register was free
-  !$omp threadprivate(stay_host, stay_loop)
-  !$omp threadprivate(stays, stay_first, stay_next, stay_web, stay_register, stay_changes, stay_comes_in, stay_now, tried)
-  !$omp threadprivate(questions)
-  !$omp threadprivate(uses, folded, place, block_begin, block_stop, use_first, use_place, use_block, used, used_count, parts)
-  !$omp threadprivate(part_from, part_to, part_block, part_next, part_of, part_first, part_last, part_in, stamp, web, near)
-  !$omp threadprivate(heir, frequency, weight, cost, homeless, in_the_way, meets_call, meets_copy, web_register, web_slot)
-  !$omp threadprivate(meets_spare)
-  !$omp threadprivate(ranked, webs, event_first, event_next, event_place, event_kind, events, taken_first, taken_next, slots)
-  !$omp threadprivate(marks, waiting, free_at, first_place, last_place, list, is_taken, calls, quiet_loops, calls_at)
-  !$omp threadprivate(calls_until, meets, block_calls, loop_calls, loop_first_calls, quiet_loop, loud, loop_front, loop_exit)
   integer, allocatable :: distances(:)               ! different ones next to each other in the accesses to an address
   integer(int64), allocatable :: last_distance(:)
-  !$omp threadprivate(copies, values_before, distances, last_distance)
 
 contains
+
+  function bits_within(before_it, behind_it, from, to) result(bits)
+    integer, intent(in) :: before_it, behind_it, from, to
+    integer(int64) :: bits
+    bits = -1
+    if (before_it == 0) bits = ishft(bits, iand(from, 63))
+    if (behind_it == 0) bits = iand(bits, ishft(-1_int64, iand(to, 63) - 63))
+  end function bits_within
 
   function is_left(p, b) result(answer)              ! the innermost loop around p, on the way to b
     integer, intent(in) :: p, b
@@ -165,7 +165,7 @@ contains
 
   subroutine widen_loads()                           ! a number that is only needed with 64 bits is loaded so
     integer :: i, v, x, next, from
-    call count_uses()
+    call count_uses(uses)
     do i = 1, order_count
       v = first_of(order(i))
       do while (v > 0)
@@ -176,8 +176,7 @@ contains
             if (uses(x) == 1 .and. a_of(x) == 0) then
               type_of(x) = type_of(v)
               uses(x) = uses(v)
-              same_as(v) = x
-              call unlink(v)
+              call replace(v, x)
             end if
           end if
         else if (code_of(v) == o_convert) then
@@ -188,8 +187,7 @@ contains
             if (uses(x) == 1 .and. a_of(x) == 0 .and. type_bytes(type_of(x)) == 4) then
               a_of(x) = from
               type_of(x) = type_of(v)
-              same_as(v) = x
-              call unlink(v)
+              call replace(v, x)
             end if
           end if
         end if
@@ -197,37 +195,6 @@ contains
       end do
     end do
   end subroutine widen_loads
-
-  subroutine count_uses()
-    integer :: i, b, v, k
-    call grow(uses, values_count + 1)
-    do i = 1, values_count
-      uses(i) = 0
-    end do
-    do i = 1, order_count
-      b = order(i)
-      v = first_of(b)
-      do while (v > 0)
-        if (has_list(code_of(v))) then
-          do k = x_of(v), x_of(v) + y_of(v) - 1
-            call count_one((operand(k)))
-          end do
-        else
-          call count_one((x_of(v)))
-          call count_one((y_of(v)))
-        end if
-        call count_one((z_of(v)))
-        call count_one((index_of(v)))
-        v = next_of(v)
-      end do
-      call count_one((end_value(b)))
-    end do
-  end subroutine count_uses
-
-  subroutine count_one(v)
-    integer, intent(in) :: v
-    if (v > 0) uses(v) = uses(v) + 1
-  end subroutine count_one
 
   subroutine choose_addresses()                      ! base + index*scale in one load or store
     integer :: i, v, x, base, other
@@ -604,7 +571,6 @@ contains
     call grow(block_stop, block_count + 1)
     call grow(part_in, block_count + 1)
     call grow(stamp, block_count + 1)
-    call grow(event_first, block_count + 1)
     if (allocated(folded)) then
       if (size(folded) < values_count) deallocate (folded)
     end if
@@ -621,16 +587,19 @@ contains
     end do
     do i = 1, block_count
       stamp(i) = 0
-      event_first(i) = 0
     end do
   end subroutine make_room
 
   ! ------ Places in the program and events
 
   subroutine number_places()
-    integer :: i, b, v, count, kind
+    integer :: i, b, v, count
+    busy_words = 1 + (values_count + 3*order_count)/32         ! each of them has two places
+    call grow_long(busy, (registers_count + 3)*busy_words)
+    do i = 1, (registers_count + 3)*busy_words
+      busy(i) = 0
+    end do
     count = 0
-    events = 0
     do i = 1, order_count
       b = order(i)
       block_begin(b) = count
@@ -642,11 +611,9 @@ contains
         else
           place(v) = count
           count = count + 2
-          kind = 0
-          if (is_call(v)) kind = 1
-          if (code_of(v) == o_copy_memory .or. code_of(v) == o_clear_memory) kind = 2
-          if (kind > 0) call note_event(kind, (place(v)), b)
-          if (.not. leaves_spare(v)) call note_event(3, (place(v)), b)
+          if (is_call(v)) call mark_busy(e_call, (place(v)), (place(v)), .true.)
+          if (code_of(v) == o_copy_memory .or. code_of(v) == o_clear_memory) call mark_busy(e_copy, (place(v)), (place(v)), .true.)
+          if (.not. leaves_spare(v)) call mark_busy(e_spare, (place(v)), (place(v)), .true.)
         end if
         v = next_of(v)
       end do
@@ -655,18 +622,6 @@ contains
       count = count + 2
     end do
   end subroutine number_places
-
-  subroutine note_event(kind, at, b)
-    integer, intent(in) :: kind, at, b
-    events = events + 1
-    call grow(event_next, events)
-    call grow(event_place, events)
-    call grow(event_kind, events)
-    event_place(events) = at
-    event_kind(events) = kind
-    event_next(events) = event_first(b)
-    event_first(b) = events
-  end subroutine note_event
 
   ! x86-64: the instructions for v leave rdx as it is, see machine_code.f90. Not so divisions, memory copies and calls
   function leaves_spare(v) result(answer)
@@ -966,42 +921,68 @@ contains
   subroutine find_events(w, has_call, has_copy, has_spare)      ! while the web is alive
     integer, intent(in) :: w
     logical, intent(out) :: has_call, has_copy, has_spare
-    integer :: p, e
+    integer :: p
     has_call = .false.
     has_copy = .false.
     has_spare = .false.
     p = part_first(w)
     do while (p > 0)
-      e = event_first(part_block(p))
-      do while (e > 0)
-        if (event_kind(e) == 3) then                 ! also what is used there for the last time
-          if (event_place(e) > part_from(p) .and. event_place(e) <= part_to(p)) has_spare = .true.
-        else if (event_place(e) > part_from(p) .and. event_place(e) < part_to(p)) then
-          if (event_kind(e) == 1) has_call = .true.
-          if (event_kind(e) == 2) has_copy = .true.
-        end if
-        e = event_next(e)
-      end do
+      call add_events(p, has_call, has_copy, has_spare)
       p = part_next(p)
     end do
   end subroutine find_events
 
+  subroutine add_events(p, has_call, has_copy, has_spare)
+    integer, intent(in) :: p
+    logical, intent(inout) :: has_call, has_copy, has_spare
+    integer :: first, last
+    first = part_from(p) + 1
+    last = part_to(p)
+    if (.not. has_call) has_call = is_busy(e_call, first, last - 1)
+    if (.not. has_copy) has_copy = is_busy(e_copy, first, last - 1)
+    if (.not. has_spare) has_spare = is_busy(e_spare, first, last)             ! also what is used there for the last time
+  end subroutine add_events
+
   function is_free(w, r) result(answer)
     integer, intent(in) :: w, r
     logical :: answer
-    integer :: p, q
+    integer :: p
     answer = .false.
     p = part_first(w)
     do while (p > 0)
-      q = taken_first(r + 1 + registers_count*(part_block(p) - 1))
-      do while (q > 0)
-        if (part_from(p) < part_to(q) .and. part_from(q) < part_to(p)) return
-        q = taken_next(q)
-      end do
+      if (is_busy(r, (part_from(p)), part_to(p) - 1)) return
       p = part_next(p)
     end do
     answer = .true.
   end function is_free
+
+  function is_busy(r, from, to) result(answer)       ! register r at one of these places
+    integer, intent(in) :: r, from, to
+    logical :: answer
+    integer :: i, first, last
+    answer = .true.
+    first = r*busy_words + 1 + from/64
+    last = r*busy_words + 1 + to/64
+    do i = first, last
+      if (iand(busy(i), bits_within(i - first, last - i, from, to)) /= 0) return
+    end do
+    answer = .false.
+  end function is_busy
+
+  ! In a word of `busy` those from place from to place to, if so many words of this stretch come before it and behind it
+  subroutine mark_busy(r, from, to, is_taken_now)
+    integer, intent(in) :: r, from, to
+    logical, intent(in) :: is_taken_now
+    integer :: i, first, last
+    integer(int64) :: bits
+    first = r*busy_words + 1 + from/64
+    last = r*busy_words + 1 + to/64
+    do i = first, last
+      bits = bits_within(i - first, last - i, from, to)
+      if (is_taken_now) busy(i) = ior(busy(i), bits)
+      if (.not. is_taken_now) busy(i) = iand(busy(i), ieor(bits, -1_int64))
+    end do
+  end subroutine mark_busy
 
   subroutine take(w, r)
     integer, intent(in) :: w, r
@@ -1013,6 +994,7 @@ contains
       k = r + 1 + registers_count*(part_block(p) - 1)
       taken_next(p) = taken_first(k)
       taken_first(k) = p
+      call mark_busy(r, (part_from(p)), part_to(p) - 1, .true.)
       p = part_next(p)
     end do
   end subroutine take
@@ -1031,6 +1013,7 @@ contains
       end do
       if (last == 0) taken_first(k) = taken_next(p)
       if (last > 0) taken_next(last) = taken_next(p)
+      call mark_busy((web_register(w)), (part_from(p)), part_to(p) - 1, .false.)
       p = part_next(p)
     end do
     web_register(w) = -1
@@ -1310,15 +1293,9 @@ contains
     do i = 1, order_count
       v = first_of(order(i))
       do while (v > 0)
-        if (has_list(code_of(v))) then
-          do k = x_of(v), x_of(v) + y_of(v) - 1
-            if (is_place((operand(k)))) return
-          end do
-        else
-          if (code_of(v) /= o_load .and. is_place((x_of(v)))) return
-          if (is_place((y_of(v)))) return
-        end if
-        if (is_place((z_of(v)))) return
+        do k = 1, places_in(v)
+          if (is_place((operand_at(v, k))) .and. (k > 1 .or. code_of(v) /= o_load)) return
+        end do
         v = next_of(v)
       end do
       if (is_place((end_value(order(i))))) return
@@ -1477,14 +1454,17 @@ contains
     stays = 0
     call grow(stay_first, block_count + 1)
     call grow(tried, block_count + 1)
+    call grow(needed_by, block_count + 1)
     do i = 1, block_count
       stay_first(i) = 0
       tried(i) = 0
+      needed_by(i) = 0
     end do
     do i = 1, webs
       w = ranked(i)
       if (web_register(w) >= 0 .or. web_slot(w) == 0 .or. lanes_of(w) > 0) cycle
       if (stays == most_stays) return
+      call note_loops_of(w)
       do level = 1, 8
         has_more = .false.
         p = part_first(w)
@@ -1495,6 +1475,7 @@ contains
           has_more = .true.
           if (tried(h) == i) cycle
           tried(h) = i
+          if (needed_by(h) /= w) cycle
           if (loop_before(h) > 0) then
             if (has_stay((loop_before(h)), w)) cycle
           end if
@@ -1504,6 +1485,35 @@ contains
       end do
     end do
   end subroutine stay_in_loops
+
+  subroutine note_loops_of(w)                        ! those that set or use the web
+    integer, intent(in) :: w
+    integer :: p, v, last, k
+    last = 0
+    p = part_first(w)
+    do while (p > 0)
+      v = part_of(p)
+      if (v /= last) then
+        last = v
+        call note_loops_around((block_of(v)), w)
+        do k = use_first(v), use_first(v) + uses(v) - 1
+          call note_loops_around((use_block(k)), w)
+        end do
+      end if
+      p = part_next(p)
+    end do
+  end subroutine note_loops_of
+
+  subroutine note_loops_around(b, w)
+    integer, intent(in) :: b, w
+    integer :: h
+    h = loop_head(b)
+    do while (h > 0)
+      if (needed_by(h) == w) return
+      needed_by(h) = w
+      h = loop_before(h)
+    end do
+  end subroutine note_loops_around
 
   function loop_at(b, level) result(h)               ! the loop around b with this depth, 0: none
     integer, intent(in) :: b, level
@@ -1565,16 +1575,7 @@ contains
       end if
       if (is_within((loop_head(part_block(p))), h)) then
         if (part_block(p) == h .and. part_from(p) <= block_begin(h)) comes_in = 1
-        e = event_first(part_block(p))
-        do while (e > 0)
-          if (event_kind(e) == 3) then
-            if (event_place(e) > part_from(p) .and. event_place(e) <= part_to(p)) has_spare = .true.
-          else if (event_place(e) > part_from(p) .and. event_place(e) < part_to(p)) then
-            if (event_kind(e) == 1) has_call = .true.
-            if (event_kind(e) == 2) has_copy = .true.
-          end if
-          e = event_next(e)
-        end do
+        call add_events(p, has_call, has_copy, has_spare)
       end if
       p = part_next(p)
     end do
@@ -1638,6 +1639,7 @@ contains
         e = best + 1 + registers_count*(part_block(p) - 1)
         taken_next(p) = taken_first(e)
         taken_first(e) = p
+        call mark_busy(best, (part_from(p)), part_to(p) - 1, .true.)
       end if
       p = part_next(p)
     end do
@@ -1720,16 +1722,12 @@ contains
   function is_free_within(w, r, h) result(answer)
     integer, intent(in) :: w, r, h
     logical :: answer
-    integer :: p, q
+    integer :: p
     answer = .false.
     p = part_first(w)
     do while (p > 0)
       if (is_within((loop_head(part_block(p))), h)) then
-        q = taken_first(r + 1 + registers_count*(part_block(p) - 1))
-        do while (q > 0)
-          if (part_from(p) < part_to(q) .and. part_from(q) < part_to(p)) return
-          q = taken_next(q)
-        end do
+        if (is_busy(r, (part_from(p)), part_to(p) - 1)) return
       end if
       p = part_next(p)
     end do
@@ -1889,20 +1887,9 @@ contains
           end do
         else
           h = quiet_loop(b)
-          if (has_list(code_of(v))) then
-            do k = x_of(v), x_of(v) + y_of(v) - 1
-              operand(k) = near_copy((operand(k)), h, .false.)
-            end do
-          else
-            k = near_copy((x_of(v)), h, .false.)
-            x_of(v) = k
-            k = near_copy((y_of(v)), h, .false.)
-            y_of(v) = k
-          end if
-          k = near_copy((z_of(v)), h, .false.)
-          z_of(v) = k
-          k = near_copy((index_of(v)), h, .false.)
-          index_of(v) = k
+          do k = 1, places_in(v)
+            call put_operand(v, k, near_copy((operand_at(v, k)), h, .false.))
+          end do
         end if
         v = next_of(v)
       end do
@@ -2080,16 +2067,10 @@ contains
   subroutine note_uses_of(v, b, now)
     integer, intent(in) :: v, b, now
     integer :: k
-    if (has_list(code_of(v))) then
-      do k = x_of(v), x_of(v) + y_of(v) - 1
-        call note_last((operand(k)), b, now)
-      end do
-    else
-      call note_last((x_of(v)), b, now)
-      call note_last((y_of(v)), b, now)
-    end if
-    call note_last((z_of(v)), b, now)
-    call note_last((index_of(v)), b, now)
+    call list_operands(v)
+    do k = 1, listed_count
+      call note_last((listed(k)), b, now)
+    end do
   end subroutine note_uses_of
 
   subroutine note_last(v, b, now)                    ! a use in a loop counts until the end of the loop
