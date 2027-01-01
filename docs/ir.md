@@ -68,7 +68,7 @@ arguments and allocatable components. The number is 4 i + kind:
 | Kind | Object |
 |---|---|
 | 0 | variable i, or an allocatable component i of any variable. Components have negative numbers, which mean the same in every procedure |
-| 1 | the descriptor of variable i |
+| 1 | the descriptor of variable i. Number 1 itself adds to an address that some descriptor stands there, so no store of a real number changes it |
 | 2 | as kind 0, but a pointer can reach it. Number 2 itself is everything that a pointer reaches |
 | 3 | as kind 1, but no call changes the descriptor while the procedure runs. Number 3 itself is memory that never changes. With n > 0 all places that the program calculates from this address are in it, so it can be loaded before the program asks for it |
 

@@ -3,7 +3,7 @@ module memory
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_bytes, o_load, o_store, o_call, o_call_address, o_copy_memory, o_clear_memory, o_local, &
                 o_parameter, o_address, &
-                o_constant, o_add, t_u64
+                o_constant, o_add, t_u64, t_f32, t_f64
   use values, only: block_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, block_of, next_of, first_of, final_value, &
                     has_effect, is_constant, is_reached, unlink, grow, fact_of, fact_scope, fact_object, fact_outside, &
                     values_count, has_list, operand, fact_base, &
@@ -327,6 +327,11 @@ contains
     if (answer) return
     if (code_of(v) == o_load) answer = never_changes(v)
     if (answer) return
+    if (code_of(c) == o_store) then                  ! a descriptor has no real numbers
+      if (is_real(type_of(c))) answer = is_descriptor((fact_of(v)))
+      if (is_real(type_of(v)) .and. .not. answer) answer = is_descriptor((fact_of(c)))
+    end if
+    if (answer) return
     x = final_value(x_of(c))
     y = final_value(x_of(v))
     first = 0
@@ -353,6 +358,24 @@ contains
     end if
     answer = first + bytes <= second
   end function are_apart
+
+  function is_real(type) result(answer)
+    integer, intent(in) :: type
+    logical :: answer
+    answer = type == t_f32 .or. type == t_f64
+  end function is_real
+
+  function is_descriptor(fact) result(answer)        ! the program says so
+    integer, intent(in) :: fact
+    logical :: answer
+    integer :: f
+    f = fact
+    do while (f > 0)
+      if (fact_object(f) == 1) exit
+      f = fact_outside(f)
+    end do
+    answer = f > 0
+  end function is_descriptor
 
   ! A store is unnecessary if a later one in the same block fills its place before anything can read it
   subroutine remove_overwritten()
@@ -426,7 +449,9 @@ contains
   function are_others(a, b) result(answer)
     integer, intent(in) :: a, b
     logical :: answer
-    if (a/4 == b/4) then
+    if (a == 1 .or. b == 1) then                     ! says nothing about the object
+      answer = .false.
+    else if (a/4 == b/4) then
       answer = iand(a, 1) /= iand(b, 1)
     else if (a == 2 .or. b == 2) then
       answer = iand(a, 3) /= 2 .or. iand(b, 3) /= 2

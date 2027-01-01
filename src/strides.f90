@@ -4,8 +4,9 @@
 module strides
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: t_i64, t_u64, o_constant, o_add, o_multiply
-  use values, only: code_of, type_of, x_of, y_of, n_of, block_of, first_of, next_of, same_as, operand, operand_from, make_value, &
-                    link_first, link_last, link_before, unlink, new_operands, is_constant, is_short, resolve, final_value, c_phi
+  use values, only: code_of, type_of, lanes_of, x_of, y_of, n_of, block_of, first_of, next_of, same_as, operand, operand_from, &
+                    make_value, link_first, link_last, link_before, unlink, new_operands, is_constant, is_short, &
+                    resolve, final_value, c_phi
   use edges, only: sequence, reached_count, loop_head
   use loops, only: front_of, is_outside
   implicit none
@@ -26,7 +27,7 @@ contains
       v = first_of(sequence(i))
       do while (v > 0)
         next = next_of(v)
-        if (code_of(v) == o_multiply .and. (type_of(v) == t_i64 .or. type_of(v) == t_u64)) then
+        if (code_of(v) == o_multiply .and. (type_of(v) == t_i64 .or. type_of(v) == t_u64) .and. lanes_of(v) == 0) then
           call resolve(v)
           call give_counter(v, h, with_constants, is_changed)
         end if

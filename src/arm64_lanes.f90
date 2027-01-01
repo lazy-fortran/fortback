@@ -10,7 +10,7 @@ module arm64_lanes
   private
   public :: lanes_copy, lanes_bits, lanes_splat, lanes_splat_real, lanes_pair, lanes_lane, lanes_swap, lanes_operation, &
             lanes_multiply_long, lanes_fused, lanes_shift, lanes_compare, lanes_select, lanes_convert, lanes_reduce, &
-            lanes_narrow_bits, lanes_lane_bits
+            lanes_narrow_bits, lanes_lane_bits, lanes_by_lane
   public :: lanes_scratch
 
   integer, parameter :: lanes_scratch = 30, second_scratch = 29, third_scratch = 28, spare = 31        ! no value has them
@@ -150,16 +150,25 @@ contains
     integer :: to
     to = d
     if (d == x .or. d == y) to = lanes_scratch
-    if (signs < 2) call lanes_copy(to, z)
+    if (signs < 2 .or. signs > 3) call lanes_copy(to, z)
     if (signs == 2) call operate(i_real_negate, full, size_of(type), to, z, 0)
     if (signs == 3) then
       if (to == z) to = lanes_scratch
       call turn_low_sign(to, z)
     end if
     if (signs == 1) call operate(i_subtract_product, full, size_of(type), to, x, y)
-    if (signs /= 1) call operate(i_add_product, full, size_of(type), to, x, y)
+    if (signs > 3) then                              ! fcmla with 90 or 270 degrees
+      call word(1858128896_int64 + 4096*(signs - 4) + 65536*y + 32*x + to)
+    else if (signs /= 1) then
+      call operate(i_add_product, full, size_of(type), to, x, y)
+    end if
     call lanes_copy(d, to)
   end subroutine lanes_fused
+
+  subroutine lanes_by_lane(d, x, y)                  ! x times lane 0 of y
+    integer, intent(in) :: d, x, y
+    call word(1338019840_int64 + 65536*y + 32*x + d)
+  end subroutine lanes_by_lane
 
   subroutine shift(code, full, number, d, x)         ! number: size of a lane and distance, as the instruction wants them
     integer(int64), intent(in) :: code

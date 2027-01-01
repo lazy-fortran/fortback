@@ -13,7 +13,7 @@ module arm64_code
                     end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, case_to, order, order_count, &
                     frame_bytes, class_of, is_constant, grow, grow_long, values_count, &
                     c_fused, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return, &
-                    lanes_of, c_splat, c_reduce, c_quiet, c_pair, c_lane, c_swap, c_wide_call, c_second, c_rare
+                    lanes_of, c_splat, c_reduce, c_quiet, c_pair, c_lane, c_swap, c_wide_call, c_second, c_rare, c_by_lane
   use code_layout, only: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, list_moves, next_move, &
                         drop_move, &
                          move_to, move_from, move_value, move_class, way_none, way_ring, way_made
@@ -28,7 +28,7 @@ module arm64_code
                                real_spare
   use arm64_lanes, only: lanes_copy, lanes_bits, lanes_splat, lanes_splat_real, lanes_pair, lanes_lane, lanes_swap, &
                          lanes_operation, lanes_multiply_long, lanes_fused, lanes_shift, lanes_compare, lanes_select, &
-                         lanes_convert, lanes_reduce, lanes_narrow_bits, lanes_lane_bits, lanes_scratch
+                         lanes_convert, lanes_reduce, lanes_narrow_bits, lanes_lane_bits, lanes_scratch, lanes_by_lane
   implicit none
   private
   public :: write_arm64_code
@@ -481,6 +481,8 @@ contains
       call lanes_pair(d, x, y, int(max(n_of(v), 1_int64)) - 1)
     case (c_swap)
       call lanes_swap(d, x)
+    case (c_by_lane)
+      call lanes_by_lane(d, x, y)
     case (c_fused)
       z = fetch((z_of(v)), real_spare, table)
       call lanes_fused(d, x, y, z, int(n_of(v)), full, (type_of(v)))

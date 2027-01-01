@@ -6,7 +6,7 @@ module vector_lanes
                 o_greater_equal, o_convert, o_negate, o_call
   use values, only: code_of, type_of, x_of, y_of, z_of, a_of, n_of, next_of, before_of, first_of, last_of, is_constant, c_phi, &
                     c_select, c_bits, c_rare
-  use number_ranges, only: endless, find_range_as, find_bits, is_never_negative, has_32_bits
+  use number_ranges, only: endless, find_range_as, find_bits, has_32_bits
   use vector_loops, only: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, role, need, lane, stride, role_of, &
                           as_vector, part_sum, is_gathered
   implicit none
@@ -184,7 +184,6 @@ contains
       bits = min(bits, n + k)
       lane(v) = lane_for(v, bits)
       call ask(x, bits, h)
-      if (lane(v) == 8 .and. .not. is_never_negative(x, type)) fits = .false.
     case (o_shift_left, o_negate)
       lane(v) = lane_for(v, n)
       call ask(x, n, h)
@@ -221,8 +220,9 @@ contains
     y = y_of(v)
     if (code_of(v) < o_equal .or. code_of(v) > o_greater_equal) then
       lane(v) = need(v)
-      need(x) = max(need(x), need(v))
+      if (role_of(x, h) == r_mask) need(x) = max(need(x), need(v))
       if (role_of(y, h) == r_mask) need(y) = max(need(y), need(v))
+      if (code_of(v) == c_select) need(z_of(v)) = max(need(z_of(v)), need(v))
       if (need(v) == 0) fits = .false.
       return
     end if

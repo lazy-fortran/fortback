@@ -176,19 +176,20 @@ contains
         return
       end if
     end do
-    label = new_number(v)
+    label = new_number((n_of(v)), type_bytes(type_of(v)))
   end function label_of_number
 
-  function new_number(v) result(label)
-    integer, intent(in) :: v
+  function new_number(n, bytes) result(label)
+    integer(int64), intent(in) :: n
+    integer, intent(in) :: bytes
     integer :: label
     numbers = numbers + 1
     call grow_long(number_of, numbers)
     call grow(number_bytes_of, numbers)
     call grow(number_label, numbers)
     labels = labels + 1
-    number_of(numbers) = n_of(v)
-    number_bytes_of(numbers) = type_bytes(type_of(v))
+    number_of(numbers) = n
+    number_bytes_of(numbers) = bytes
     number_label(numbers) = labels
     label = labels
   end function new_number
@@ -203,16 +204,23 @@ contains
         return
       end if
     end do
-    label = new_number(v)
-    i = new_number(w)
+    label = new_number((n_of(v)), type_bytes(type_of(v)))
+    i = new_number((n_of(w)), type_bytes(type_of(w)))
   end function label_of_pair
 
   function label_of_wide_number(v) result(label)     ! 32 bytes with the number in all lanes
     integer, intent(in) :: v
+    integer :: label
+    label = label_of_lanes((n_of(x_of(v))), type_bytes(type_of(v)))
+  end function label_of_wide_number
+
+  function label_of_lanes(lane, lane_bytes) result(label)
+    integer(int64), intent(in) :: lane
+    integer, intent(in) :: lane_bytes
     integer :: label, i, bytes
     integer(int64) :: n
-    n = n_of(x_of(v))
-    bytes = type_bytes(type_of(v))
+    n = lane
+    bytes = lane_bytes
     if (bytes < 8) n = iand(n, ishft(1_int64, 8*bytes) - 1)
     do while (bytes < 8)
       n = ior(n, ishft(n, 8*bytes))
@@ -224,10 +232,8 @@ contains
         return
       end if
     end do
-    label = new_number((x_of(v)))
-    number_of(numbers) = n
-    number_bytes_of(numbers) = 32
-  end function label_of_wide_number
+    label = new_number(n, 32)
+  end function label_of_lanes
 
   subroutine load_wide_number(d, v)
     integer, intent(in) :: d, v
@@ -272,9 +278,9 @@ contains
       if (label > 0) exit
     end do
     if (label == 0) then
-      label = new_number((operand(first)))
+      label = new_number((n_of(operand(first))), (type_bytes(type_of(operand(first)))))
       do k = 2, 4
-        i = new_number((operand(first + k - 1)))
+        i = new_number((n_of(operand(first + k - 1))), (type_bytes(type_of(operand(first + k - 1)))))
       end do
     end if
   end function label_of_four
@@ -681,7 +687,7 @@ contains
         if (.not. is_folded(y_of(v))) y = fetch((y_of(v)), xmm1, table)
       end if
       if (code == c_swap) then
-        call wide_swap(d, x, n_of(v) == 1)
+        call wide_swap(d, x, int(n_of(v)))
       else if (code == c_fused) then
         spare = scratch
         if (d /= x .and. register_of(y_of(v)) /= d) spare = d  ! there the instruction needs no copy of it
@@ -1134,13 +1140,18 @@ contains
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
     integer :: type, d, x
+    integer(int64) :: n
     type = type_of(v)
     d = home(v)
     x = fetch((x_of(v)), spare_of((x_of(v))), table)
     if (code_of(v) == o_square_root) then
       call set_first(d, x)                           ! otherwise it would wait for the old value of d
       call two(letter(type), 0, 3921, d, x)
-    else if (type_is_real(type)) then                ! the sign bit changes
+    else if (type_is_real(type) .and. is_wide_now) then          ! the sign bit changes
+      n = ishft(1_int64, 8*type_bytes(type) - 1)
+      m_label = label_of_lanes(n, type_bytes(type))
+      call vex_operand(1, 0, 0, 0, 87, d, x)
+    else if (type_is_real(type)) then
       if (type == t_f32) call set_number(rax, 2147483648_int64, 0)
       if (type /= t_f32) call set_number(rax, ishft(1_int64, 63), 1)
       call copy(xmm1, rax, class_of(type))

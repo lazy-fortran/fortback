@@ -17,7 +17,7 @@ module values
   public :: stands_before
   public :: m_mark, m_complete_mark, m_take, m_release, m_pure, is_fused, is_rounded, add_variable, wide_form
   public :: lanes_of, wide_name, wide_used, rare_used, c_splat, c_reduce, c_wide, c_quiet, c_fused, c_wide_call, c_second
-  public :: f_always, f_itself, c_given, c_pair, c_lane, c_swap, c_add_subtract, c_numbers, c_rare
+  public :: f_always, f_itself, c_given, c_pair, c_lane, c_swap, c_add_subtract, c_numbers, c_rare, c_by_lane
   public :: c_phi, c_bits, c_select, e_none, e_jump, e_branch, e_switch, e_return
   public :: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, before_of, &
             same_as
@@ -38,7 +38,7 @@ module values
   integer, parameter :: c_splat = 63, c_reduce = 64, c_wide = 65, c_quiet = 66, c_fused = 67
   integer, parameter :: c_wide_call = 68, c_second = 69
   integer, parameter :: c_pair = 70, c_lane = 71, c_swap = 72, c_add_subtract = 73, c_numbers = 74, c_rare = 75
-  integer, parameter :: c_given = 76
+  integer, parameter :: c_given = 76, c_by_lane = 77
   ! c_bits: the same bits as another type of this size
   ! c_given: parameter a of a procedure that has its numbers in registers, only as the first values of the first block
 
@@ -58,13 +58,14 @@ module values
   ! c_wide_call: the procedure a for all lanes of x and y, or for one number, that wide_form gives.
   ! c_second: directly behind the call x of a function with two results, the second one.
   ! c_fused, also with several lanes: x*y + z with one rounding. n = 1: -x*y + z, 2: x*y - z,
-  ! 3: x*y - z in the low lane, x*y + z in the high one
+  ! 3: x*y - z in the low lane, x*y + z in the high one, 4: z minus the product of x and lane 1 of y there, z plus that with lane 0,
+  ! 5: these signs exchanged. In 4 and 5 only lane 1 of x counts. c_by_lane: x times lane 0 of y. Both exist on ARM64
   !
   ! c_rare, also with several lanes: x, or the function a of y if z is not 0. n = 1: if z is 0. The function keeps all registers
   !
   ! Values with two lanes, see bundles.f90. c_pair: the numbers x and y, or
   ! two halves. n = 1, 2: beside each other lane 0 or 1 of each 16 bytes of x and y. c_lane: lane n of x as a number. c_swap: the lanes of x
-  ! exchanged. c_add_subtract: x - y in the low lane, x + y in the high one
+  ! exchanged, n = 1: its halves, 2: the two lanes in the middle of four. c_add_subtract: x - y in the low lane, x + y in the high one
   integer :: values_count
   integer :: pure_count = 0                          ! functions of this program with a form for several lanes
   integer :: pure_name(80), pure_wide(80), pure_lanes(80)
@@ -857,13 +858,18 @@ contains
   end function wide_form
 
   ! The address on the stack belongs to this object of the present procedure. k < 0: a part with memory of its own, which is another
-  ! object than all other such parts in every procedure
+  ! object than all other such parts in every procedure. k = 1 adds that a descriptor stands there
   subroutine note_object(k, bytes)
     integer(int64), intent(in) :: k
     integer, intent(in) :: bytes
     integer :: fact, outside
     if (depth == 0) return
     outside = stack_fact(depth)
+    if (k == 1) then
+      call add_fact(s_all, 1, outside, 0, fact)
+      stack_fact(depth) = fact
+      return
+    end if
     do while (outside > 0)
       if (fact_scope(outside) /= scope .and. fact_scope(outside) /= s_all) exit
       outside = fact_outside(outside)
@@ -1026,7 +1032,7 @@ contains
     do f = 1, facts                                  ! only the last thing said in a scope counts, as in note_object
       k = fact_outside(f)
       if (k == 0) cycle
-      if (.not. fact_waited(k)) cycle
+      if (.not. fact_waited(k) .or. fact_object(f) == 1) cycle
       in_scope = fact_scope(f)
       if (in_scope == s_all) in_scope = fact_scope(f + 1)
       do while (k > 0)

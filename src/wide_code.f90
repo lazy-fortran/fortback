@@ -124,11 +124,11 @@ contains
     call vex_number(3, 1, 1, 0, 22, x, none, d, 1)   ! vpextrq
   end subroutine wide_lane_bits
 
-  subroutine wide_swap(d, x, halves)                 ! the two lanes of each 16 bytes, halves: these themselves
-    integer, intent(in) :: d, x
-    logical, intent(in) :: halves
-    if (halves) call vex_number(3, 1, 0, 1, 6, d, x, x, 1)                ! vperm2f128
-    if (.not. halves) call vex_number(1, 1, 0, long_now, 198, d, x, x, 5) ! vshufpd
+  subroutine wide_swap(d, x, which)                  ! 0: the two lanes of each 16 bytes, 1: these themselves, 2: the middle two lanes
+    integer, intent(in) :: d, x, which
+    if (which == 2) call vex_number(3, 1, 1, 1, 1, d, none, x, 216)       ! vpermpd
+    if (which == 1) call vex_number(3, 1, 0, 1, 6, d, x, x, 1)            ! vperm2f128
+    if (which == 0) call vex_number(1, 1, 0, long_now, 198, d, x, x, 5) ! vshufpd
   end subroutine wide_swap
 
   subroutine wide_twice(d)                           ! the lower 16 bytes also as the upper ones

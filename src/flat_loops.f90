@@ -15,16 +15,16 @@ module flat_loops
   private
   public :: flatten, put_branches_back
 
-  integer, parameter :: most_blocks = 24, most_values = 300, most_choices = 24
+  integer, parameter :: most_blocks = 48, most_values = 600, most_choices = 48
   integer :: blocks, block_list(most_blocks)         ! of the loop, the first and the last one always run
   integer :: kind_of(most_blocks), value_of(most_blocks), first_way(most_blocks), second_way(most_blocks)
   integer :: count, value_list(most_values), stood_in(most_values)               ! all values in their order
-  integer :: had_x(most_values), had_y(most_values), had_z(most_values)
+  integer :: had_x(most_values), had_y(most_values), had_z(most_values), had_code(most_values), had_a(most_values)
   integer :: phis, phi_list(most_choices)
   integer :: choices, choice_list(most_choices)      ! all new values
   integer :: stores, store_list(most_choices), store_block(most_choices)       ! not in every round
   !$omp threadprivate(blocks, block_list, kind_of, value_of, first_way, second_way, count, value_list, stood_in)
-  !$omp threadprivate(had_x, had_y, had_z, phis, phi_list, choices, choice_list, stores, store_list, store_block)
+  !$omp threadprivate(had_x, had_y, had_z, had_code, had_a, phis, phi_list, choices, choice_list, stores, store_list, store_block)
 
 contains
 
@@ -131,6 +131,8 @@ contains
         had_x(count) = x_of(v)
         had_y(count) = y_of(v)
         had_z(count) = z_of(v)
+        had_code(count) = code_of(v)
+        had_a(count) = a_of(v)
         if (.not. is_always_run) then
           if (.not. is_harmless(v)) return
         end if
@@ -485,11 +487,10 @@ contains
     do i = 1, choices
       call unlink((choice_list(i)))
     end do
-    do i = 1, phis
-      code_of(phi_list(i)) = c_phi
-    end do
     do i = 1, count
       v = value_list(i)
+      code_of(v) = had_code(i)
+      a_of(v) = had_a(i)
       if (code_of(v) /= c_phi .or. stood_in(i) /= block_list(1)) then    ! those can have got one more operand
         x_of(v) = had_x(i)
         y_of(v) = had_y(i)

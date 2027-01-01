@@ -4,12 +4,12 @@ module loops
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_bytes, t_f32, o_load, type_is_real, t_i32, t_i64, t_u64, o_constant, o_address, o_procedure_address, o_local, &
                 o_parameter, o_add, o_divide, o_remainder, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, &
-                o_convert, o_copy_memory, o_call, o_call_address, o_store, o_multiply
+                o_convert, o_copy_memory, o_clear_memory, o_call, o_call_address, o_store, o_multiply
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, lanes_of, operand, &
       operand_from, order, &
                     order_count, block_count, first_of, end_kind, end_value, end_type, to_1, to_2, has_list, same_as, new_block, &
                     new_operands, make_value, link_first, link_last, link_before, unlink, resolve, is_pure, is_constant, is_short, &
-                    grow, c_phi, e_jump, e_branch, m_pure, c_rare, index_of, &
+                    grow, c_phi, e_jump, e_branch, m_pure, c_rare, index_of, c_pair, c_splat, c_quiet, c_wide_call, &
                     wide_form, f_always
   use values, only: s_nothing, fact_of, fact_object, fact_outside, fact_scope, scope_start, final_block, fact_base, fact_bytes, &
                     final_value
@@ -21,8 +21,8 @@ module loops
                    replace_successor, find_blocks_before, find_dominators, find_loops
   implicit none
   private
-  public :: unroll_short_loops, open_single_rounds, open_loops, move_out_of_loops, widen_counters, front_of, is_in_loop, &
-      is_outside, &
+  public :: unroll_short_loops, open_single_rounds, open_loops, move_out_of_loops, move_lanes_out_of_loops, widen_counters, &
+            front_of, is_in_loop, is_outside, &
             can_always_be_loaded, is_in_used_object
 
   integer, allocatable :: front(:)                   ! for the first block of a loop: the block in front, which leads only to it
@@ -32,6 +32,7 @@ module loops
   integer, allocatable :: copy_of(:), later(:)       ! of the values of a loop in the present round and of its phis in the next one
   integer, allocatable :: is_number(:)               ! of the present loop once it is written out. 2: a number, 1: from tables
   integer, parameter :: most_rounds = 16, most_copies = 300
+  integer, parameter :: most_lanes = 6
   integer, parameter :: most_with_branches = 8       ! rounds of a loop with several blocks
   integer, parameter :: body_for_table = 12          ! the same for each number that such a function takes from a table
   integer, parameter :: body_of_function = 35        ! operations of a function in place of its call, which counts as one
@@ -706,6 +707,54 @@ contains
       end do
     end do
   end subroutine move_out_of_loops
+
+  ! Values with lanes that bundles.f90 has made from others that stay the same in a loop. Those with 32 bytes only if no operation of
+  ! the loop empties the upper halves of the registers. At most most_lanes for each loop, because each needs a register
+  subroutine move_lanes_out_of_loops()
+    integer :: i, b, v, next, h, moved
+    logical :: stays
+    do i = 1, reached_count
+      b = sequence(i)
+      h = loop_head(b)
+      if (h == 0) cycle
+      if (front(h) == 0 .or. .not. runs_always(b, h)) cycle
+      moved = 0
+      v = first_of(b)
+      do while (v > 0)
+        next = next_of(v)
+        call resolve(v)
+        if (code_of(v) == c_pair .or. code_of(v) == c_splat) then
+          if (is_same_in(v, h) .and. moved < most_lanes) then
+            stays = lanes_of(v) == 2
+            if (.not. stays) stays = .not. empties_halves(h)
+            if (stays) then
+              call unlink(v)
+              call link_last((front(h)), v)
+              moved = moved + 1
+            end if
+          end if
+        end if
+        v = next
+      end do
+    end do
+  end subroutine move_lanes_out_of_loops
+
+  function empties_halves(h) result(answer)
+    integer, intent(in) :: h
+    logical :: answer
+    integer :: i, v
+    answer = .true.
+    do i = 1, reached_count
+      if (.not. is_in_loop((sequence(i)), h)) cycle
+      v = first_of(sequence(i))
+      do while (v > 0)
+        if (code_of(v) == c_quiet .or. code_of(v) == o_call .or. code_of(v) == o_call_address .or. code_of(v) == c_wide_call) return
+        if (code_of(v) == o_copy_memory .or. code_of(v) == o_clear_memory) return
+        v = next_of(v)
+      end do
+    end do
+    answer = .false.
+  end function empties_halves
 
   ! x/y becomes x*(1/y), if y stays the same in the loop, and x does not
   subroutine take_inverse(v, h)

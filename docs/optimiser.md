@@ -28,6 +28,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `vector_loops.f90` | which loops fit, and what each value is in a round: fixed, linear, a sum, one per lane |
 | `number_ranges.f90` | which numbers a whole number can be, and how many bits show it |
 | `vector_lanes.f90` | how many bytes each number gets |
+| `vector_steps.f90` | loads and stores whose places do not follow each other |
 | `vector_places.f90` | which memory the rounds share, and what the program has to ask itself |
 | `vector_code.f90` | the new loop |
 | `bundles.f90` | equal operations of one block become one with two or four lanes, see below |
@@ -146,9 +147,15 @@ run time move by one element.
   distances. On x86-64 only loops without a store, because Zen 3 is slower with several stores in a round (0.088 instead of 0.067 ns for each number of `y = y + a*x`). It leaves at least one round of the second loop, so the way out stays the same.
 - **Branches:** both ways of a branch are calculated in every round if they have no division, root or call and all their loads are
   from memory that is there. What every round does anyway can be anything. A store on one way gets a mask (AVX2, numbers of 4 or 8 bytes), or the old value if another store to
-  the same place always takes place.
+  the same place always takes place. A choice between two truths is one between masks.
 - **Tables:** a load of 8 bytes whose place comes from a lane, as in `t(iand(j, 127))` or `a(p(i))`, takes one load for each lane, if the
   loop has at least 6 other operations for it. Two neighbouring numbers from the same places are loaded as pairs and sorted into two registers.
+- **Steps:** places of `f64` with a fixed step other than one element, as in `a(2*i)`, `a(n - i)` or the parts of complex numbers. For a step of two elements
+  two loads are sorted into the even and the odd places, and a second load of the other places uses the same two. On x86-64 the
+  lanes then hold the rounds 0, 2, 1, 3, which saves the exchange of the halves. Step -1 turns the lanes round, other steps take one load or store for
+  each lane. The loop has to need at most 0.7 times the instructions of single rounds, on ARM64 0.85 times.
+- **Complex numbers on x86-64:** if a loop only has complex numbers and more loads and stores than products, its new form is two rounds side by side as single operations. `bundles.f90` joins them, so each register holds two whole numbers and no shuffle separates their parts.
+- **Divisions by constants:** of numbers with 32 bits, as products with 64. AVX2 has no shift by 64 bits that keeps the sign, so two more operations put it back.
 - **Signs:** a narrow value widens by its own type up to the width of this type, and beyond it as the operation reads it.
 - **Constants:** on x86-64, a number in all lanes stands 32 bytes long behind the procedure, as an operand from memory or, in a loop, in a register.
 - **Operations:** loads, stores, sums, products, shifts by constants, logic, comparisons, `c_select`, conversions, square roots.
@@ -168,6 +175,8 @@ numbers. With `has_avx2` or on ARM64, `bundles.f90` puts two of them into one re
 - **Growth:** the operands are taken in as long as they are equal operations. A sum beside a difference becomes `vaddsubpd` or `vfmaddsub`. Neighbouring loads are one load, also in reverse order.
 - **Multiples:** `x*c` beside `x*d` or `x` becomes `(x, x)*(c, d)`. With four lanes one instruction fills them with `x`.
 - **Gain:** each pair saves one instruction, a quotient, a root or a call saves more. Two single values joined, two lanes exchanged and a lane that is needed alone cost one each. Without a gain nothing changes.
+- **Rounding:** of the two products in each part of a complex product, the front end marks the one that is rounded on its own. Operations with and without the mark never share a register, so lanes, bundles and single numbers give the same bits.
+- **Loops:** numbers in all lanes that stay the same stand in front of the loop.
 - **Order:** the block is written again. Accesses to memory keep their order unless `are_apart` shows that they do not meet. If a bundle would need itself, it is not made.
 - **Four lanes:** with AVX2, a second round joins bundles to 32 bytes by the same rules. Before a call and behind the last use of 32 bytes, `vzeroupper` clears the upper halves, because single operations of older code wait for them.
 
@@ -214,6 +223,7 @@ The passes are the same. `arm64_instructions.f90` gives each number its register
 
 - **Vectors:** NEON with 16 bytes (`arm64_lanes.f90`). Every ARM64 has it, so no loop asks for the processor. There are no accesses under a mask, so the loop as it was does the last rounds.
 - **Bundles:** as with `has_avx2`.
+- **Complex products:** the product with turned parts and the sum become one `fcmla`, and the product in front multiplies by one lane of the loaded number (`fused.f90`). Loops with only complex numbers stay with bundles.
 - **Addresses:** an access has an index or a distance. In a loop, `arm64_addresses.f90` puts `base + distance` in front of it.
 - **Object files:** constants stand behind the procedure and a conditional jump is one instruction, if the procedure is short enough for a distance of 1 MB.
 
