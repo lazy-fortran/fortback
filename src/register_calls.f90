@@ -2,9 +2,8 @@
 module register_calls
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_is_real, t_u64, t_none, o_call, o_load, o_parameter
-  use values, only: values_count, code_of, type_of, x_of, y_of, a_of, n_of, block_of, operand, make_value, link_before, unlink, &
-                    same_as, final_value, first_of, order, link_first, c_given, c_wide_call, c_second, wide_form, m_pure, &
-                        stands_before
+  use values, only: values_count, code_of, type_of, x_of, y_of, a_of, n_of, block_of, operand, make_value, link_before, &
+                    final_value, order, link_first, c_given, c_wide_call, c_second, wide_form, m_pure, stands_before, replace
   use edges, only: dominates
   implicit none
   private
@@ -52,8 +51,7 @@ contains
           call link_first((order(1)), w)
         end if
         if (type_of(v) /= type_of(w) .or. .not. type_is_real(type_of(v)) .or. a_of(v) /= 0 .or. n_of(v) /= 0) fits = .false.
-        same_as(v) = w
-        call unlink(v)
+        call replace(v, w)
       end do
     end do
   end subroutine take_from_registers
@@ -92,10 +90,8 @@ contains
         call link_before(both, first)
         second = make_value(c_second, (type_of(v)), both, 0, 0_int64)
         call link_before(second, first)
-        same_as(v) = both
-        same_as(w) = second
-        call unlink(first)
-        call unlink(other)
+        call replace(v, both)
+        call replace(w, second)
         is_changed = .true.
       end do
     end do

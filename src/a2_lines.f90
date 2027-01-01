@@ -29,8 +29,6 @@ module a2_lines
   logical :: has_underscore(foreign_limit)           ! behind the name in C
   type(buffer) :: foreign_rows                       ! places for the object file, as in c_calls
   integer :: foreign_uses
-  !$omp threadprivate(aside_text, aside_start)
-  !$omp threadprivate(a2_text, labels, procedure_number, foreign_rows, foreign_uses)
 
 contains
 

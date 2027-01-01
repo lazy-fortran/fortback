@@ -4,7 +4,7 @@ module vector_steps
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: o_load, o_store, o_call, o_add, o_subtract, o_multiply, o_divide, o_square_root, o_negate, t_f64
   use values, only: code_of, type_of, x_of, y_of, n_of, fact_of, lanes_of, next_of, first_of, make_value, link_last, c_pair, &
-                    c_lane, c_swap, c_rare, c_phi
+                    c_lane, c_swap
   use processor, only: is_arm64
   use vector_loops, only: role_of, role, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, lane, is_gathered, &
                           is_spread, partner_of, known_step
@@ -18,7 +18,6 @@ module vector_steps
   ! Two rounds stand side by side as single operations, and bundles.f90 joins them to registers with two complex numbers
   logical :: stays_together
   integer :: place_in_round(4)                       ! the address of a load or store whose step is only known at run time
-  !$omp threadprivate(is_crossed, stays_together, place_in_round)
 
 contains
 

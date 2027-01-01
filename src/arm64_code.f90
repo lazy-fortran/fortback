@@ -77,8 +77,6 @@ module arm64_code
   integer :: numbers                                 ! real numbers behind the procedure
   integer(int64), allocatable :: number(:)
   integer, allocatable :: number_label(:)
-  !$omp threadprivate(is_near, numbers, number, number_label)
-  !$omp threadprivate(frame, first_bytes, block_labels, m_base, m_index, m_scale, m_distance)
 
 contains
 

@@ -5,7 +5,8 @@ module real_bits
   use ir, only: type_bytes, type_is_real, type_is_signed, t_none, t_i64, t_f32, t_f64, t_i32, o_constant, o_add, o_subtract, &
                 o_multiply, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_convert
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, index_of, block_of, block_count, end_value, &
-                    operand, make_value, link_before, has_list, is_constant, lanes_of, wide_used, grow, c_bits, c_pair
+                    make_value, link_before, has_list, is_constant, lanes_of, wide_used, grow, c_bits, c_pair
+  use operands, only: places_in, operand_at
   use processor, only: is_arm64, has_avx2
   implicit none
   private
@@ -13,7 +14,6 @@ module real_bits
 
   integer, allocatable :: fits(:)                    ! 1: v can stand in a register for real numbers
   logical :: is_changed
-  !$omp threadprivate(fits, is_changed)
 
 contains
 
@@ -96,10 +96,9 @@ contains
     integer, intent(in) :: v
     integer :: k, x, y
     if (has_list(code_of(v))) then
-      do k = x_of(v), x_of(v) + y_of(v) - 1
-        call refuse((operand(k)))
+      do k = 1, places_in(v)
+        call refuse((operand_at(v, k)))
       end do
-      call refuse((z_of(v)))
       return
     end if
     x = x_of(v)

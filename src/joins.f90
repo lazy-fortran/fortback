@@ -3,9 +3,10 @@
 module joins
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_is_real, o_call, o_divide, o_square_root
-  use values, only: code_of, type_of, x_of, y_of, z_of, a_of, n_of, lanes_of, block_of, first_of, next_of, same_as, operand, &
-                    operand_from, end_kind, final_value, resolve, make_value, new_operands, link_first, link_last, unlink, m_pure, &
-                    c_phi, e_jump
+  use values, only: code_of, type_of, x_of, y_of, z_of, a_of, n_of, lanes_of, block_of, first_of, next_of, operand, &
+                    operand_from, end_kind, final_value, make_value, new_operands, link_first, link_last, m_pure, c_phi, e_jump, &
+                    replace
+  use operands, only: resolve_all
   use edges, only: sequence, reached_count, before_first, before_count, before, dominates
   implicit none
   private
@@ -13,7 +14,6 @@ module joins
 
   integer, parameter :: most = 200, most_ways = 8
   integer :: found, slow(most)
-  !$omp threadprivate(found, slow)
 
 contains
 
@@ -22,11 +22,11 @@ contains
     integer :: i, v, ways
     is_changed = .false.
     found = 0
+    call resolve_all()
     do i = 1, reached_count
       v = first_of(sequence(i))
       do while (v > 0)
         if (is_slow(v) .and. found < most) then
-          call resolve(v)
           found = found + 1
           slow(found) = v
         end if
@@ -79,8 +79,7 @@ contains
     end do
     w = make_value(c_phi, (type_of(v)), first, (before_count(b)), 0_int64)
     call link_first(b, w)
-    same_as(v) = w
-    call unlink(v)
+    call replace(v, w)
     is_changed = .true.
   end subroutine join
 

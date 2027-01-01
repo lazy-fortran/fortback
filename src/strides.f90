@@ -5,8 +5,8 @@ module strides
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: t_i64, t_u64, o_constant, o_add, o_multiply
   use values, only: code_of, type_of, lanes_of, x_of, y_of, n_of, block_of, first_of, next_of, same_as, operand, operand_from, &
-                    make_value, link_first, link_last, link_before, unlink, new_operands, is_constant, is_short, &
-                    resolve, final_value, c_phi
+                    make_value, link_first, link_last, link_before, new_operands, is_constant, is_short, resolve, final_value, &
+                    c_phi, replace
   use edges, only: sequence, reached_count, loop_head
   use loops, only: front_of, is_outside
   implicit none
@@ -91,8 +91,7 @@ contains
     operand(k + 1) = new
     operand_from(k + 1) = back
     call link_first(h, w)
-    same_as(v) = w
-    call unlink(v)
+    call replace(v, w)
   end subroutine make_counter
 
   function is_multiple(v, p) result(answer)
@@ -177,8 +176,7 @@ contains
         if (is_multiple(v, p)) then
           c = final_value(y_of(v))
           if (n_of(c) == factor) then
-            same_as(v) = w
-            call unlink(v)
+            call replace(v, w)
           else
             c = make_value(o_constant, (type_of(v)), 0, 0, n_of(c)/factor)
             call link_before(c, v)

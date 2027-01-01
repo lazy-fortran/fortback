@@ -12,7 +12,11 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `edges.f90` | reached blocks, blocks before each one, dominators, loops, fewer blocks, order of the blocks |
 | `copies.f90` | a copy of up to 128 bytes from or to a local variable becomes loads and stores of its parts, such as the two of a complex number |
 | `promotion.f90` | local variables, their components and parameters become values if their address only serves to load and store |
-| `simplify.f90` | constants, sums with the number at the end, equal values and loads once, division by constants as multiplication, unused values gone |
+| `simplify.f90` | each value becomes simpler by the [rules](#rules), a constant, or an equal value or load in front of it. Unused values are gone |
+| `simpler_values.f90` | the rules, written by `rules/write_rules.sh` |
+| `value_facts.f90` | what rules and passes ask about a value: how many bits show it, whether it is 0 or 1 |
+| `constant_results.f90` | operations whose operands are constants |
+| `operands.f90` | the operands of any operation, and how often each value is used |
 | `memory.f90` | which stores a load can see, by address and by `object`. Stores that a later one overwrites are gone |
 | `branches.f90` | behind a branch its condition is a constant, a jump over a known condition leads directly to its target, stores to the same place at the end of all ways to a block become one, a choice between two whole numbers or between two loads from one object needs no jump, on x86-64 also the smaller or larger one of two real numbers, on ARM64 any of two. If one of them is what the round before has left, the jump stays, because a guess lets the next round begin earlier. If the program has just used the object, both loads take place and the condition chooses between the numbers, otherwise between the addresses |
 | `tail_calls.f90` | a procedure that calls itself and then only returns begins again with a jump |
@@ -49,20 +53,35 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `a2_lines.f90` | labels and addresses in the language of A2 |
 | `optimiser.f90` | the order of the passes |
 
+## Rules
+
+Which operations can be simpler stands in [`rules/src/rules_of_values.f90`](../rules/src/rules_of_values.f90), as Fortran expressions with operators of
+their own:
+
+```fortran
+(x + a) + b .to. x + (a + b) .when. whole(to) .and. calm(a) .and. calm(b)
+ieor(compare(r, x, y, old), 1) .to. compare(opposite(r), x, y, old) .when. whole(old)
+```
+
+`x`, `y`, `z` are any values, `a`, `b` constants, `to` is the type of the result. Of several rules that fit, the first one counts. Operands are simple
+already. A constant stands second where the order is free, and each rule also counts for exchanged operands.
+
+`rules/write_rules.sh` runs this as a program. It sorts the rules by operation, puts equal questions together and writes `src/simpler_values.f90`, so the
+compiler has nested questions and no table to interpret. A rule that an earlier one always hides is an error. A new word such as `calm` stands in
+`words_of_rules.f90` with the function of `value_facts.f90` behind it. `test/simpler_values.f90` calculates expressions of all whole types with edge
+constants before and after the rules.
+
 ## Data
 
 All values stand in arrays by their number, `code_of(v)`, `type_of(v)`, `x_of(v)`, all blocks in arrays by theirs. The arrays are
 used again for the next procedure. An element of a growing array is never passed to a procedure that can grow it.
 
-## Threads
+## Processes
 
-`a2_output.f90` gives each procedure of a long program to the next of at most eight threads, with OpenMP. The variables of the passes are
-`threadprivate`. What the procedures share, such as the tables for inlining, is complete before the first thread starts. The texts follow each other
-in the order of the procedures, and labels count within a procedure (`5.2` is label 5 of the second one), so the output does not depend on the
-number of threads. A new variable of a module is either `threadprivate` or fixed before that.
-
-A compiler without OpenMP, such as F1, reads all of this as comments and uses one thread. gfortran on macOS reaches `threadprivate` variables by a call,
-which doubles the processor time there.
+`a2_output.f90` gives each procedure of a long program to the next of at most eight processes, which are copies of the first one (`workers.F90`). They
+begin with the tables that all procedures share and give back texts. These follow each other in the order of the procedures, and labels count within
+a procedure (`5.2` is label 5 of the second one), so the output does not depend on the number of processes. Module variables need no care. Threads
+would need each of them on its own, which took more than half of the processor time on macOS.
 
 ## Integers in registers
 

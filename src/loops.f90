@@ -2,16 +2,15 @@
 ! addresses need them.
 module loops
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_bytes, t_f32, o_load, type_is_real, t_i32, t_i64, t_u64, o_constant, o_address, o_procedure_address, o_local, &
-                o_parameter, o_add, o_subtract, o_and, o_divide, o_remainder, &
-                o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, &
+  use ir, only: type_bytes, t_f32, o_load, type_is_real, t_i32, t_i64, t_u64, o_constant, o_address, o_local, o_parameter, o_add, &
+                o_subtract, o_and, o_divide, o_remainder, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, &
                 o_convert, o_copy_memory, o_clear_memory, o_call, o_call_address, o_store, o_multiply
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, lanes_of, operand, &
-      operand_from, order, &
-                    order_count, block_count, first_of, end_kind, end_value, end_type, to_1, to_2, has_list, same_as, new_block, &
-                    new_operands, make_value, link_first, link_last, link_before, unlink, resolve, is_pure, is_constant, is_short, &
-                    grow, c_phi, e_jump, e_branch, m_pure, c_rare, index_of, c_pair, c_splat, c_quiet, c_wide_call, &
-                    wide_form, f_always
+                    operand_from, order, order_count, block_count, first_of, end_kind, end_value, end_type, to_1, to_2, &
+                    has_list, new_block, new_operands, make_value, link_first, link_last, link_before, unlink, resolve, is_pure, &
+                    is_constant, is_short, grow, c_phi, e_jump, e_branch, m_pure, c_rare, index_of, c_pair, c_splat, c_quiet, &
+                    c_wide_call, wide_form, f_always, replace, final_value
+  use operands, only: places_in, operand_at, put_operand
   use values, only: s_nothing, s_own, is_reached, fact_of, fact_object, fact_outside, fact_scope, scope_start, final_block, &
                     fact_base, fact_bytes, final_value
   use processor, only: has_avx2, is_arm64, inverts_divisors
@@ -40,7 +39,6 @@ module loops
   integer, allocatable :: parts(:)                   ! its blocks, the first one is its head
   integer, allocatable :: part_copy(:)               ! of a block of the loop in the present round
   integer :: part_count
-  !$omp threadprivate(front, outside, wide_of, widened, copy_of, later, is_number, parts, part_copy, part_count)
 
 contains
 
@@ -472,8 +470,7 @@ contains
       next = next_of(v)
       if (code_of(v) /= c_phi) exit
       w = copy_of(v)
-      same_as(v) = w
-      call unlink(v)
+      call replace(v, w)
       v = next
     end do
     if (to_1(last) == h) to_1(last) = to_2(last)
@@ -612,8 +609,7 @@ contains
     do while (v > 0)
       next = next_of(v)
       if (code_of(v) /= c_phi) exit
-      same_as(v) = copy_of(v)
-      call unlink(v)
+      call replace(v, (copy_of(v)))
       v = next
     end do
     if (to_1(h) == h) to_1(h) = to_2(h)
@@ -623,21 +619,13 @@ contains
 
   function copied(v, h) result(w)
     integer, intent(in) :: v, h
-    integer :: w, k, first, count, x, y
-    if (has_list(code_of(v))) then
-      count = y_of(v)
-      first = new_operands(count)
-      do k = 0, count - 1
-        operand(first + k) = in_round((operand(x_of(v) + k)), h)
-      end do
-      w = make_value(code_of(v), type_of(v), first, count, n_of(v))
-    else
-      x = in_round((x_of(v)), h)
-      y = in_round((y_of(v)), h)
-      w = make_value(code_of(v), type_of(v), x, y, n_of(v))
-    end if
-    x = in_round((z_of(v)), h)
-    z_of(w) = x
+    integer :: w, k, first
+    first = x_of(v)
+    if (has_list(code_of(v))) first = new_operands((y_of(v)))
+    w = make_value(code_of(v), type_of(v), first, y_of(v), n_of(v))
+    do k = 1, places_in(v)
+      call put_operand(w, k, in_round((operand_at(v, k)), h))
+    end do
     a_of(w) = a_of(v)
     fact_of(w) = fact_of(v)
   end function copied
@@ -669,7 +657,7 @@ contains
 
   subroutine move_out_of_loops(is_early)             ! in front of make_vectors. Its loads have no state_of, and c_quiet empties registers
     logical, intent(in) :: is_early
-    integer :: i, b, v, next, h, target
+    integer :: i, b, v, next, h, target, found
     logical :: is_load, stays
     do i = 1, reached_count
       b = sequence(i)
@@ -697,7 +685,9 @@ contains
               exit
             end if
             if (is_load) then                        ! no operation of the loop writes there, and a loop without rounds is no loop
-              if (is_in_loop((final_block((state_block(state_of(v))))), h)) exit
+              found = final_block((state_block(state_of(v))))
+              if (.not. is_reached(found)) exit      ! an empty block that is gone. It may have been one of the loop
+              if (is_in_loop(found, h)) exit
               if (b /= h) then
                 if (.not. can_always_be_loaded(v, (front(h)))) then
                   if (.not. is_reached_first(v, b, h)) exit
@@ -1031,8 +1021,7 @@ contains
     if (wide_of(i) > 0) then                         ! both types have the same bits
       w = final_value((wide_of(i)))
       if (block_of(w) == block_of(i)) then
-        same_as(v) = w
-        call unlink(v)
+        call replace(v, w)
         is_changed = .true.
         return
       end if
@@ -1064,8 +1053,7 @@ contains
     if (operand_from(first + 1) == front(h)) operand_from(first + 1) = operand_from(x_of(i) + 1)
     call link_first(h, w)
     wide_of(i) = w
-    same_as(v) = w
-    call unlink(v)
+    call replace(v, w)
     is_changed = .true.
   end subroutine widen
 
@@ -1106,8 +1094,7 @@ contains
       w = make_value(o_add, (type_of(v)), i, rest, 0_int64)
       call link_before(w, v)
     end if
-    same_as(v) = w
-    call unlink(v)
+    call replace(v, w)
     is_changed = .true.
   end subroutine widen_index
 

@@ -1,0 +1,8 @@
+name = "rules"
+version = "0.1.0"
+license = "MIT"
+description = "Rules of the optimiser as Fortran expressions, and the program that turns them into fortback's sources"
+
+[build]
+auto-executables = true
+auto-tests = true

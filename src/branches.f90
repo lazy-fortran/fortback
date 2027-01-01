@@ -4,10 +4,11 @@ module branches
   use ir, only: type_is_real, type_bytes, t_i32, t_i64, t_f32, t_f64, o_constant, o_load, o_store, o_add, o_local, &
                 o_parameter, o_divide, o_remainder, o_multiply, o_equal, o_not_equal, o_less, o_less_equal, &
                 o_greater, o_greater_equal
-  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, next_of, before_of, block_of, same_as, operand, &
-                    operand_from, first_of, last_of, end_kind, end_value, to_1, to_2, has_list, make_value, link_last, unlink, &
-                    is_pure, is_constant, grow, c_phi, c_bits, c_select, e_jump, e_branch, order, link_first, a_of, &
-                    index_of, scale_of, lanes_of, final_value, fact_of, link_before, new_operands
+  use values, only: code_of, type_of, x_of, y_of, z_of, n_of, next_of, before_of, block_of, operand, operand_from, first_of, &
+                    last_of, end_kind, end_value, to_1, to_2, make_value, link_last, unlink, is_pure, is_constant, c_phi, &
+                    c_bits, c_select, e_jump, e_branch, order, link_first, a_of, index_of, scale_of, lanes_of, final_value, &
+                    fact_of, link_before, new_operands, replace
+  use operands, only: count_uses
   use edges, only: sequence, reached_count, before_first, before_count, before, dominates, comes_before, replace_successor, &
                    add_from, add_edge, above
   use loops, only: is_in_used_object
@@ -18,7 +19,6 @@ module branches
 
   integer, allocatable :: uses(:)
   logical :: are_counted
-  !$omp threadprivate(uses, are_counted, store_of)
   integer, parameter :: most_moved = 4, most_chosen = 2, most_ways = 8, deepest_tree = 8
   integer :: store_of(most_ways)
 
@@ -133,36 +133,6 @@ contains
     call link_first(order(1), v)
   end function number
 
-  subroutine count_uses()
-    integer :: i, v, k
-    are_counted = .true.
-    call grow(uses, values_count + 1)
-    do i = 1, values_count
-      uses(i) = 0
-    end do
-    do i = 1, reached_count
-      v = first_of(sequence(i))
-      do while (v > 0)
-        if (has_list(code_of(v))) then
-          do k = x_of(v), x_of(v) + y_of(v) - 1
-            call count_use((operand(k)))
-          end do
-        else
-          call count_use((x_of(v)))
-          call count_use((y_of(v)))
-        end if
-        call count_use((z_of(v)))
-        v = next_of(v)
-      end do
-      call count_use((end_value(sequence(i))))
-    end do
-  end subroutine count_uses
-
-  subroutine count_use(v)
-    integer, intent(in) :: v
-    if (v > 0) uses(v) = uses(v) + 1
-  end subroutine count_use
-
   ! The block b only asks for a phi, which is a constant on some ways: these lead directly to where b goes then
   subroutine pass_known(b, is_changed)
     integer, intent(in) :: b
@@ -174,7 +144,8 @@ contains
     do k = before_first(b), before_first(b) + before_count(b) - 1
       if (dominates(b, before(k))) return            ! the first block of a loop
     end do
-    if (.not. are_counted) call count_uses()
+    if (.not. are_counted) call count_uses(uses)
+    are_counted = .true.
     if (uses(v) /= 1) return
     do k = x_of(v), x_of(v) + y_of(v) - 1
       if (.not. is_constant(operand(k))) cycle
@@ -339,8 +310,7 @@ contains
       if (y_of(v) > 2) then
         call take_way(v, b, first, second, behind, w)
       else
-        same_as(v) = w
-        call unlink(v)
+        call replace(v, w)
       end if
       v = next
     end do

@@ -3,18 +3,20 @@
 module temporaries
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: t_u64, o_call, o_local
-  use values, only: values_count, code_of, x_of, y_of, n_of, a_of, block_of, next_of, same_as, operand, first_of, variables, &
-                    frame_bytes, make_value, link_before, unlink, resolve, add_variable, is_constant, grow, returns_twice, &
-                    m_mark, m_complete_mark, m_take, m_release, m_pure
+  use values, only: values_count, code_of, x_of, y_of, n_of, a_of, block_of, next_of, operand, first_of, variables, frame_bytes, &
+                    make_value, link_before, unlink, add_variable, is_constant, grow, returns_twice, m_mark, m_complete_mark, &
+                    m_take, m_release, m_pure, replace
+  use operands, only: resolve_all
   use edges, only: sequence, reached_count, dominates, loop_head, find_loops
   implicit none
   private
   public :: place_temporaries
 
   integer(int64), parameter :: largest = 1024, largest_frame = 16384
-  integer, allocatable :: calls(:), position(:)      ! those with n > 0, and where they stand in their block
+  integer, allocatable :: calls(:)                   ! those with n > 0, in the order of their blocks
+  integer, allocatable :: position(:)                ! of a call in this list
+  integer, allocatable :: release_of(:), next_release(:)       ! for the call of a mark: where its releases stand in the list
   integer :: count
-  !$omp threadprivate(calls, position, count)
 
 contains
 
@@ -51,23 +53,35 @@ contains
   end subroutine place_temporaries
 
   subroutine find_calls()
-    integer :: i, v, at
+    integer :: i, v, at, mark
     count = 0
+    call resolve_all()
     call grow(position, values_count + 1)
     do i = 1, reached_count
-      at = 0
       v = first_of(sequence(i))
       do while (v > 0)
         if (code_of(v) == o_call .and. n_of(v) > 0 .and. n_of(v) /= m_pure) then
-          call resolve(v)
-          at = at + 1
-          position(v) = at
           count = count + 1
           call grow(calls, count)
+          position(v) = count
           calls(count) = v
         end if
         v = next_of(v)
       end do
+    end do
+    call grow(release_of, count)
+    call grow(next_release, count)
+    do i = 1, count
+      release_of(i) = 0
+    end do
+    do i = 1, count
+      v = calls(i)
+      if (n_of(v) /= m_release) cycle
+      mark = operand(x_of(v))
+      if (code_of(mark) /= o_call .or. n_of(mark) <= 0 .or. n_of(mark) == m_pure) cycle
+      at = position(mark)
+      next_release(i) = release_of(at)
+      release_of(at) = i
     end do
   end subroutine find_calls
 
@@ -87,10 +101,12 @@ contains
     integer :: i
     answer = .false.
     if (.not. is_behind(v, mark)) return
-    do i = 1, count
-      if (n_of(calls(i)) /= m_release .or. block_of(calls(i)) == 0) cycle
-      if (operand(x_of(calls(i))) /= mark) cycle
-      if (is_behind(v, (calls(i)))) return
+    i = release_of(position(mark))
+    do while (i > 0)
+      if (block_of(calls(i)) > 0) then
+        if (is_behind(v, (calls(i)))) return
+      end if
+      i = next_release(i)
     end do
     answer = .true.
   end function is_within
@@ -117,9 +133,10 @@ contains
     logical :: answer
     integer :: i
     answer = .false.
-    do i = 1, count
-      if (n_of(calls(i)) /= m_release .or. block_of(calls(i)) == 0) cycle
-      if (operand(x_of(calls(i))) == mark) answer = .true.
+    i = release_of(position(mark))
+    do while (i > 0)
+      if (block_of(calls(i)) > 0) answer = .true.
+      i = next_release(i)
     end do
   end function has_release
 
@@ -134,18 +151,18 @@ contains
     w = make_value(o_local, t_u64, 0, 0, offset)
     a_of(w) = variables
     call link_before(w, v)
-    same_as(v) = w
-    call unlink(v)
+    call replace(v, w)
   end subroutine place
 
   subroutine remove(mark)                            ! and what releases its memory
     integer, intent(in) :: mark
     integer :: i, v
     if (.not. has_release(mark)) return
-    do i = 1, count
+    i = release_of(position(mark))
+    do while (i > 0)
       v = calls(i)
-      if (n_of(v) /= m_release .or. block_of(v) == 0) cycle
-      if (operand(x_of(v)) == mark) call unlink(v)
+      if (block_of(v) > 0) call unlink(v)
+      i = next_release(i)
     end do
     y_of(mark) = 0
     call unlink(mark)

@@ -14,7 +14,6 @@ module wide_code
   integer, parameter :: scratch = 31, none = 16, in_memory = -1            ! in_memory: an operand at the present place
 
   integer :: long_now = 1                            ! 0: instructions for 16 bytes, which take less time on some processors
-  !$omp threadprivate(long_now)
 
 contains
 

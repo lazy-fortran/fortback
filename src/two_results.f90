@@ -2,12 +2,12 @@
 ! takes a branch to one of the two calculations, because a processor that guesses the way does not wait for the choice.
 module two_results
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_is_real, t_i32, t_f64, o_constant, o_and, o_xor, o_negate, o_equal, o_not_equal, o_greater_equal
-  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, lanes_of, index_of, block_of, next_of, &
-                    before_of, first_of, end_kind, end_value, end_type, to_1, to_2, order, order_count, operand, operand_from, &
-                    has_list, make_value, new_block, new_operands, link_first, link_last, link_before, unlink, &
-                    resolve, final_value, is_pure, is_constant, grow, &
-                    c_phi, c_bits, c_rare, rare_used, e_none, e_jump, e_branch, e_switch
+  use ir, only: t_i32, t_f64, o_constant, o_and, o_xor, o_negate, o_equal, o_not_equal, o_greater_equal
+  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, lanes_of, block_of, next_of, before_of, &
+                    first_of, end_kind, end_value, end_type, to_1, to_2, order, order_count, operand, operand_from, make_value, &
+                    new_block, new_operands, link_first, link_last, link_before, unlink, final_value, is_pure, is_constant, grow, &
+                    c_phi, c_bits, c_rare, rare_used, e_jump, e_branch
+  use operands, only: resolve_all, count_uses
   use edges, only: sequence, reached_count, successors, successor, rename_before, find_blocks_before, find_dominators
   implicit none
   private
@@ -19,7 +19,6 @@ module two_results
   integer, allocatable :: belongs_to(:)              ! 1 or 2: only the first or the second result needs it, -1: both
   integer :: condition, one, other                   ! of the choice in question: one if the condition is not 0
   integer :: between(5)                              ! what v = x ^ ((x ^ y) & -condition) makes of them
-  !$omp threadprivate(choices, choice_count, uses, taken, belongs_to, condition, one, other, between)
 
 contains
 
@@ -43,7 +42,7 @@ contains
       end do
     end do
     if (choice_count == 0) return
-    call count_uses()
+    call open_counts()
     do i = choice_count, 1, -1                       ! from the last, so that the blocks of the others stay
       call part((choices(i)), is_changed)
     end do
@@ -54,7 +53,7 @@ contains
   subroutine repeat_conditions()
     integer :: i, v, w, c
     if (.not. rare_used) return
-    call count_uses()
+    call open_counts()
     do i = 1, reached_count
       v = first_of(sequence(i))
       do while (v > 0)
@@ -115,39 +114,16 @@ contains
     is_found = .true.
   end subroutine match_in_order
 
-  subroutine count_uses()
-    integer :: i, v, k
-    call grow(uses, values_count + 1)
+  subroutine open_counts()
+    integer :: i
+    call resolve_all()
+    call count_uses(uses)
     call grow(belongs_to, values_count + 1)
     call grow(taken, values_count + 1)
     do i = 1, values_count
-      uses(i) = 0
       belongs_to(i) = 0
     end do
-    do i = 1, reached_count
-      v = first_of(sequence(i))
-      do while (v > 0)
-        call resolve(v)
-        if (has_list(code_of(v))) then
-          do k = x_of(v), x_of(v) + y_of(v) - 1
-            call count_use((final_value(operand(k))))
-          end do
-        else
-          call count_use((x_of(v)))
-          call count_use((y_of(v)))
-          call count_use((index_of(v)))
-        end if
-        call count_use((z_of(v)))
-        v = next_of(v)
-      end do
-      if (end_value(sequence(i)) > 0) call count_use((final_value(end_value(sequence(i)))))
-    end do
-  end subroutine count_uses
-
-  subroutine count_use(v)
-    integer, intent(in) :: v
-    if (v > 0) uses(v) = uses(v) + 1
-  end subroutine count_use
+  end subroutine open_counts
 
   subroutine part(v, is_changed)
     integer, intent(in) :: v

@@ -6,11 +6,11 @@ module flat_loops
                 o_add, o_subtract, o_multiply, o_shift_left, o_convert, o_divide, o_remainder, o_square_root
   use values, only: code_of, type_of, x_of, y_of, z_of, n_of, index_of, scale_of, a_of, lanes_of, block_of, next_of, first_of, &
                     end_kind, end_value, to_1, to_2, operand, operand_from, make_value, link_last, link_before, unlink, &
-                    final_value, is_pure, is_constant, has_list, same_as, c_phi, c_select, e_none, e_jump, e_branch
+                    final_value, is_pure, is_constant, has_list, same_as, c_phi, c_select, e_none, e_jump, e_branch, pass_uses
   use edges, only: sequence, reached_count, loop_head, position, before_first, before_count, before, rename_before
   use processor, only: is_arm64
   use loops, only: can_always_be_loaded
-  use simplify, only: is_truth
+  use value_facts, only: is_truth_within
   implicit none
   private
   public :: flatten, put_branches_back
@@ -23,8 +23,6 @@ module flat_loops
   integer :: phis, phi_list(most_choices)
   integer :: choices, choice_list(most_choices)      ! all new values
   integer :: stores, store_list(most_choices), store_block(most_choices)       ! not in every round
-  !$omp threadprivate(blocks, block_list, kind_of, value_of, first_way, second_way, count, value_list, stood_in)
-  !$omp threadprivate(had_x, had_y, had_z, had_code, had_a, phis, phi_list, choices, choice_list, stores, store_list, store_block)
 
 contains
 
@@ -202,12 +200,12 @@ contains
   subroutine join_truths(v)                          ! a choice of truths as z .and. x or z .or. y, which lanes know
     integer, intent(in) :: v
     integer :: w
-    if (.not. is_truth((z_of(v)), 2)) return
-    if (is_constant(y_of(v)) .and. is_truth((x_of(v)), 2)) then
+    if (.not. is_truth_within((z_of(v)), 2)) return
+    if (is_constant(y_of(v)) .and. is_truth_within((x_of(v)), 2)) then
       if (n_of(y_of(v)) /= 0) return
       code_of(v) = o_and
       w = x_of(v)
-    else if (is_constant(x_of(v)) .and. is_truth((y_of(v)), 2)) then
+    else if (is_constant(x_of(v)) .and. is_truth_within((y_of(v)), 2)) then
       if (n_of(x_of(v)) /= 1) return
       code_of(v) = o_or
       w = y_of(v)
@@ -474,7 +472,7 @@ contains
           w = value_list(k)
           if (code_of(w) /= code_of(v) .or. x_of(w) /= x_of(v) .or. y_of(w) /= y_of(v) .or. n_of(w) /= n_of(v)) cycle
           if (type_of(w) /= type_of(v) .or. a_of(w) /= a_of(v) .or. same_as(w) > 0) cycle
-          same_as(v) = w
+          call pass_uses(v, w)
           if (stood_in(i) /= block_list(blocks)) call unlink(v)
           exit
         end do

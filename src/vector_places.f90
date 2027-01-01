@@ -14,7 +14,6 @@ module vector_places
   integer, parameter :: most_checks = 6
   integer :: checks, check_store(most_checks), check_other(most_checks)
   logical :: is_strict(most_checks)                  ! the other place can be neither shortly in front nor behind
-  !$omp threadprivate(checks, check_store, check_other, is_strict)
 
 contains
 

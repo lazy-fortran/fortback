@@ -1,0 +1,335 @@
+! What the rules of simpler_values.f90 and other passes ask about values and numbers, and how rules make new values.
+module value_facts
+  use, intrinsic :: iso_fortran_env, only: int64
+  use ir, only: type_bytes, type_is_real, type_is_signed, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_f32, &
+                o_constant, o_divide, o_address, o_local, o_parameter, o_load, o_add, o_multiply, o_and, o_or, o_xor, &
+                o_shift_right, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert
+  use values, only: code_of, type_of, x_of, y_of, z_of, n_of, a_of, make_value, link_before, is_constant, is_short, &
+                    only_variable_at, lanes_of, c_select
+  use processor, only: inverts_divisors
+  use real_arithmetic, only: calculate_real, inverse_power_of_2
+  implicit none
+  private
+  public :: new_value, new_number, moved_place
+  public :: type_is_whole, type_is_long, same_register, unsigned, bits_of, one_of
+  public :: is_calm, canonical, has_one_bit, power_for, divides_quickly, factor_for, has_inverse, inverse_of
+  public :: is_comparison, opposite, mirrored, holds_for_equal, is_truth, is_truth_within, never_negative, covers, is_place
+
+  integer(int64), parameter :: calm = 1099511627776_int64        ! products and sums of smaller numbers stay in 64 bits
+  integer(int64), parameter :: farthest = 1073741824_int64       ! distance in an address
+
+contains
+
+  ! ------ New values in front of place
+
+  function new_value(code, type, x, y, z, a, place) result(v)
+    integer, intent(in) :: code, type, x, y, z, a, place
+    integer :: v
+    v = make_value(code, type, x, y, 0_int64)
+    z_of(v) = z
+    a_of(v) = a
+    call link_before(v, place)
+  end function new_value
+
+  function new_number(type, n, place) result(v)
+    integer, intent(in) :: type, place
+    integer(int64), intent(in) :: n
+    integer :: v
+    v = make_value(o_constant, type, 0, 0, n)
+    call link_before(v, place)
+  end function new_number
+
+  function moved_place(x, distance, place) result(v) ! the address x of a variable or parameter, or one so many bytes behind it
+    integer, intent(in) :: x, place
+    integer(int64), intent(in) :: distance
+    integer :: v, a
+    a = a_of(x)
+    if (code_of(x) == o_local .and. a == 0) a = only_variable_at(n_of(x) + distance)
+    v = new_value((code_of(x)), (type_of(x)), 0, 0, 0, a, place)
+    n_of(v) = n_of(x) + distance
+  end function moved_place
+
+  function is_place(x, distance) result(answer)
+    integer, intent(in) :: x
+    integer(int64), intent(in) :: distance
+    logical :: answer
+    answer = code_of(x) == o_local .or. code_of(x) == o_address .or. code_of(x) == o_parameter
+    if (answer) answer = is_calm(distance) .and. abs(n_of(x) + distance) <= farthest
+  end function is_place
+
+  ! ------ Types
+
+  function type_is_whole(type) result(answer)
+    integer, intent(in) :: type
+    logical :: answer
+    answer = .not. type_is_real(type)
+  end function type_is_whole
+
+  function type_is_long(type) result(answer)
+    integer, intent(in) :: type
+    logical :: answer
+    answer = type_bytes(type) == 8 .and. .not. type_is_real(type)
+  end function type_is_long
+
+  function same_register(from, to) result(answer)    ! a register holds numbers of both types in the same way
+    integer, intent(in) :: from, to
+    logical :: answer
+    answer = from == to
+    if (answer .or. type_is_real(from) .or. type_is_real(to)) return
+    if (type_bytes(to) == 4) answer = type_bytes(from) <= 4
+    if (type_bytes(to) == 8) answer = type_bytes(from) == 8
+  end function same_register
+
+  function unsigned(type) result(other)
+    integer, intent(in) :: type
+    integer :: other
+    other = t_u32
+    if (type_bytes(type) == 8) other = t_u64
+  end function unsigned
+
+  function bits_of(type) result(count)
+    integer, intent(in) :: type
+    integer(int64) :: count
+    count = 8*type_bytes(type)
+  end function bits_of
+
+  function one_of(type) result(bits)
+    integer, intent(in) :: type
+    integer(int64) :: bits
+    bits = 1
+    if (type == t_f32) then
+      bits = 1065353216
+    else if (type_is_real(type)) then
+      bits = ishft(1023_int64, 52)
+    end if
+  end function one_of
+
+  ! ------ Numbers
+
+  function is_calm(n) result(answer)
+    integer(int64), intent(in) :: n
+    logical :: answer
+    answer = n > -calm .and. n < calm
+  end function is_calm
+
+  ! The bits that a register holds for the number n of this type
+  function canonical(type, n) result(c)
+    integer, intent(in) :: type
+    integer(int64), intent(in) :: n
+    integer(int64) :: c
+    c = n
+    select case (type)
+    case (t_i8)
+      c = iand(n, 255_int64)
+      if (c > 127) c = c - 256
+    case (t_u8)
+      c = iand(n, 255_int64)
+    case (t_i16)
+      c = iand(n, 65535_int64)
+      if (c > 32767) c = c - 65536
+    case (t_u16)
+      c = iand(n, 65535_int64)
+    case (t_i32, t_u32)                              ! also those without sign: only 32 bits count
+      c = iand(n, 4294967295_int64)
+      if (c > 2147483647_int64) c = c - 4294967296_int64
+    end select
+  end function canonical
+
+  function power_for(n) result(p)                    ! the smallest one with n <= 2**p
+    integer(int64), intent(in) :: n
+    integer(int64) :: p
+    p = 0
+    do while (p < 62 .and. ishft(1_int64, int(p)) < n)
+      p = p + 1
+    end do
+  end function power_for
+
+  function has_one_bit(n, type) result(answer)       ! n = 2**p for 0 < p, and this type holds 2*n
+    integer(int64), intent(in) :: n
+    integer, intent(in) :: type
+    logical :: answer
+    answer = .false.
+    if (n < 2 .or. .not. is_calm(n)) return
+    answer = iand(n, n - 1) == 0 .and. power_for(n) < bits_of(type) - 1
+  end function has_one_bit
+
+  function divides_quickly(n, type) result(answer)   ! x/n needs no division
+    integer(int64), intent(in) :: n
+    integer, intent(in) :: type
+    logical :: answer
+    answer = n > 1 .and. type == t_i32 .and. is_short(n)
+    if (.not. answer .and. type_bytes(type) >= 4) answer = has_one_bit(n, type)
+  end function divides_quickly
+
+  function factor_for(n) result(factor)              ! instead of a division by n, see rules_of_values.f90
+    integer(int64), intent(in) :: n
+    integer(int64) :: factor
+    factor = ishft(1_int64, 31 + int(power_for(n)))/n + 1
+  end function factor_for
+
+  function has_inverse(n, type) result(answer)       ! x/n = x*(1/n), n given by its bits
+    integer(int64), intent(in) :: n
+    integer, intent(in) :: type
+    logical :: answer
+    integer(int64) :: bits
+    call find_inverse(n, type, bits, answer)
+  end function has_inverse
+
+  function inverse_of(n, type) result(bits)
+    integer(int64), intent(in) :: n
+    integer, intent(in) :: type
+    integer(int64) :: bits
+    logical :: is_known
+    call find_inverse(n, type, bits, is_known)
+  end function inverse_of
+
+  subroutine find_inverse(n, type, bits, is_known)
+    integer(int64), intent(in) :: n
+    integer, intent(in) :: type
+    integer(int64), intent(out) :: bits
+    logical, intent(out) :: is_known
+    call inverse_power_of_2(type, n, bits, is_known)
+    if (.not. is_known .and. inverts_divisors) call calculate_real(o_divide, type, one_of(type), n, bits, is_known)
+  end subroutine find_inverse
+
+  ! ------ Comparisons
+
+  function is_comparison(code) result(answer)
+    integer, intent(in) :: code
+    logical :: answer
+    answer = code >= o_equal .and. code <= o_greater_equal
+  end function is_comparison
+
+  function holds_for_equal(code) result(n)
+    integer, intent(in) :: code
+    integer(int64) :: n
+    n = 0
+    if (code == o_equal .or. code == o_less_equal .or. code == o_greater_equal) n = 1
+  end function holds_for_equal
+
+  function mirrored(code) result(other)              ! for operands in the other order
+    integer, intent(in) :: code
+    integer :: other
+    other = code
+    if (code == o_less) other = o_greater
+    if (code == o_less_equal) other = o_greater_equal
+    if (code == o_greater) other = o_less
+    if (code == o_greater_equal) other = o_less_equal
+  end function mirrored
+
+  function opposite(code) result(other)
+    integer, intent(in) :: code
+    integer :: other
+    select case (code)
+    case (o_equal)
+      other = o_not_equal
+    case (o_not_equal)
+      other = o_equal
+    case (o_less)
+      other = o_greater_equal
+    case (o_less_equal)
+      other = o_greater
+    case (o_greater)
+      other = o_less_equal
+    case default
+      other = o_less
+    end select
+  end function opposite
+
+  ! ------ Values
+
+  recursive function is_truth_within(v, depth) result(answer)         ! 0 or 1
+    integer, intent(in) :: v, depth
+    logical :: answer
+    integer :: code
+    code = code_of(v)
+    answer = is_comparison(code) .and. lanes_of(v) == 0
+    if (answer .or. depth == 0) return
+    if (is_constant(v)) answer = .not. type_is_real(type_of(v)) .and. (n_of(v) == 0 .or. n_of(v) == 1)
+    if (code /= o_and .and. code /= o_or .and. code /= o_xor .and. code /= c_select) return
+    answer = is_truth_within(x_of(v), depth - 1)
+    if (answer) answer = is_truth_within(y_of(v), depth - 1)
+  end function is_truth_within
+
+  function is_truth(v, type) result(answer)          ! with the width of this type
+    integer, intent(in) :: v, type
+    logical :: answer
+    answer = type_of(v) == type .or. is_constant(v)
+    if (answer) answer = is_truth_within(v, 2)
+  end function is_truth
+
+  ! So many of the lowest binary digits can differ from 0
+  recursive function digits_of(v, depth) result(count)
+    integer, intent(in) :: v, depth
+    integer :: count, all_digits, x, y
+    integer(int64) :: n
+    all_digits = 32
+    if (type_bytes(type_of(v)) == 8) all_digits = 64
+    count = all_digits
+    if (type_is_real(type_of(v)) .or. depth == 0) return
+    select case (code_of(v))
+    case (o_constant)
+      n = n_of(v)
+      if (n < 0) return
+      count = 0
+      do while (n > 0)
+        n = n/2
+        count = count + 1
+      end do
+    case (o_and)
+      x = digits_of(x_of(v), depth - 1)
+      y = digits_of(y_of(v), depth - 1)
+      count = min(x, y)
+    case (o_or, o_xor)
+      x = digits_of(x_of(v), depth - 1)
+      y = digits_of(y_of(v), depth - 1)
+      count = max(x, y)
+    case (o_add)
+      x = digits_of(x_of(v), depth - 1)
+      y = digits_of(y_of(v), depth - 1)
+      count = min(max(x, y) + 1, all_digits)
+    case (o_multiply)
+      x = digits_of(x_of(v), depth - 1)
+      y = digits_of(y_of(v), depth - 1)
+      count = min(x + y, all_digits)
+    case (o_shift_right)
+      if (.not. is_constant(y_of(v))) return
+      if (n_of(y_of(v)) < 0 .or. n_of(y_of(v)) >= all_digits .or. type_bytes(type_of(v)) < 4) return
+      x = digits_of(x_of(v), depth - 1)
+      if (type_is_signed(type_of(v)) .and. x == all_digits) return
+      count = max(x - int(n_of(y_of(v))), 0)
+    case (o_load)
+      if (type_of(v) == t_u8) count = 8
+      if (type_of(v) == t_u16) count = 16
+    case (o_convert)
+      if (type_is_real(a_of(v)) .or. type_bytes(type_of(v)) < 4) return
+      x = digits_of(x_of(v), depth - 1)
+      if (type_is_signed(a_of(v)) .and. x >= 8*type_bytes(a_of(v))) return
+      if (type_bytes(a_of(v)) < 4) return
+      count = min(x, all_digits)
+    end select
+    if (is_comparison(code_of(v))) count = 1
+  end function digits_of
+
+  function never_negative(x, type) result(answer)    ! as a number of this type
+    integer, intent(in) :: x, type
+    logical :: answer
+    answer = .not. type_is_signed(type)
+    if (.not. answer) answer = digits_of(x, 4) < 8*type_bytes(type)
+  end function never_negative
+
+  function covers(mask, x) result(answer)            ! x has no other bits than the mask
+    integer(int64), intent(in) :: mask
+    integer, intent(in) :: x
+    logical :: answer
+    integer(int64) :: all
+    integer :: digits
+    answer = mask == -1
+    if (answer) return
+    digits = digits_of(x, 4)
+    if (digits > 62) return
+    all = ishft(1_int64, digits) - 1
+    answer = iand(mask, all) == all
+  end function covers
+
+end module value_facts

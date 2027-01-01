@@ -1,20 +1,18 @@
 ! What a load finds: which writing operations came before it, and which of them cannot have changed its place.
 module memory
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_bytes, o_load, o_store, o_call, o_call_address, o_copy_memory, o_clear_memory, o_local, &
-                o_parameter, o_address, &
-                o_constant, o_add, t_u64, t_f32, t_f64
+  use ir, only: type_bytes, o_load, o_store, o_call, o_call_address, o_copy_memory, o_clear_memory, o_local, o_address, &
+                o_constant, o_add, t_f32, t_f64
   use values, only: block_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, block_of, next_of, first_of, final_value, &
                     has_effect, is_constant, is_reached, unlink, grow, fact_of, fact_scope, fact_object, fact_outside, &
-                    values_count, has_list, operand, fact_base, &
-                    scope_start, lanes_of, &
-                    final_block, s_own
+                    values_count, scope_start, lanes_of, final_block, s_own
   use fixed_data, only: is_fixed
-  use edges, only: sequence, reached_count, above, dominates, before_first, before_count, before
+  use edges, only: sequence, reached_count, above, dominates, before_first, before_count, before, is_open
   implicit none
   private
   public :: remove_overwritten, never_changes
-  public :: is_private, is_call
+  public :: is_call
+  public :: has_stopped
   public :: open_memory, start_state, note_effect, leave_state, state, state_before, made_by, state_block, passes, are_apart, &
             is_named, are_distinct
 
@@ -30,16 +28,8 @@ module memory
   integer, allocatable :: list(:), waiting(:), stamp(:)
   integer :: listed
   integer, parameter :: longest = 100
-
-  ! An argument belongs to this procedure alone while it runs, which Fortran guarantees if it is no target. As long as its
-  ! address goes nowhere else, no call changes it
-  integer, allocatable :: root(:)                    ! of an address: parameter that it comes from, 0: none
-  integer :: rooted                                  ! values with a root, not those made later
-  integer, allocatable :: is_given(:)                ! of each parameter: 1 if its address goes elsewhere
-  logical :: all_given                               ! others reach the parameters themselves
-  !$omp threadprivate(states, state, made_by, state_before, state_block, state_at_end, list_first, list_count, list, waiting)
-  !$omp threadprivate(stamp, listed, root, rooted, is_given, all_given)
-  integer, parameter :: most_parameters = 60
+  integer, allocatable :: has_met(:)                 ! 1: this operation has stopped a load that comes before it
+  integer :: marked                                  ! values with such a mark, not those made later
 
 contains
 
@@ -47,6 +37,11 @@ contains
     integer :: b
     states = 0
     listed = 0
+    marked = values_count
+    call grow(has_met, marked + 1)
+    do b = 1, marked
+      has_met(b) = 0
+    end do
     call grow(state_at_end, block_count + 1)
     call grow(list_first, block_count + 1)
     call grow(list_count, block_count + 1)
@@ -56,94 +51,14 @@ contains
       list_count(b) = -2
       stamp(b) = 0
     end do
-    call find_given()
   end subroutine open_memory
 
-  subroutine find_given()
-    integer :: i, k, v, r
-    call grow(root, values_count + 1)
-    rooted = values_count
-    call grow(is_given, most_parameters + 1)
-    do i = 1, values_count
-      root(i) = 0
-    end do
-    do i = 1, most_parameters
-      is_given(i) = 0
-    end do
-    all_given = .false.
-    do i = 1, reached_count                          ! a phi in front of its operands has no root, and they count as given
-      v = first_of(sequence(i))
-      do while (v > 0)
-        r = 0
-        if (type_of(v) == t_u64) then
-          if (code_of(v) == o_load) then
-            k = final_value(x_of(v))
-            r = root(k)
-            if (code_of(k) == o_parameter .and. a_of(k) < most_parameters) r = a_of(k) + 1
-          else if (code_of(v) == o_add) then
-            r = max(root_of(x_of(v)), root_of(y_of(v)))
-          end if
-        end if
-        root(v) = r
-        v = next_of(v)
-      end do
-    end do
-    do i = 1, reached_count
-      v = first_of(sequence(i))
-      do while (v > 0)
-        if (has_list(code_of(v))) then
-          do k = x_of(v), x_of(v) + y_of(v) - 1
-            call give((operand(k)))
-          end do
-        else if (code_of(v) /= o_copy_memory .and. code_of(v) /= o_clear_memory) then
-          if (code_of(v) /= o_load .and. code_of(v) /= o_store .and. root(v) == 0) call give((x_of(v)))
-          if (root(v) == 0) call give((y_of(v)))
-          if (code_of(v) == o_store) call give_parameter((x_of(v)))
-        end if
-        call give((z_of(v)))
-        v = next_of(v)
-      end do
-    end do
-  end subroutine find_given
-
-  function root_of(x) result(r)
-    integer, intent(in) :: x
-    integer :: r, w
-    r = 0
-    if (x == 0) return
-    w = final_value(x)
-    if (w <= rooted) r = root(w)
-  end function root_of
-
-  subroutine give(x)
-    integer, intent(in) :: x
-    if (x == 0) return
-    if (root_of(x) > 0) is_given(root_of(x)) = 1
-    call give_parameter(x)
-  end subroutine give
-
-  subroutine give_parameter(x)
-    integer, intent(in) :: x
-    if (x == 0) return
-    if (code_of(final_value(x)) == o_parameter) all_given = .true.
-  end subroutine give_parameter
-
-  function is_private(v) result(answer)              ! what this load or store finds is out of reach for calls
+  function has_stopped(v) result(answer)             ! in this round, with the address that v had then
     integer, intent(in) :: v
     logical :: answer
-    integer :: f, r
-    answer = .false.
-    if (all_given) return
-    f = fact_of(v)
-    do while (f > 0)
-      if (fact_scope(f) == s_own .and. fact_base(f) > 0 .and. fact_object(f) > 0 .and. iand(fact_object(f), 3) /= 2) then
-        r = root_of((fact_base(f)))
-        if (r > 0) answer = is_given(r) == 0
-        return
-      end if
-      f = fact_outside(f)
-    end do
-  end function is_private
+    answer = v > marked
+    if (.not. answer) answer = has_met(v) == 1
+  end function has_stopped
 
   subroutine new_state(b, by)
     integer, intent(in) :: b, by
@@ -218,8 +133,13 @@ contains
     do k = list_first(b), list_first(b) + list_count(b) - 1
       c = list(k)
       if (are_apart(c, v, above(b))) cycle
-      if (.not. is_call(code_of(c))) return
-      if (.not. is_fixed_object(v, s)) return
+      if (is_call(code_of(c))) then
+        if (is_fixed_object(v, s)) cycle
+      end if
+      if (dominates(b, block_of(c))) then
+        if (c <= marked) has_met(c) = 1
+      end if
+      return
     end do
     answer = .true.
   end function passes
@@ -291,6 +211,7 @@ contains
       count = count - 1
       do k = before_first(p), before_first(p) + before_count(p) - 1
         if (stamp(before(k)) == b) cycle
+        if (.not. is_open((before(k)), p)) cycle
         stamp(before(k)) = b
         count = count + 1
         waiting(count) = before(k)
@@ -319,10 +240,8 @@ contains
     logical :: answer
     integer :: x, y
     integer(int64) :: first, second, bytes
-    if (is_call(code_of(c))) then
-      answer = is_private(v)
-      return
-    end if
+    answer = .false.
+    if (is_call(code_of(c))) return                  ! not even an argument is safe: another thread can have waited for the call
     answer = are_distinct((fact_of(c)), (fact_of(v)), from)
     if (answer) return
     if (code_of(v) == o_load) answer = never_changes(v)
