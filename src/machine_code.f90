@@ -18,7 +18,7 @@ module machine_code
     stands_in_slot, list_moves, next_move, drop_move, move_to, move_from, move_value, move_class, way_none, way_ring, way_made
   use registers, only: register_of, slot_of, slots, has_wide_slots, is_folded, is_made_again, needs_place, is_used, &
                        enter_block, leave_block, &
-                       list_stays, stay_now, stay_web, stay_register
+                       list_stays, stay_now, stay_register, loads_at, stores_at
   use edges, only: successors, successor, loop_depth, loop_head
   use a2_lines, only: a2_text, line, put_label, labels, write_address, makes_object, open_aside, close_aside, put_asides
   use instructions, only: vex, m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
@@ -35,26 +35,30 @@ module machine_code
 
   integer, parameter :: rax = 0, rcx = 1, rdx = 2, rbx = 3, rsp = 4, rbp = 5, rsi = 6, rdi = 7, r8 = 8, r15 = 15
   integer, parameter :: xmm0 = 16, xmm1 = 17
-  integer(int64) :: frame                            ! bytes below r15 for variables, behind them the slots
+  ! Below r15: the place of the parameters, rbx and rbp if they are used, the slots, then the variables. So the bytes for the
+  ! distance to a slot are few
+  integer(int64) :: frame                            ! bytes of all this
+  integer(int64) :: first_bytes                      ! in front of the slots
   integer :: block_labels                            ! label of block b: block_labels + b
   integer, allocatable :: begins_wide(:)             ! 1: the upper halves of the registers are in use where the block begins
   integer :: numbers                                 ! real constants that stand behind the procedure
   integer(int64), allocatable :: number_of(:)
   integer, allocatable :: number_bytes_of(:), number_label(:)
-  !$omp threadprivate(frame, block_labels, begins_wide, numbers, number_of, number_bytes_of, number_label)
+  !$omp threadprivate(frame, first_bytes, block_labels, begins_wide, numbers, number_of, number_bytes_of, number_label)
 
 contains
 
   subroutine write_machine_code(table)
     type(name_table), intent(in) :: table
-    integer(int64) :: bytes
     integer :: i, b, v, last
-    frame = 0                                        ! no memory if all variables have become values
-    if (needs_frame()) frame = iand(frame_bytes + 7, -8_int64)
-    if (has_wide_slots) frame = iand(frame + 8 + 31, -32_int64)
-    bytes = frame + 8*slots
-    if (is_used(rbx)) bytes = bytes + 8
-    if (is_used(rbp)) bytes = bytes + 8
+    first_bytes = 0
+    if (is_used(rbx)) first_bytes = first_bytes + 8
+    if (is_used(rbp)) first_bytes = first_bytes + 8
+    if (has_wide_slots) first_bytes = 32
+    frame = first_bytes + 8*slots
+    if (needs_frame()) frame = frame + frame_bytes   ! no memory if all variables have become values
+    frame = iand(frame + 15, -16_int64)
+    if (has_wide_slots) frame = iand(frame + 31, -32_int64)
     call line('push t7')
     if (has_wide_slots) then                         ! r15 = a multiple of 32. Below it stands the place of the parameters
       call two(0, 1, 139, rax, rsp)
@@ -65,9 +69,8 @@ contains
     else
       call line('stack_to t7')
     end if
-    if (bytes > 0) call with_number(0, 1, 5, rsp, bytes)
-    if (is_used(rbx)) call with_memory(0, 1, 137, rbx, r15, -(frame + 8*slots + 8))
-    if (is_used(rbp)) call with_memory(0, 1, 137, rbp, r15, -bytes)
+    if (frame > 0) call with_number(0, 1, 5, rsp, frame)
+    call move_kept(137)
     numbers = 0
     block_labels = labels
     labels = labels + block_count
@@ -104,6 +107,18 @@ contains
       call end_line()
     end do
   end subroutine write_machine_code
+
+  subroutine move_kept(code)                         ! rbx and rbp. 137: into the frame, 139: back
+    integer, intent(in) :: code
+    integer(int64) :: place
+    place = -8
+    if (has_wide_slots) place = -16
+    if (is_used(rbx)) then
+      call with_memory(0, 1, code, rbx, r15, place)
+      place = place - 8
+    end if
+    if (is_used(rbp)) call with_memory(0, 1, code, rbp, r15, place)
+  end subroutine move_kept
 
   ! The place in order of the block that jumps back to the block at place i, if only blocks of this loop stand between them, or 0
   function end_of_loop(i) result(last)
@@ -254,7 +269,7 @@ contains
   function slot_place(s) result(distance)
     integer, intent(in) :: s
     integer(int64) :: distance
-    distance = -(frame + 8*s)
+    distance = -(first_bytes + 8*s)
   end function slot_place
 
   subroutine copy(to, from, class)
@@ -708,10 +723,18 @@ contains
   subroutine find_memory(v, table)                   ! of a load or store. Spare: rcx and rdx
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
-    integer :: x, base, second
+    integer :: x, base, second, other
     integer(int64) :: distance
     x = x_of(v)
     distance = n_of(v)
+    other = rdx
+    if (index_of(v) > 0 .and. is_used(rdx)) then     ! rcx has to do
+      other = rcx
+      if (is_absent((index_of(v))) .and. is_absent(x)) then
+        call add_up_address(v, table)
+        return
+      end if
+    end if
     if (code_of(x) == o_local .or. code_of(x) == o_parameter) then
       base = base_of(x, rcx)
       distance = distance + frame_place(x)
@@ -719,12 +742,51 @@ contains
       base = fetch(x, rcx, table)
     end if
     second = -1
-    if (index_of(v) > 0) second = fetch((index_of(v)), rdx, table)
+    if (index_of(v) > 0) second = fetch((index_of(v)), other, table)
     m_base = base
     m_index = second
     m_scale = scale_of(v)
     m_distance = distance
   end subroutine find_memory
+
+  function is_absent(v) result(answer)               ! v comes into a register only for its use
+    integer, intent(in) :: v
+    logical :: answer
+    if (code_of(v) == o_local .or. code_of(v) == o_parameter) then
+      answer = code_of(v) == o_parameter .and. has_wide_slots
+    else
+      answer = is_made_again(v)
+      if (.not. answer) answer = register_of(v) < 0
+    end if
+  end function is_absent
+
+  subroutine add_up_address(v, table)                ! base and index in rcx. rdx has a value, which waits on the stack
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: x, r
+    integer(int64) :: distance
+    x = x_of(v)
+    distance = n_of(v)
+    r = fetch((index_of(v)), rcx, table)
+    if (scale_of(v) > 1) call shift(1, 4, rcx, int(power_of(int(scale_of(v), int64)), int64))
+    if (stands_in_slot(x)) then
+      call with_memory(0, 1, 3, rcx, r15, slot_place(slot_of(x)))
+    else
+      call line('52')                                ! push rdx
+      if (code_of(x) == o_parameter) then
+        r = base_of(x, rdx)
+        distance = distance + frame_place(x)
+      else
+        r = fetch(x, rdx, table)
+      end if
+      call two(0, 1, 3, rcx, rdx)
+      call line('5a')                                ! pop rdx
+    end if
+    m_base = rcx
+    m_index = -1
+    m_scale = 1
+    m_distance = distance
+  end subroutine add_up_address
 
   subroutine load_from(type, r)                      ! the present place
     integer, intent(in) :: type, r
@@ -1002,6 +1064,7 @@ contains
     d = home(v)
     x = fetch((x_of(v)), spare_of((x_of(v))), table)
     if (code_of(v) == o_square_root) then
+      call set_first(d, x)                           ! otherwise it would wait for the old value of d
       call two(letter(type), 0, 3921, d, x)
     else if (type_is_real(type)) then                ! the sign bit changes
       if (type == t_f32) call set_number(rax, 2147483648_int64, 0)
@@ -1368,6 +1431,7 @@ contains
     d = home(v)
     x = fetch((x_of(v)), spare_of((x_of(v))), table)
     if (type_is_real(from) .and. type_is_real(to)) then
+      call set_first(d, x)
       call two(letter(from), 0, 3930, d, x)
     else if (type_is_real(to)) then
       call whole_to_real(from, to, d, x)
@@ -1697,9 +1761,7 @@ contains
           call widen((end_type(b)), r8, r)
         end if
       end if
-      if (is_used(rbx)) call with_memory(0, 1, 139, rbx, r15, -(frame + 8*slots + 8))
-      if (is_used(rbp) .and. is_used(rbx)) call with_memory(0, 1, 139, rbp, r15, -(frame + 8*slots + 16))
-      if (is_used(rbp) .and. .not. is_used(rbx)) call with_memory(0, 1, 139, rbp, r15, -(frame + 8*slots + 8))
+      call move_kept(139)
       if (has_wide_slots) call with_memory(0, 1, 139, rsp, r15, -8_int64)
       if (.not. has_wide_slots) call line('stack_from t7')
       call line('pop t7')
@@ -1774,14 +1836,14 @@ contains
   subroutine write_stays(b, at_begin)                ! what has a register only in a loop comes from memory or goes there
     integer, intent(in) :: b
     logical, intent(in) :: at_begin
-    integer :: i, k, count, w, slot
+    integer :: i, k, count, w
     call list_stays(b, at_begin, count)
     do i = 1, count
       k = stay_now(i)
-      w = stay_web(k)
-      slot = first_slot + slot_of(w)
-      if (at_begin) call move(slot, (stay_register(k)), class_of(type_of(w)))
-      if (.not. at_begin) call move((stay_register(k)), slot, class_of(type_of(w)))
+      w = stores_at(k, b, at_begin)
+      if (w > 0) call move(first_slot + slot_of(w), (stay_register(k)), class_of(type_of(w)))
+      w = loads_at(k, b, at_begin)
+      if (w > 0) call move((stay_register(k)), first_slot + slot_of(w), class_of(type_of(w)))
     end do
   end subroutine write_stays
 

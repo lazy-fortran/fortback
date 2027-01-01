@@ -76,7 +76,8 @@ Parameters and results of calls have 64 bits, each with the sign of its type.
 
 | Register | Use |
 | --- | --- |
-| `rax rcx rdx xmm0 xmm1` | within one operation |
+| `rax rcx xmm0 xmm1` | within one operation |
+| `rdx` | values. Divisions, memory copies, calls and the other operations that `leaves_spare` does not list change it |
 | `rbx rbp` | values that live across calls. A procedure that uses them saves them, and calls to assembly do so |
 | `rsi rdi r8` to `r13`, `xmm2` to `xmm15` | values. A call changes them. In a procedure with vectors, `xmm15` serves within one operation |
 | `r14` | distance to the data in memory. In an object file, where the linker knows the data, one more register for values |
@@ -91,6 +92,9 @@ operand from memory if this value has no register.
 A value without a register can still have one during a loop: one that no value of the loop needs. It is loaded in front of the loop and,
 if the loop changes it, stored on each way out (`stay_in_loops`).
 
+If each register has a value there, it takes that of a value which the loop neither uses nor changes (`find_host`). This one goes to
+memory in front of the loop and comes back on each way out. Each of these ways must lead to a block that only the loop reaches.
+
 An innermost loop on x86-64 that would cross a border of 64 bytes begins at such a border if it then lies in fewer blocks of 64 bytes. The
 assembler of the front end finds the place between the lines `.loop` and `.again`.
 
@@ -98,7 +102,14 @@ Blocks of memory from 256 bytes on move with 64 bytes at once if the procedure a
 addresses that are multiples of 32.
 
 A value that finds no free register takes that of others if together they are used less often than itself. How often a block runs
-follows from its place: a loop eight times, each way of a branch equally often.
+follows from its place: a loop eight times, each way of a branch equally often. Another value that finds a free register elsewhere
+moves there and costs nothing.
+
+Among registers that suit a value equally well, the one that others already have in the same blocks comes first. So values with a
+short life share few registers. A result goes on in the register of an operand that ends there.
+
+The frame has the saved registers first, then the values without a register, then the variables. So the distances to these values
+are short: one byte on x86-64, one instruction on ARM64.
 
 ## Calls of unknown procedures
 

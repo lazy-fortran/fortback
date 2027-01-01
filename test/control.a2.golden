@@ -14,8 +14,8 @@ return
 push t7
 stack_to t7
 :1.2
-41 8b 77 10 
-48 63 c6 
+41 8b 57 10 
+48 63 c2 
 48 83 f8 00 
 0f 8c >16.2
 48 83 f8 00 
@@ -85,22 +85,22 @@ return
 :start
 push t7
 stack_to t7
-48 83 ec 18 
+48 83 ec 20 
 :1.4
-48 8d 35 >places
-4a 8d b4 36 00 00 00 00
-48 8b 36 
-0f b6 3e 
-48 8d 35 >places
-4a 8d b4 36 08 00 00 00
-48 8b 36 
+48 8d 15 >places
+4a 8d 94 32 00 00 00 00
+48 8b 12 
+0f b6 3a 
+48 8d 15 >places
+4a 8d 94 32 08 00 00 00
+48 8b 32 
 8b c7 
 50 
 ff d6 
 48 83 c4 08 
-48 8d 35 >letters
-4a 8d b4 36 02 00 00 00
-0f b6 36 
+48 8d 15 >letters
+4a 8d 94 32 02 00 00 00
+0f b6 32 
 8b c6 
 50 
 call write_byte
@@ -156,79 +156,79 @@ call write_byte
 6a 0a 
 call write_byte
 48 83 c4 08 
-41 c7 47 e8 00 00 00 00 
+41 c7 47 e0 00 00 00 00 
 :4.4
-41 c7 47 ec 00 00 00 00 
+41 c7 47 e4 00 00 00 00 
 :6.4
-41 8b 77 ec 
+41 8b 77 e4 
 83 c6 30 
 48 63 c6 
 50 
 call write_byte
 48 83 c4 08 
-41 8b 77 ec 
-8d 7e 01 
-41 89 7f ec 
-41 8b 77 e8 
+41 8b 77 e4 
+8d 56 01 
+41 89 57 e4 
+41 8b 77 e0 
 83 fe 04 
 0f 84 >3.4
 :8.4
-3b fe 
+3b d6 
 0f 8e >6.4
 :7.4
 6a 20 
 call write_byte
 48 83 c4 08 
-41 8b 77 e8 
-83 c6 01 
-41 89 77 e8 
+41 8b 57 e0 
+83 c2 01 
+41 89 57 e0 
 jump 4.4
 :3.4
 6a 0a 
 call write_byte
 48 83 c4 08 
-48 8d 35 >letters
-4a 8d b4 36 00 00 00 00
-8b 36 
-41 89 77 f0 
-41 c6 47 f1 00 
-41 0f b6 77 f0 
+48 8d 15 >letters
+4a 8d 94 32 00 00 00 00
+8b 12 
+41 89 57 e8 
+41 c6 47 e9 00 
+41 0f b6 77 e8 
 8b c6 
 50 
 call write_byte
 48 83 c4 08 
-41 0f b6 77 f1 
+41 0f b6 77 e9 
 83 c6 30 
 48 63 c6 
 50 
 call write_byte
 48 83 c4 08 
-41 0f b6 77 f2 
+41 0f b6 77 ea 
 8b c6 
 50 
 call write_byte
 48 83 c4 08 
-48 8d 35 >places
-4a 8d b4 36 10 00 00 00
-c7 06 2d 00 00 00 
+48 8d 15 >places
+4a 8d 94 32 10 00 00 00
+c7 02 2d 00 00 00 
 6a 2d 
 call write_byte
 48 83 c4 08 
 6a 0a 
 call write_byte
 48 83 c4 08 
-41 c7 47 e8 03 00 00 00 
+41 c7 47 e0 03 00 00 00 
 :12.4
-41 8b 7f e8 
-8d 77 ff 
-41 89 77 e8 
-83 c7 2f 
-48 63 c7 
+41 8b 77 e0 
+8d 56 ff 
+41 89 57 e0 
+83 c6 2f 
+48 63 c6 
 50 
 call write_byte
 48 83 c4 08 
-41 8b 77 e8 
-85 f6 
+41 8b 57 e0 
+85 d2 
 0f 85 >12.4
 :14.4
 6a 0a 

@@ -3,7 +3,7 @@
 module processor
   implicit none
   private
-  public :: whole_register, real_register, is_kept, is_changed_by_copy, holds_reals
+  public :: whole_register, real_register, is_kept, is_changed_by_copy, is_spare, holds_reals
   logical, public :: is_arm64 = .false.              ! ARM with 64 bits, otherwise x86-64
   logical, public :: has_avx2 = .false.              ! and AVX: three operands, 32 bytes at once. No question at run time
   logical, public :: has_fma = .false.               ! a product and a sum with one rounding
@@ -19,8 +19,8 @@ module processor
   integer, parameter, public :: most_candidates = 26           ! of one kind
   integer, parameter :: whole_of_arm64 = 19
   integer, parameter :: arm64_choice(whole_of_arm64) = [6, 7, 8, 9, 10, 11, 12, 13, 3, 5, 48, 49, 50, 51, 52, 53, 54, 55, 56]
-  integer, parameter :: whole_of_x86 = 11, real_of_x86 = 14    ! how many of them, in the order in which they are tried
-  integer, parameter :: x86_choice(whole_of_x86) = [6, 7, 8, 9, 10, 11, 12, 13, 3, 5, 14]
+  integer, parameter :: whole_of_x86 = 12, real_of_x86 = 14    ! how many of them, in the order in which they are tried
+  integer, parameter :: x86_choice(whole_of_x86) = [2, 6, 7, 8, 9, 10, 11, 12, 13, 3, 5, 14]
 
 contains
 
@@ -58,6 +58,12 @@ contains
     logical :: answer
     answer = (r == 6 .or. r == 7) .and. .not. is_arm64
   end function is_changed_by_copy
+
+  pure function is_spare(r) result(answer)           ! rdx: some operations change it, see leaves_spare in registers.f90
+    integer, intent(in) :: r
+    logical :: answer
+    answer = r == 2 .and. .not. is_arm64
+  end function is_spare
 
   pure function holds_reals(r) result(answer)
     integer, intent(in) :: r
