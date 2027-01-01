@@ -1,0 +1,39 @@
+! A corner of a triangle: reads its own and its copy's numbers. Parameters: address of numbers for each copy, a factor
+procedure corner 0
+stage 1
+parameter 0
+load u64
+round 1
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load f32
+parameter 1
+constant u64 4
+add u64
+load f32
+multiply f32
+input f32 1
+add f32
+output f32 -4
+round 0
+convert i32 f32
+output f32 -3
+input i32 6
+convert i32 f32
+negate f32
+output f32 -2
+constant f32 1065353216
+output f32 -1
+round 0
+round 1
+constant i32 100
+multiply i32
+add i32
+output i32 7
+input f32 1
+absolute f32
+output f32 0
+end_procedure
