@@ -28,7 +28,7 @@ program test_stages
   memory(64:79) = transfer(numbers, memory, 16)
   table = -1
   table(4:5) = transfer(memory_start + 64, table, 2)
-  table(6) = transfer(factor, 0_int32)
+  table(7) = transfer(factor, 0_int32)              ! the second half of parameter 1
   do copy = 0, 3
     do vertex = 0, 5
       attributes = -1

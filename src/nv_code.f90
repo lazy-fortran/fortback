@@ -19,7 +19,7 @@ module nv_code
   integer, parameter :: header_bytes = 128           ! in front of a program for corners or points
 
   ! What stands on the stack. e_register: a register, or two for 64 bits, and then n is still to be added. e_constant: n is its
-  ! byte in table 0. e_condition: a predicate. e_parameter, e_place: the address of parameter n, of byte n of the local memory
+  ! byte in table 0. e_condition: a predicate. e_parameter, e_place: the address of byte n of the parameters, of the local memory
   integer, parameter :: e_number = 1, e_register = 2, e_constant = 3, e_condition = 4, e_parameter = 5, e_place = 6
 
   type :: entry
@@ -292,7 +292,7 @@ contains
     case (o_sample)
       call sample(op%n)
     case (o_parameter)
-      call push(entry(e_parameter, t_u64, 0, op%n))
+      call push(entry(e_parameter, t_u64, 0, 8*op%n))
     case (o_local)
       call push(entry(e_place, t_u64, 0, op%n))
     case (o_duplicate)
@@ -310,7 +310,7 @@ contains
     case (o_add, o_subtract, o_multiply, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_divide, o_smaller, o_larger)
       call pop(y)
       call pop(x)
-      if (op%code == o_add .and. x%kind == e_place .and. y%kind == e_number) then
+      if (op%code == o_add .and. (x%kind == e_place .or. x%kind == e_parameter) .and. y%kind == e_number) then
         x%n = x%n + y%n
         call push(x)
         return
@@ -480,7 +480,8 @@ contains
     if (.not. fits) return
     select case (address%kind)
     case (e_parameter)
-      call push(entry(e_constant, type, 0, first_parameter + 8*address%n))
+      if (mod(address%n, int(type_bytes(type), int64)) /= 0) fits = .false.
+      call push(entry(e_constant, type, 0, first_parameter + address%n))
     case (e_place)
       call find_variable(address%n, type, to)
       call push(entry(e_register, type, to, 0_int64))
@@ -506,8 +507,14 @@ contains
     x%type = type
     if (address%kind == e_place) then
       call find_variable(address%n, type, to)
-      call keep_from(to, registers_of(type))
-      call copy(x, to)
+      if (.not. only_looks .and. starts_here(address%n) .and. is_free_result(x)) then
+        call give_back(registers_of(type), to)       ! the variable takes the register of the result
+        call rename_variable(address%n, x%register)
+        uses(x%register:x%register + registers_of(type) - 1) = uses(x%register:x%register + registers_of(type) - 1) + 1
+      else
+        call keep_from(to, registers_of(type))
+        call copy(x, to)
+      end if
     else
       call make_address(address)
       header(16) = .true.
@@ -523,6 +530,32 @@ contains
     call release(x)
     call release(address)
   end subroutine store
+
+  function starts_here(byte) result(answer)          ! the variable at this byte has no number yet
+    integer(int64), intent(in) :: byte
+    logical :: answer
+    integer :: k
+    answer = .false.
+    do k = 1, variable_count
+      if (variables(k)%byte == byte) answer = variables(k)%first == here
+    end do
+  end function starts_here
+
+  subroutine rename_variable(byte, register)
+    integer(int64), intent(in) :: byte
+    integer, intent(in) :: register
+    integer :: k
+    do k = 1, variable_count
+      if (variables(k)%byte == byte) variables(k)%register = register
+    end do
+  end subroutine rename_variable
+
+  function is_free_result(x) result(answer)          ! a register that only this entry needs, with nothing left to be done
+    type(entry), intent(in) :: x
+    logical :: answer
+    answer = x%kind == e_register .and. x%n == 0 .and. .not. x%is_negated .and. .not. x%is_absolute
+    if (answer) answer = all(uses(x%register:x%register + held(x) - 1) == 1)
+  end function is_free_result
 
   subroutine calculate_whole(code, type, first, second)
     integer, intent(in) :: code, type
