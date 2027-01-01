@@ -708,10 +708,18 @@ contains
   subroutine find_memory(v, table)                   ! of a load or store. Spare: rcx and rdx
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
-    integer :: x, base, second
+    integer :: x, base, second, other
     integer(int64) :: distance
     x = x_of(v)
     distance = n_of(v)
+    other = rdx
+    if (index_of(v) > 0 .and. is_used(rdx)) then     ! rcx has to do
+      other = rcx
+      if (is_absent((index_of(v))) .and. is_absent(x)) then
+        call add_up_address(v, table)
+        return
+      end if
+    end if
     if (code_of(x) == o_local .or. code_of(x) == o_parameter) then
       base = base_of(x, rcx)
       distance = distance + frame_place(x)
@@ -719,12 +727,47 @@ contains
       base = fetch(x, rcx, table)
     end if
     second = -1
-    if (index_of(v) > 0) second = fetch((index_of(v)), rdx, table)
+    if (index_of(v) > 0) second = fetch((index_of(v)), other, table)
     m_base = base
     m_index = second
     m_scale = scale_of(v)
     m_distance = distance
   end subroutine find_memory
+
+  function is_absent(v) result(answer)               ! v comes into a register only for its use
+    integer, intent(in) :: v
+    logical :: answer
+    if (code_of(v) == o_local .or. code_of(v) == o_parameter) then
+      answer = code_of(v) == o_parameter .and. has_wide_slots
+    else
+      answer = is_made_again(v)
+      if (.not. answer) answer = register_of(v) < 0
+    end if
+  end function is_absent
+
+  subroutine add_up_address(v, table)                ! base and index in rcx. rdx has a value, which waits on the stack
+    integer, intent(in) :: v
+    type(name_table), intent(in) :: table
+    integer :: x, r
+    integer(int64) :: distance
+    x = x_of(v)
+    distance = n_of(v)
+    r = fetch((index_of(v)), rcx, table)
+    if (scale_of(v) > 1) call shift(1, 4, rcx, int(power_of(int(scale_of(v), int64)), int64))
+    call line('52')                                  ! push rdx
+    if (code_of(x) == o_parameter) then
+      r = base_of(x, rdx)
+      distance = distance + frame_place(x)
+    else
+      r = fetch(x, rdx, table)
+    end if
+    call two(0, 1, 3, rcx, rdx)
+    call line('5a')                                  ! pop rdx
+    m_base = rcx
+    m_index = -1
+    m_scale = 1
+    m_distance = distance
+  end subroutine add_up_address
 
   subroutine load_from(type, r)                      ! the present place
     integer, intent(in) :: type, r
@@ -1002,6 +1045,7 @@ contains
     d = home(v)
     x = fetch((x_of(v)), spare_of((x_of(v))), table)
     if (code_of(v) == o_square_root) then
+      call set_first(d, x)                           ! otherwise it would wait for the old value of d
       call two(letter(type), 0, 3921, d, x)
     else if (type_is_real(type)) then                ! the sign bit changes
       if (type == t_f32) call set_number(rax, 2147483648_int64, 0)
@@ -1368,6 +1412,7 @@ contains
     d = home(v)
     x = fetch((x_of(v)), spare_of((x_of(v))), table)
     if (type_is_real(from) .and. type_is_real(to)) then
+      call set_first(d, x)
       call two(letter(from), 0, 3930, d, x)
     else if (type_is_real(to)) then
       call whole_to_real(from, to, d, x)

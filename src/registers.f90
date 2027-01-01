@@ -4,7 +4,8 @@
 ! processor.f90 names the registers and those that a call keeps.
 module registers
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_is_real, type_bytes, t_none, t_i32, t_i64, t_u32, t_u64, o_convert, o_constant, o_local, o_parameter, &
+  use ir, only: o_remainder, o_square_root, type_is_real, type_bytes, t_none, t_i32, t_i64, t_u32, t_u64, &
+                o_convert, o_constant, o_local, o_parameter, &
                 o_load, o_store, o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, o_fence, o_call, o_call_address, &
                 o_copy_memory, o_clear_memory, o_equal, o_not_equal, o_greater_equal, o_address, o_procedure_address
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, operand, &
@@ -15,7 +16,7 @@ module registers
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_depth, loop_head, loop_before, successors, &
                    successor
   use processor, only: registers_count, holds_reals, most_candidates, whole_register, real_register, is_kept, is_changed_by_copy, &
-                       is_arm64
+                       is_spare, is_arm64
   implicit none
   private
   public :: choose_addresses, assign_registers, split_at_loops, register_of, slot_of, slots, has_wide_slots, is_folded, &
@@ -43,12 +44,12 @@ module registers
   integer(int64), allocatable :: frequency(:), weight(:)
   integer(int64), allocatable :: cost(:)             ! of standing in memory: how often the web is used
   integer, allocatable :: homeless(:), in_the_way(:) ! webs without a register, webs that have to leave theirs
-  logical, allocatable :: meets_call(:), meets_copy(:)
+  logical, allocatable :: meets_call(:), meets_copy(:), meets_spare(:)
   integer, allocatable :: web_register(:), web_slot(:)
   integer, allocatable :: ranked(:)
   integer :: webs
 
-  integer, allocatable :: event_first(:), event_next(:), event_place(:), event_kind(:)      ! 1: a call, 2: changes rsi and rdi
+  integer, allocatable :: event_first(:), event_next(:), event_place(:), event_kind(:)      ! 1: a call, 2: changes rsi and rdi, 3: rdx
   integer :: events
   integer, allocatable :: taken_first(:)             ! for each register and block: parts there
   integer, allocatable :: taken_next(:)
@@ -79,6 +80,7 @@ module registers
   !$omp threadprivate(uses, folded, place, block_begin, block_stop, use_first, use_place, use_block, used, used_count, parts)
   !$omp threadprivate(part_from, part_to, part_block, part_next, part_of, part_first, part_last, part_in, stamp, web, near)
   !$omp threadprivate(heir, frequency, weight, cost, homeless, in_the_way, meets_call, meets_copy, web_register, web_slot)
+  !$omp threadprivate(meets_spare)
   !$omp threadprivate(ranked, webs, event_first, event_next, event_place, event_kind, events, taken_first, taken_next, slots)
   !$omp threadprivate(marks, waiting, free_at, first_place, last_place, list, is_taken, calls, quiet_loops, calls_at)
   !$omp threadprivate(calls_until, meets, block_calls, loop_calls, loop_first_calls, quiet_loop, loud, loop_front, loop_exit)
@@ -606,16 +608,8 @@ contains
           kind = 0
           if (is_call(v)) kind = 1
           if (code_of(v) == o_copy_memory .or. code_of(v) == o_clear_memory) kind = 2
-          if (kind > 0) then
-            events = events + 1
-            call grow(event_next, events)
-            call grow(event_place, events)
-            call grow(event_kind, events)
-            event_place(events) = place(v)
-            event_kind(events) = kind
-            event_next(events) = event_first(b)
-            event_first(b) = events
-          end if
+          if (kind > 0) call note_event(kind, (place(v)), b)
+          if (.not. leaves_spare(v)) call note_event(3, (place(v)), b)
         end if
         v = next_of(v)
       end do
@@ -624,6 +618,40 @@ contains
       count = count + 2
     end do
   end subroutine number_places
+
+  subroutine note_event(kind, at, b)
+    integer, intent(in) :: kind, at, b
+    events = events + 1
+    call grow(event_next, events)
+    call grow(event_place, events)
+    call grow(event_kind, events)
+    event_place(events) = at
+    event_kind(events) = kind
+    event_next(events) = event_first(b)
+    event_first(b) = events
+  end subroutine note_event
+
+  ! x86-64: the instructions for v leave rdx as it is, see machine_code.f90. Not so divisions, memory copies and calls
+  function leaves_spare(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    integer :: code
+    answer = .true.
+    if (is_arm64) return
+    code = code_of(v)
+    if (code >= o_constant .and. code <= o_store) return
+    if (code >= o_add .and. code <= o_multiply) return
+    if (code >= o_divide .and. code <= o_remainder) then
+      answer = type_is_real(type_of(v))
+      return
+    end if
+    if (code >= o_and .and. code <= o_convert) return
+    if (code == o_square_root .or. code == c_bits .or. code == c_select .or. code == c_fused .or. code == c_quiet) return
+    if (lanes_of(v) > 0) then
+      if (code /= c_rare .and. code /= c_wide_call) return
+    end if
+    answer = .false.
+  end function leaves_spare
 
   ! ------ Where values are alive
 
@@ -693,6 +721,9 @@ contains
               needs_place(v)) then
             heir(x_of(v)) = v
             if (is_commutative(code_of(v))) then
+              if (heir(y_of(v)) == 0) heir(y_of(v)) = v
+            end if
+            if (code_of(v) == c_select) then
               if (heir(y_of(v)) == 0) heir(y_of(v)) = v
             end if
           end if
@@ -878,29 +909,34 @@ contains
 
   subroutine find_all_events()
     integer :: i
-    logical :: has_call, has_copy
+    logical :: has_call, has_copy, has_spare
     if (allocated(meets_call)) then
-      if (size(meets_call) < values_count) deallocate (meets_call, meets_copy)
+      if (size(meets_call) < values_count) deallocate (meets_call, meets_copy, meets_spare)
     end if
-    if (.not. allocated(meets_call)) allocate (meets_call(2*values_count + 100), meets_copy(2*values_count + 100))
+    if (.not. allocated(meets_call)) allocate (meets_call(2*values_count + 100), &
+      meets_copy(2*values_count + 100), meets_spare(2*values_count + 100))
     do i = 1, webs
-      call find_events((ranked(i)), has_call, has_copy)
+      call find_events((ranked(i)), has_call, has_copy, has_spare)
       meets_call(ranked(i)) = has_call
       meets_copy(ranked(i)) = has_copy
+      meets_spare(ranked(i)) = has_spare
     end do
   end subroutine find_all_events
 
-  subroutine find_events(w, has_call, has_copy)      ! while the web is alive
+  subroutine find_events(w, has_call, has_copy, has_spare)      ! while the web is alive
     integer, intent(in) :: w
-    logical, intent(out) :: has_call, has_copy
+    logical, intent(out) :: has_call, has_copy, has_spare
     integer :: p, e
     has_call = .false.
     has_copy = .false.
+    has_spare = .false.
     p = part_first(w)
     do while (p > 0)
       e = event_first(part_block(p))
       do while (e > 0)
-        if (event_place(e) > part_from(p) .and. event_place(e) < part_to(p)) then
+        if (event_kind(e) == 3) then                 ! also what is used there for the last time
+          if (event_place(e) > part_from(p) .and. event_place(e) <= part_to(p)) has_spare = .true.
+        else if (event_place(e) > part_from(p) .and. event_place(e) < part_to(p)) then
           if (event_kind(e) == 1) has_call = .true.
           if (event_kind(e) == 2) has_copy = .true.
         end if
@@ -984,7 +1020,7 @@ contains
             count = count + 1
             call grow(in_the_way, count)
             in_the_way(count) = other
-            total = total + cost(other)
+            if (.not. has_another(other, r)) total = total + cost(other)
             if (total >= limit .or. count > most_in_the_way) then
               total = limit
               return
@@ -996,6 +1032,20 @@ contains
       p = part_next(p)
     end do
   end subroutine find_in_the_way
+
+  function has_another(w, r) result(answer)          ! w finds a free register besides r
+    integer, intent(in) :: w, r
+    logical :: answer
+    integer :: k, q
+    answer = .true.
+    do k = 1, most_candidates
+      q = candidate(w, k)
+      if (q < 0) exit
+      if (q == r) cycle
+      if (may_have(w, q, (meets_call(w)), (meets_copy(w)), (meets_spare(w)))) return
+    end do
+    answer = .false.
+  end function has_another
 
   ! A web that is used often gets the register of others that together are used less. They look for another one. What stands in
   ! memory becomes cheaper each time, so this ends
@@ -1021,7 +1071,7 @@ contains
       do k = 1, most_candidates
         r = candidate(w, k)
         if (r < 0) exit
-        if (.not. is_allowed(w, r, (meets_call(w)), (meets_copy(w)))) cycle
+        if (.not. is_allowed(w, r, (meets_call(w)), (meets_copy(w)), (meets_spare(w)))) cycle
         call find_in_the_way(w, r, least, count, total)
         if (total < least) then
           least = total
@@ -1032,11 +1082,15 @@ contains
       call find_in_the_way(w, best, (cost(w)), count, total)
       do i = 1, count
         call leave((in_the_way(i)))
+      end do
+      call take(w, best)
+      do i = 1, count
+        call choose_register((in_the_way(i)))
+        if (web_register(in_the_way(i)) >= 0) cycle
         total_webs = total_webs + 1
         call grow(homeless, total_webs)
         homeless(total_webs) = in_the_way(i)
       end do
-      call take(w, best)
     end do
   end subroutine move_others
 
@@ -1056,9 +1110,9 @@ contains
     end if
   end function candidate
 
-  function is_allowed(w, r, has_call, has_copy) result(answer)
+  function is_allowed(w, r, has_call, has_copy, has_spare) result(answer)
     integer, intent(in) :: w, r
-    logical, intent(in) :: has_call, has_copy
+    logical, intent(in) :: has_call, has_copy, has_spare
     logical :: answer
     answer = .false.
     if (r < 0) return
@@ -1066,22 +1120,29 @@ contains
     if (has_call .and. .not. is_kept(r)) return
     if (returns_twice .and. is_kept(r)) return
     if (has_copy .and. is_changed_by_copy(r)) return
+    if (has_spare .and. is_spare(r)) return
     answer = .true.
   end function is_allowed
 
-  function may_have(w, r, has_call, has_copy) result(answer)
+  function may_have(w, r, has_call, has_copy, has_spare) result(answer)
     integer, intent(in) :: w, r
-    logical, intent(in) :: has_call, has_copy
+    logical, intent(in) :: has_call, has_copy, has_spare
     logical :: answer
-    answer = is_allowed(w, r, has_call, has_copy)
+    answer = is_allowed(w, r, has_call, has_copy, has_spare)
     if (answer) answer = is_free(w, r)
   end function may_have
 
   function first_operand(v) result(x)                ! whose register can become that of the result, 0: none
     integer, intent(in) :: v
-    integer :: x
+    integer :: x, y
     x = 0
     if (.not. has_list(code_of(v))) x = x_of(v)
+    if (code_of(v) == c_select .or. is_commutative(code_of(v))) then           ! rather the one that ends here
+      y = y_of(v)
+      if (needs_place(y) .and. .not. folded(y)) then
+        if (uses(y) < uses(x) .or. .not. needs_place(x)) x = y
+      end if
+    end if
     if (code_of(v) == c_fused) then                  ! mostly a sum in a loop
       if (.not. folded(z_of(v))) x = z_of(v)
     end if
@@ -1089,13 +1150,14 @@ contains
 
   subroutine choose_register(w)
     integer, intent(in) :: w
-    logical :: has_call, has_copy
-    integer :: k, r, v, step, suits, most, best, x
+    logical :: has_call, has_copy, has_spare
+    integer :: k, r, v, step, suits, most, best, x, others, most_others
     has_call = meets_call(w)
     has_copy = meets_copy(w)
+    has_spare = meets_spare(w)
     if (near(w) > 0) then
       r = web_register(web_of((near(w))))
-      if (may_have(w, r, has_call, has_copy)) then
+      if (may_have(w, r, has_call, has_copy, has_spare)) then
         call take(w, r)
         return
       end if
@@ -1105,7 +1167,7 @@ contains
     if (x > 0) then
       if (needs_place(x)) then
         r = web_register(web_of(x))
-        if (may_have(w, r, has_call, has_copy)) then
+        if (may_have(w, r, has_call, has_copy, has_spare)) then
           call take(w, r)
           return
         end if
@@ -1113,17 +1175,18 @@ contains
     end if
     if (heir(w) > 0) then                            ! the same from the other side
       r = web_register(web_of((heir(w))))
-      if (may_have(w, r, has_call, has_copy)) then
+      if (may_have(w, r, has_call, has_copy, has_spare)) then
         call take(w, r)
         return
       end if
     end if
     best = -1
     most = -1
+    most_others = -1
     do k = 1, most_candidates                                     ! one that also suits those that could go on in it
       r = candidate(w, k)
       if (r < 0) exit
-      if (.not. may_have(w, r, has_call, has_copy)) cycle
+      if (.not. may_have(w, r, has_call, has_copy, has_spare)) cycle
       suits = 0
       v = w
       do step = 1, 4
@@ -1131,7 +1194,7 @@ contains
         if (v == 0) exit
         v = web_of(v)
         if (web_register(v) >= 0) exit
-        if (.not. may_have(v, r, (meets_call(v)), (meets_copy(v)))) exit
+        if (.not. may_have(v, r, (meets_call(v)), (meets_copy(v)), (meets_spare(v)))) exit
         suits = suits + 1
       end do
       v = w
@@ -1141,16 +1204,33 @@ contains
         if (.not. needs_place(x)) exit
         v = web_of(x)
         if (web_register(v) >= 0) exit
-        if (.not. may_have(v, r, (meets_call(v)), (meets_copy(v)))) exit
+        if (.not. may_have(v, r, (meets_call(v)), (meets_copy(v)), (meets_spare(v)))) exit
         suits = suits + 1
       end do
-      if (suits > most) then
+      if (suits < most) cycle
+      others = company(w, r)
+      if (suits > most .or. others > most_others) then
         most = suits
+        most_others = others
         best = r
       end if
     end do
     if (best >= 0) call take(w, best)
   end subroutine choose_register
+
+  ! In how many of its blocks, of the first few, w would share the register r with others. So values with a short life take few
+  ! registers and leave the rest to those with a long one
+  function company(w, r) result(count)
+    integer, intent(in) :: w, r
+    integer :: count, p, steps
+    count = 0
+    p = part_first(w)
+    do steps = 1, 8
+      if (p == 0) exit
+      if (taken_first(r + 1 + registers_count*(part_block(p) - 1)) > 0) count = count + 1
+      p = part_next(p)
+    end do
+  end function company
 
   subroutine find_four_slots(from, last)             ! that are free at this place, last is a multiple of 4
     integer, intent(in) :: from
@@ -1363,7 +1443,7 @@ contains
     integer, intent(in) :: w, h
     integer :: p, e, k, r, v, last, front, changes, comes_in, host, best, best_host
     integer(int64) :: gain, price, least
-    logical :: has_call, has_copy
+    logical :: has_call, has_copy, has_spare
     front = only_way_in(h)
     if (front == 0) return
     gain = 0
@@ -1371,6 +1451,7 @@ contains
     comes_in = 0
     has_call = .false.
     has_copy = .false.
+    has_spare = .false.
     last = 0
     p = part_first(w)
     do while (p > 0)
@@ -1389,7 +1470,9 @@ contains
         if (part_block(p) == h .and. part_from(p) <= block_begin(h)) comes_in = 1
         e = event_first(part_block(p))
         do while (e > 0)
-          if (event_place(e) > part_from(p) .and. event_place(e) < part_to(p)) then
+          if (event_kind(e) == 3) then
+            if (event_place(e) > part_from(p) .and. event_place(e) <= part_to(p)) has_spare = .true.
+          else if (event_place(e) > part_from(p) .and. event_place(e) < part_to(p)) then
             if (event_kind(e) == 1) has_call = .true.
             if (event_kind(e) == 2) has_copy = .true.
           end if
@@ -1416,7 +1499,7 @@ contains
     do k = 1, most_candidates
       r = candidate(w, k)
       if (r < 0) exit
-      if (.not. is_allowed(w, r, has_call, has_copy)) cycle
+      if (.not. is_allowed(w, r, has_call, has_copy, has_spare)) cycle
       if (is_free_within(w, r, h)) then
         best = r
         best_host = 0
