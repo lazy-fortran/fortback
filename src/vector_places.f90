@@ -4,7 +4,7 @@ module vector_places
   use ir, only: type_bytes, o_load, o_store, o_add
   use values, only: code_of, type_of, x_of, y_of, a_of, n_of, block_of, next_of, first_of, fact_of, c_phi, stands_before
   use memory, only: are_distinct, is_named, never_changes
-  use vector_loops, only: widest, steps, from_front, is_gathered, is_spread, partner_of, stride
+  use vector_loops, only: widest, steps, from_front, is_gathered, is_spread, partner_of, known_step
   implicit none
   private
   public :: find_dependences
@@ -59,15 +59,20 @@ contains
       if (is_named(y)) fits = code_of(x) /= code_of(y) .or. a_of(x) /= a_of(y)
       return
     end if
+    if (partner_of(s) == m) return
+    if (is_spread(s, h) .and. known_step(s) == 0 .or. is_spread(m, h) .and. known_step(m) == 0) then
+      fits = .false.
+      return
+    end if
     if (x_of(s) == x_of(m)) then
       distance = n_of(m) - n_of(s)
       if (is_spread(s, h)) then
-        step = abs(stride(x_of(s)))
+        step = abs(known_step(s))
         gap = mod(distance, step)                    ! from the store to the next place of the other
         if (gap < 0) gap = gap + step
         if (gap >= 8 .and. step - gap >= type_bytes(type_of(m))) return
         if (abs(distance) >= widest/8*step) return
-        if (stride(x_of(s)) < 0) distance = -distance
+        if (known_step(s) < 0) distance = -distance
       else if (abs(distance) >= widest) then
         return
       end if

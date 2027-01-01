@@ -758,7 +758,7 @@ contains
     integer, intent(in) :: code, type
     logical :: answer
     answer = code == o_add .or. code == o_subtract
-    if (type_is_real(type)) answer = answer .or. code == o_multiply .or. code == o_divide
+    if (type_is_real(type)) answer = answer .or. code == o_multiply .or. code == o_divide .or. code == o_xor
     if (.not. type_is_real(type)) answer = answer .or. code == o_and .or. code == o_or .or. code == o_xor
   end function takes_slot
 

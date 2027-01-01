@@ -14,14 +14,16 @@ module vector_loops
   public :: find_counter, from_round, from_front, count_uses, role_of, find_roles, as_vector, minus_zero, part_sum, is_worth_it
   public :: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, most_terms, role, need, lane, stride, twin, wide, uses
   public :: is_gathered, is_spread, partner_of, last_value, begun, kept, are_counted, rest, counter, limit, first_step
-  public :: needs_last, steps, step_value, step_bytes
+  public :: needs_last, steps, step_value, step_bytes, r_strided, step_of, known_step
 
   integer :: widest = 32                             ! bytes of a register
   !$omp threadprivate(widest)
   integer, parameter :: r_other = 0, r_fixed = 1, r_linear = 2, r_vector = 3, r_mask = 4, r_control = 5, r_sum = 6
   integer, parameter :: r_ordered = 7                ! a sum of real numbers that keeps the order of its terms, one after the other
+  integer, parameter :: r_strided = 8                ! it grows by step_of*stride, where step_of is known in front of the loop
   integer, allocatable :: role(:), need(:), lane(:)  ! need: lowest bits that others look at, for a mask bytes. lane: bytes of one
   integer(int64), allocatable :: stride(:)           ! of a linear value: how much it grows in a round
+  integer, allocatable :: step_of(:)
   integer, allocatable :: partner_of(:)              ! see find_partners, 0: none
   integer, allocatable :: twin(:), wide(:)           ! of a value of the loop: the scalar and the vector value in the new one
   integer, allocatable :: uses(:), inner(:)
@@ -38,7 +40,7 @@ module vector_loops
   integer :: steps, step_value(most_steps)           ! what addresses grow by in a round, only known at run time, and the bytes
   integer(int64) :: step_bytes(most_steps)           ! of an element, which it has to be
   !$omp threadprivate(role, need, lane, stride, partner_of, twin, wide, uses, inner, last_value, begun, kept, known, are_counted, rest, next_rest)
-  !$omp threadprivate(counter, limit, first_step, needs_last, steps, step_value, step_bytes)
+  !$omp threadprivate(step_of, counter, limit, first_step, needs_last, steps, step_value, step_bytes)
 
 contains
 
@@ -120,6 +122,7 @@ contains
     call grow(lane, known + 1)
     call grow_long(stride, known + 1)
     call grow(twin, known + 1)
+    call grow(step_of, known + 1)
     call grow(partner_of, known + 1)
     call grow(wide, known + 1)
     call grow(uses, known + 1)
@@ -222,6 +225,13 @@ contains
     if (.not. needs_last) needs_last = reads_further(h)
   end subroutine find_roles
 
+  function known_step(v) result(step)                ! of a load or store. 0: only known at run time
+    integer, intent(in) :: v
+    integer(int64) :: step
+    step = 0
+    if (role(x_of(v)) /= r_strided) step = stride(x_of(v))
+  end function known_step
+
   ! A load of every second number reads the one behind the last, too. It is there if one more round follows
   function reads_further(h) result(answer)
     integer, intent(in) :: h
@@ -231,14 +241,14 @@ contains
     v = first_of(h)
     do while (v > 0)
       if (code_of(v) == o_load .and. is_spread(v, h)) then
-        if (stride(x_of(v)) == 16 .and. partner_of(v) == 0) return
+        if (known_step(v) == 16 .and. partner_of(v) == 0) return
       end if
       v = next_of(v)
     end do
     answer = .false.
   end function reads_further
 
-  ! A load or store of 8 bytes whose place goes on by a known number of bytes that is not its own size
+  ! A load or store of 8 bytes whose place goes on by a number of bytes that is not its own size, or not known
   function is_spread(v, h) result(answer)
     integer, intent(in) :: v, h
     logical :: answer
@@ -246,12 +256,13 @@ contains
     answer = .false.
     if (code_of(v) /= o_load .and. code_of(v) /= o_store) return
     if (type_bytes(type_of(v)) /= 8 .or. z_of(v) /= 0 .or. a_of(v) /= 0) return
-    if (role_of((x_of(v)), h) /= r_linear) return
+    answer = role_of((x_of(v)), h) == r_strided
+    if (answer .or. role_of((x_of(v)), h) /= r_linear) return
     step = stride(x_of(v))
     answer = step == -8 .or. abs(step) >= 16 .and. iand(step, 7_int64) == 0
   end function is_spread
 
-  ! Two loads or stores whose places are 8 bytes apart and fill memory without gaps, as the parts of complex numbers, go together.
+  ! Two loads or stores whose places are 8 bytes apart, as the parts of complex numbers, and do not meet in other rounds, go together.
   ! No store may stand between two loads, and nothing that uses memory between two stores
   subroutine find_partners(h)
     integer, intent(in) :: h
@@ -289,7 +300,7 @@ contains
     answer = .false.
     if (code_of(v) /= code_of(w) .or. x_of(v) /= x_of(w)) return
     if (.not. is_spread(v, h) .or. .not. is_spread(w, h)) return
-    answer = stride(x_of(v)) == 16 .and. abs(n_of(v) - n_of(w)) == 8
+    answer = known_step(v) /= -8 .and. abs(n_of(v) - n_of(w)) == 8
   end function are_partners
 
   ! How much memory the loads and stores of a round use from this address on, as the two parts of a complex number. 0: none
@@ -345,6 +356,11 @@ contains
         return
       end if
       if (type_bytes(type_of(v)) == 8) then
+        if (is_written_step((y_of(next)), h)) then
+          call set_strided(v, (y_of(next)), 1_int64)
+          call set_strided(next, (y_of(next)), 1_int64)
+          return
+        end if
         stride(v) = bytes_at(v, h)
         if (stride(v) > 0) then
           if (block_of(y_of(next)) == h .or. steps == most_steps) return
@@ -354,6 +370,10 @@ contains
           step_bytes(steps) = stride(v)
           role(next) = r_linear
           stride(next) = stride(v)
+          return
+        else if (uses(v) > 1 .and. block_of(y_of(next)) /= h) then       ! otherwise it is a sum
+          call set_strided(v, (y_of(next)), 1_int64)
+          call set_strided(next, (y_of(next)), 1_int64)
           return
         end if
       end if
@@ -366,6 +386,24 @@ contains
     role(v) = r_sum
     role(next) = r_sum                               ! its other operand is judged when the lanes are found
   end subroutine find_role_of_phi
+
+  subroutine set_strided(v, step, times)
+    integer, intent(in) :: v, step
+    integer(int64), intent(in) :: times
+    role(v) = r_strided
+    step_of(v) = step
+    stride(v) = times
+  end subroutine set_strided
+
+  ! The program itself has written this distance, as n in a(i*n): then it is rarely the next element, as it is for a dummy array, whose
+  ! descriptor has the distance in bytes
+  function is_written_step(step, h) result(answer)
+    integer, intent(in) :: step, h
+    logical :: answer
+    answer = .false.
+    if (code_of(step) /= o_multiply .or. block_of(step) == h) return
+    if (is_constant(y_of(step))) answer = n_of(y_of(step)) /= 0 .and. mod(n_of(y_of(step)), 8_int64) == 0
+  end function is_written_step
 
   ! v + a + b - c ...: the terms come from lanes, but nothing else uses the sums between them
   subroutine find_ordered_sum(v, next, h)
@@ -442,8 +480,11 @@ contains
       x = role_of((x_of(v)), h)
       if (x == r_fixed .and. code == o_load) role(v) = r_fixed          ! no store of the loop may meet it, see ask_memory
       if (is_gathered(v, h)) role(v) = r_vector
-      if (x /= r_linear) return
-      if (stride(x_of(v)) /= type_bytes(type_of(v)) .and. .not. is_spread(v, h)) return
+      if (x /= r_linear .and. x /= r_strided) return
+      if (.not. is_spread(v, h)) then
+        if (x == r_strided) return
+        if (stride(x_of(v)) /= type_bytes(type_of(v))) return
+      end if
       if (code == o_store) then
         y = as_vector(role_of((y_of(v)), h))
         if (y /= r_vector .and. y /= r_fixed) return
@@ -465,6 +506,18 @@ contains
     if ((x == r_linear .or. y == r_linear) .and. (x == r_linear .or. x == r_fixed) .and. (y == r_linear .or. y == r_fixed)) then
       call find_stride(v, x, y)
       if (role(v) /= r_other) return
+    end if
+    if (x == r_strided .and. y == r_fixed .or. x == r_fixed .and. y == r_strided) then
+      if (type_bytes(type_of(v)) /= 8) return
+      if (code == o_multiply .and. x == r_strided) then
+        if (.not. is_constant(y_of(v))) return
+        if (abs(n_of(y_of(v))) > 1000) return
+        call set_strided(v, (step_of(x_of(v))), stride(x_of(v))*n_of(y_of(v)))
+      else if (code == o_add) then
+        if (x == r_strided) call set_strided(v, (step_of(x_of(v))), (stride(x_of(v))))
+        if (y == r_strided) call set_strided(v, (step_of(y_of(v))), (stride(y_of(v))))
+      end if
+      return
     end if
     x = as_vector(x)
     y = as_vector(y)

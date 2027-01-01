@@ -16,9 +16,10 @@ module vector_code
   use vector_loops, only: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, role, need, lane, stride, twin, wide, &
                           uses, last_value, begun, kept, rest, counter, limit, first_step, needs_last, steps, step_value, &
                               step_bytes, &
-                          from_round, from_front, role_of, minus_zero, part_sum, most_terms, is_gathered, is_spread, partner_of
+                          from_round, from_front, role_of, minus_zero, part_sum, most_terms, is_gathered, is_spread, partner_of, &
+                          r_strided, step_of
   use vector_lanes, only: together
-  use vector_steps, only: choose_order, round_of, stays_together, has_steps, load_steps, store_steps
+  use vector_steps, only: choose_order, round_of, stays_together, has_steps, load_steps, store_steps, place_in_round
   use vector_places, only: checks, check_store, check_other, is_strict
   implicit none
   private
@@ -172,7 +173,7 @@ contains
     do while (v > 0)
       if (code_of(v) == c_phi) phis = phis + 1
       if (is_ramp(v, h)) phis = phis + 1
-      if (role(v) == r_ordered .or. is_gathered(v, h)) return
+      if (role(v) == r_ordered .or. role(v) == r_strided .or. is_gathered(v, h)) return
       if (code_of(v) == o_store .and. .not. is_arm64) return            ! Zen 3 stores faster without it
       if (role(v) == r_sum .and. code_of(v) == c_phi) sums = sums + 1
       if (role(v) == r_vector .or. role(v) == r_mask) then
@@ -407,7 +408,7 @@ contains
     v = first_of(h)
     do while (v > 0)
       if (code_of(v) /= c_phi) exit
-      if (v /= rest .and. role(v) /= r_sum .and. role(v) /= r_ordered) then
+      if (v /= rest .and. role(v) == r_linear) then
         rounds = done
         if (type_bytes(type_of(v)) == 8 .and. type_bytes(type) == 4) rounds = long(b, done)
         if (type_bytes(type_of(v)) == 4 .and. type_bytes(type) == 8) then
@@ -444,7 +445,7 @@ contains
     do while (v > 0)
       if (code_of(v) /= c_phi) then
         select case (role_of(v, h))
-        case (r_linear)
+        case (r_linear, r_strided)
           w = scalar(v, b, h)
         case (r_vector, r_mask)
           call write_vector(v, b, h)
@@ -470,7 +471,7 @@ contains
     v = first_of(h)
     do while (v > 0)
       call grow(other, v)
-      if (code_of(v) /= c_phi .and. role_of(v, h) == r_linear) then
+      if (code_of(v) /= c_phi .and. (role_of(v, h) == r_linear .or. role_of(v, h) == r_strided)) then
         w = scalar(v, b, h)
       else if (role_of(v, h) == r_vector) then
         do k = 0, 1
@@ -505,6 +506,7 @@ contains
       return
     end if
     w = scalar(x, b, h)
+    if (k == 1 .and. role_of(x, h) == r_strided) w = strided(k, x, b, h)
     if (k == 1 .and. role_of(x, h) == r_linear) w = made(b, o_add, type_of(x), w, whole(b, type_of(x), (stride(x))))
   end function in_round
 
@@ -964,7 +966,12 @@ contains
         next = twin(from_round(v, h))
       else
         w = twin(v)
-        next = made(loop, o_add, type_of(v), w, whole(loop, type_of(v), together*stride(v)))
+        if (role(v) == r_strided) then
+          next = strided(together, v, loop, h)
+          last_value(v) = next                       ! the loop itself has it at its end
+        else
+          next = made(loop, o_add, type_of(v), w, whole(loop, type_of(v), together*stride(v)))
+        end if
         if (v == index) next_index = next
       end if
       call close_phi(w, loop, next)
@@ -1030,6 +1037,23 @@ contains
     call link_last(b, w)
     twin(v) = w
   end function scalar
+
+  recursive function strided(k, v, b, h) result(w)   ! the value v, which grows by a step from run time, in the round k from 0 on
+    integer, intent(in) :: k, v, b, h
+    integer :: w, x, y, step
+    if (k == 0 .or. role_of(v, h) /= r_strided) then
+      w = scalar(v, b, h)
+    else if (code_of(v) == c_phi) then
+      step = step_of(v)
+      if (k > 1) step = made(prepare_block, o_multiply, type_of(v), step, whole(prepare_block, type_of(v), int(k, int64)))
+      w = made(b, o_add, type_of(v), twin(v), step)
+    else
+      x = strided(k, (x_of(v)), b, h)
+      y = strided(k, (y_of(v)), b, h)
+      w = made(b, code_of(v), type_of(v), x, y)
+      n_of(w) = n_of(v)
+    end if
+  end function strided
 
   ! The address of a load or store. In an unrolled round all copies take that of the first one, with another distance
   subroutine find_address(v, b, h, x, distance)
@@ -1251,6 +1275,7 @@ contains
     x = scalar((x_of(v)), b, h)
     if (code_of(v) == o_load) then
       if (wide(v) > 0) return
+      call find_places(v, b, h)
       call load_steps(v, x, b, y, z)
       wide(v) = y
       if (partner > 0) wide(partner) = z
@@ -1263,8 +1288,18 @@ contains
       if (wide(partner) == 0) return                 ! the second one stores both
       z = wide(partner)
     end if
+    call find_places(v, b, h)
     call store_steps(v, x, y, z, b)
   end subroutine write_steps
+
+  subroutine find_places(v, b, h)
+    integer, intent(in) :: v, b, h
+    integer :: k
+    if (role_of(x_of(v), h) /= r_strided) return
+    do k = 1, together
+      place_in_round(k) = strided(k - 1, (x_of(v)), b, h)
+    end do
+  end subroutine find_places
 
   ! AVX2 shifts 8 bytes to the right only without their sign. With m, the place of the sign behind the shift: (x xor m) - m
   subroutine spread_sign(w, b)

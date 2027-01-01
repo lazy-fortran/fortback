@@ -3,7 +3,8 @@
 module loops
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_bytes, t_f32, o_load, type_is_real, t_i32, t_i64, t_u64, o_constant, o_address, o_procedure_address, o_local, &
-                o_parameter, o_add, o_divide, o_remainder, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, &
+                o_parameter, o_add, o_subtract, o_and, o_divide, o_remainder, &
+                o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, &
                 o_convert, o_copy_memory, o_clear_memory, o_call, o_call_address, o_store, o_multiply
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, lanes_of, operand, &
       operand_from, order, &
@@ -666,9 +667,10 @@ contains
 
   ! ------ In front of the loop
 
-  subroutine move_out_of_loops()
+  subroutine move_out_of_loops(is_early)             ! in front of make_vectors. Its loads have no state_of, and c_quiet empties registers
+    logical, intent(in) :: is_early
     integer :: i, b, v, next, h, target
-    logical :: is_load
+    logical :: is_load, stays
     do i = 1, reached_count
       b = sequence(i)
       if (loop_head(b) == 0) cycle
@@ -681,7 +683,10 @@ contains
           if (code_of(v) == o_multiply) v = y_of(v)
         end if
         is_load = code_of(v) == o_load
-        if (is_load .or. is_worth_it(v) .or. is_pure_call(v)) then
+        stays = .not. is_early .and. is_load
+        if (.not. is_early .and. lanes_of(v) > 0) stays = is_load .or. type_bytes(type_of(v))*lanes_of(v) > 16
+        if (.not. stays) stays = .not. (is_load .or. is_worth_it(v) .or. is_pure_call(v) .or. is_part_of_question(v))
+        if (.not. stays) then
           target = 0
           h = loop_head(b)
           do while (h > 0)
@@ -760,7 +765,7 @@ contains
   subroutine take_inverse(v, h)
     integer, intent(in) :: v, h
     integer :: one, w
-    if (.not. type_is_real(type_of(v))) return
+    if (.not. type_is_real(type_of(v)) .or. lanes_of(v) > 0) return
     if (front(h) == 0 .or. .not. is_outside((y_of(v)), h) .or. is_outside((x_of(v)), h)) return
     one = make_value(o_constant, (type_of(v)), 0, 0, ishft(1023_int64, 52))
     if (type_of(v) == t_f32) n_of(one) = 1065353216
@@ -860,6 +865,18 @@ contains
     end do
   end function is_in_used_object
 
+  ! A comparison that no jump needs itself, but that is joined with others, as those in front of a loop with lanes
+  function is_part_of_question(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    integer :: w
+    answer = .false.
+    if (code_of(v) < o_equal .or. code_of(v) > o_greater_equal .or. lanes_of(v) > 0) return
+    w = next_of(v)
+    if (w == 0) return
+    answer = code_of(w) == o_and .and. (x_of(w) == v .or. y_of(w) == v)
+  end function is_part_of_question
+
   function is_worth_it(v) result(answer)
     integer, intent(in) :: v
     logical :: answer
@@ -949,7 +966,10 @@ contains
       do while (v > 0)
         next = next_of(v)
         if (code_of(v) == o_convert) then
-          if (a_of(v) == t_i32 .and. (type_of(v) == t_i64 .or. type_of(v) == t_u64)) call widen(v, is_changed)
+          if (a_of(v) == t_i32 .and. (type_of(v) == t_i64 .or. type_of(v) == t_u64)) then
+            if (code_of(x_of(v)) == c_phi) call widen(v, is_changed)
+            if (code_of(x_of(v)) /= c_phi) call widen_index(v, is_changed)
+          end if
         end if
         v = next
       end do
@@ -1002,5 +1022,178 @@ contains
     call unlink(v)
     is_changed = .true.
   end subroutine widen
+
+  ! An index such as i*n + k with 32 bits is calculated with 64 from the counter i, a factor and a rest that stay the same, if the
+  ! factor is only known at run time. Then strides.f90 needs no product
+  subroutine widen_index(v, is_changed)
+    integer, intent(in) :: v
+    logical, intent(inout) :: is_changed
+    integer :: h, i, factor, rest, w
+    integer(int64) :: times
+    logical :: fits
+    h = loop_head(block_of(v))
+    if (front(h) == 0) return
+    i = 0
+    factor = 0
+    rest = 0
+    fits = .true.
+    call take_apart((x_of(v)), h, 4, .false., (type_of(v)), i, factor, times, rest, fits)
+    if (.not. fits .or. i == 0 .or. factor /= -1) return
+    if (has_loop_inside(h)) return                   ! another counter would only take a register from it
+    factor = 0
+    call take_apart((x_of(v)), h, 4, .true., (type_of(v)), i, factor, times, rest, fits)
+    w = make_value(o_convert, (type_of(v)), i, 0, 0_int64)
+    a_of(w) = t_i32
+    call link_before(w, v)
+    i = make_value(o_multiply, (type_of(v)), w, factor, 0_int64)
+    call link_before(i, v)
+    call widen(w, is_changed)
+    w = i
+    if (times /= 1) then                             ! apart, because other indices can be other multiples of the same product
+      w = constant_in_front(times, (type_of(v)), h)
+      w = make_value(o_multiply, (type_of(v)), i, w, 0_int64)
+      call link_before(w, v)
+      i = w
+    end if
+    if (rest > 0) then
+      w = make_value(o_add, (type_of(v)), i, rest, 0_int64)
+      call link_before(w, v)
+    end if
+    same_as(v) = w
+    call unlink(v)
+    is_changed = .true.
+  end subroutine widen_index
+
+  function has_loop_inside(h) result(answer)
+    integer, intent(in) :: h
+    logical :: answer
+    integer :: k
+    answer = .true.
+    do k = 1, reached_count
+      if (loop_head(sequence(k)) /= sequence(k)) cycle
+      if (loop_before(sequence(k)) == h) return
+    end do
+    answer = .false.
+  end function has_loop_inside
+
+  ! x = i*factor*times + rest with a counter i of the loop h. 0: nothing of this kind. Without is_final nothing is made, and a factor
+  ! is 1 for a constant, or else -1
+  recursive subroutine take_apart(x, h, depth, is_final, type, i, factor, times, rest, fits)
+    integer, intent(in) :: x, h, depth, type
+    logical, intent(in) :: is_final
+    integer, intent(inout) :: i
+    integer, intent(out) :: factor, rest
+    integer(int64), intent(out) :: times
+    logical, intent(inout) :: fits
+    integer :: a, b, other_factor, other_rest
+    integer(int64) :: other_times
+    factor = 0
+    times = 1
+    rest = 0
+    if (.not. fits) return
+    if (is_outside(x, h)) then
+      rest = 1
+      if (is_final) rest = in_front(o_convert, type, x, 0, h)
+      return
+    end if
+    fits = .false.
+    if (code_of(x) == c_phi) then
+      if (i > 0 .and. i /= x) return
+      if (.not. can_be_wide(x, h)) return
+      i = x
+      factor = 1
+      if (is_final) factor = constant_in_front(1_int64, type, h)
+      fits = .true.
+      return
+    end if
+    if (depth == 0 .or. type_of(x) /= t_i32) return
+    if (code_of(x) /= o_add .and. code_of(x) /= o_subtract .and. code_of(x) /= o_multiply) return
+    a = final_value(x_of(x))
+    b = final_value(y_of(x))
+    if (code_of(x) == o_multiply) then
+      if (is_outside(a, h)) then
+        b = a
+        a = final_value(y_of(x))
+      end if
+      if (.not. is_outside(b, h)) return
+    end if
+    fits = .true.
+    call take_apart(a, h, depth - 1, is_final, type, i, factor, times, rest, fits)
+    if (.not. fits) return
+    if (code_of(x) == o_multiply) then
+      if (.not. is_final) then
+        if (.not. is_constant(b)) factor = -1
+        return
+      end if
+      if (is_constant(b)) times = times*n_of(b)
+      b = in_front(o_convert, type, b, 0, h)
+      if (.not. is_constant(b)) factor = in_front(o_multiply, type, factor, b, h)
+      if (rest > 0) rest = in_front(o_multiply, type, rest, b, h)
+      return
+    end if
+    call take_apart(b, h, depth - 1, is_final, type, i, other_factor, other_times, other_rest, fits)
+    if (.not. fits) return
+    if (is_final) then
+      if (factor == 0 .and. code_of(x) == o_add) then
+        times = other_times
+      else if (other_factor > 0) then
+        if (times /= 1) factor = in_front(o_multiply, type, factor, constant_in_front(times, type, h), h)
+        if (other_times /= 1) other_factor = in_front(o_multiply, type, other_factor, constant_in_front(other_times, type, h), h)
+        times = 1
+      end if
+      call join(factor, other_factor, code_of(x), type, h)
+      call join(rest, other_rest, code_of(x), type, h)
+    else
+      if (factor == 0 .or. other_factor == -1) factor = other_factor
+      if (rest == 0) rest = other_rest
+    end if
+  end subroutine take_apart
+
+  subroutine join(x, y, code, type, h)               ! x = x + y or x - y in front of the loop, 0: no number
+    integer, intent(inout) :: x
+    integer, intent(in) :: y, code, type, h
+    if (y == 0) return
+    if (x == 0 .and. code == o_add) then
+      x = y
+      return
+    end if
+    if (x == 0) x = constant_in_front(0_int64, type, h)
+    x = in_front(code, type, x, y, h)
+  end subroutine join
+
+  function in_front(code, type, x, y, h) result(w)
+    integer, intent(in) :: code, type, x, y, h
+    integer :: w
+    if (code == o_convert .and. is_constant(x)) then
+      w = constant_in_front((n_of(x)), type, h)
+      return
+    end if
+    w = make_value(code, type, x, y, 0_int64)
+    if (code == o_convert) a_of(w) = t_i32
+    call link_last(front(h), w)
+  end function in_front
+
+  function constant_in_front(n, type, h) result(w)
+    integer(int64), intent(in) :: n
+    integer, intent(in) :: type, h
+    integer :: w
+    w = make_value(o_constant, type, 0, 0, n)
+    call link_last(front(h), w)
+  end function constant_in_front
+
+  function can_be_wide(i, h) result(answer)          ! widen finds the counter i of the loop h suitable
+    integer, intent(in) :: i, h
+    logical :: answer
+    integer :: k, step
+    answer = .false.
+    if (i > widened .or. block_of(i) /= h .or. type_of(i) /= t_i32 .or. y_of(i) /= 2) return
+    k = x_of(i)
+    if (operand_from(k) /= front(h)) k = k + 1
+    if (operand_from(k) /= front(h)) return
+    step = operand(2*x_of(i) + 1 - k)
+    if (code_of(step) /= o_add .or. type_of(step) /= t_i32) return
+    if (x_of(step) /= i .or. .not. is_constant(y_of(step))) return
+    answer = n_of(y_of(step)) >= -1024 .and. n_of(y_of(step)) <= 1024
+  end function can_be_wide
 
 end module loops
