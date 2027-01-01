@@ -73,6 +73,7 @@ contains
       call make_values_stable(is_changed)
     end if
     if (has_late_calls) then
+      if (is_changed) call simplify_until_stable()         ! copies of the last round lack the state of their memory
       call join_late_calls()
       call expand_calls(list)
       call tidy_blocks()
