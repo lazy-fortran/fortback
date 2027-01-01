@@ -39,7 +39,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `fixed_data.f90` | loads from tables that no program changes are numbers |
 | `real_arithmetic.f90` | sums, products, quotients and comparisons of real constants, rounded as the processor does |
 | `processor.f90` | what the processor of the program has, set by the front end, and its registers |
-| `fused.f90` | a product that only sums use becomes one instruction with each of them, with one rounding (FMA), if the processor has it. It stays rounded if one of these sums depends on another, as in `y = a + p`, `rest = (a - y) + p` |
+| `fused.f90` | a product that only sums use becomes one instruction with each of them, with one rounding (FMA), if the processor has it. It stays rounded if one of these sums depends on another, as in `y = a + p`, `rest = (a - y) + p`. `0 + x*y` is always one instruction, because its result is the same |
 | `registers.f90` | time in which each value is alive, one place for the values that a phi joins, registers by use for the time they are needed |
 | `code_layout.f90` | where jumps lead and the order of the moves at the end of a block, for every processor |
 | `machine_code.f90` | instructions of x86-64 as bytes |
@@ -156,11 +156,14 @@ run time move by one element.
   each lane, or one for both parts of a complex number. A step only known at run time, as in `w(k*n)`, needs no question in front: each round has its own
   address. A store with such a step must be distinct from all other accesses. The loop has to need at most 0.7 times the instructions of single
   rounds, on ARM64 0.85 times.
+- **Rows:** a step behind which `distant` stands is hardly ever one element, so the loop gets the form for steps and no question whether it is one.
+- **Sums behind the loop:** if only whole sums are used behind it, no round is left for the original loop. A block behind both loops takes each sum from the one that
+  ran last. All other loops leave at least one round, which gives the last value of everything. A loop with branches does so as well, because its original form returns.
 - **Counters with a step from run time:** `strides.f90` gives `w(k*n)`, `w(2*k*n)` and `w(3*k*n)` one counter that grows by `n` elements. In innermost loops
   an index of 32 bits such as `k*n + 1` is calculated with 64 for this.
 - **In front of outer loops:** what stays the same around a loop with lanes moves out once more behind `make_vectors`, but no loads, because those of the
   new loops have no known state of the memory, and nothing with more than 16 bytes, because `vzeroupper` behind the inner loop would clear it.
-- **Complex numbers on x86-64:** if a loop only has complex numbers and more loads and stores than products, its new form is two rounds side by side as single operations. `bundles.f90` joins them, so each register holds two whole numbers and no shuffle separates their parts.
+- **Complex numbers on x86-64:** if a loop only has complex numbers and more loads and stores than products, its new form is two rounds side by side as single operations. A real number may multiply both parts, as in `c(i) = c(i) + a(i)*z`. `bundles.f90` joins them, so each register holds two whole numbers and no shuffle separates their parts.
 - **Divisions by constants:** of numbers with 32 bits, as products with 64. AVX2 has no shift by 64 bits that keeps the sign, so two more operations put it back.
 - **Signs:** a narrow value widens by its own type up to the width of this type, and beyond it as the operation reads it.
 - **Constants:** on x86-64, a number in all lanes stands 32 bytes long behind the procedure, as an operand from memory or, in a loop, in a register.

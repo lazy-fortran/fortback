@@ -6,7 +6,7 @@ module vector_loops
                 o_greater_equal, o_greater, o_less, o_less_equal, o_convert, o_square_root, o_negate, o_call
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, &
                     first_of, end_value, to_1, has_list, is_constant, grow, grow_long, c_phi, c_select, c_bits, c_rare, &
-                    wide_form, m_pure
+                    wide_form, m_pure, is_distant
   use edges, only: sequence, reached_count
   use processor, only: has_free_sums
   implicit none
@@ -14,7 +14,7 @@ module vector_loops
   public :: find_counter, from_round, from_front, count_uses, role_of, find_roles, as_vector, minus_zero, part_sum, is_worth_it
   public :: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, most_terms, role, need, lane, stride, twin, wide, uses
   public :: is_gathered, is_spread, partner_of, last_value, begun, kept, are_counted, rest, counter, limit, first_step
-  public :: needs_last, steps, step_value, step_bytes, r_strided, step_of, known_step
+  public :: needs_last, needs_sums, steps, step_value, step_bytes, r_strided, step_of, known_step
 
   integer :: widest = 32                             ! bytes of a register
   !$omp threadprivate(widest)
@@ -36,11 +36,12 @@ module vector_loops
   integer :: counter, limit                          ! this phi. The loop goes on as long as counter + first_step < limit
   integer(int64) :: first_step
   logical :: needs_last                              ! something behind the loop uses values of the last round
+  logical :: needs_sums                              ! or only sums over all rounds
   integer, parameter :: most_steps = 6, most_terms = 8
   integer :: steps, step_value(most_steps)           ! what addresses grow by in a round, only known at run time, and the bytes
   integer(int64) :: step_bytes(most_steps)           ! of an element, which it has to be
   !$omp threadprivate(role, need, lane, stride, partner_of, twin, wide, uses, inner, last_value, begun, kept, known, are_counted, rest, next_rest)
-  !$omp threadprivate(step_of, counter, limit, first_step, needs_last, steps, step_value, step_bytes)
+  !$omp threadprivate(step_of, counter, limit, first_step, needs_last, needs_sums, steps, step_value, step_bytes)
 
 contains
 
@@ -205,9 +206,9 @@ contains
     steps = 0
     results = 0
     needs_last = .false.
+    needs_sums = .false.
     v = first_of(h)
     do while (v > 0)
-      if (uses(v) /= inner(v)) needs_last = .true.
       if (v == rest .or. v == next_rest .or. v == end_value(h)) then
         role(v) = r_control
       else if (code_of(v) == c_phi) then
@@ -221,9 +222,32 @@ contains
     end do
     fits = results > 0
     if (.not. fits) return
+    v = first_of(h)
+    do while (v > 0)
+      if (uses(v) /= inner(v)) then
+        needs_sums = .true.
+        if (.not. is_whole_sum(v, h)) needs_last = .true.
+      end if
+      v = next_of(v)
+    end do
     call find_partners(h)
     if (.not. needs_last) needs_last = reads_further(h)
   end subroutine find_roles
+
+  function is_whole_sum(v, h) result(answer)         ! v is what a sum has at the end of a round
+    integer, intent(in) :: v, h
+    logical :: answer
+    integer :: p
+    answer = .false.
+    if (inner(v) /= 1) return
+    p = first_of(h)
+    do while (p > 0)
+      if (code_of(p) /= c_phi) return
+      if (role(p) == r_sum .or. role(p) == r_ordered) answer = from_round(p, h) == v
+      if (answer) return
+      p = next_of(p)
+    end do
+  end function is_whole_sum
 
   function known_step(v) result(step)                ! of a load or store. 0: only known at run time
     integer, intent(in) :: v
@@ -396,11 +420,11 @@ contains
   end subroutine set_strided
 
   ! The program itself has written this distance, as n in a(i*n): then it is rarely the next element, as it is for a dummy array, whose
-  ! descriptor has the distance in bytes
+  ! descriptor has the distance in bytes. The front end marks those between rows
   function is_written_step(step, h) result(answer)
     integer, intent(in) :: step, h
     logical :: answer
-    answer = .false.
+    answer = is_distant(step) == 1 .and. block_of(step) /= h
     if (code_of(step) /= o_multiply .or. block_of(step) == h) return
     if (is_constant(y_of(step))) answer = n_of(y_of(step)) /= 0 .and. mod(n_of(y_of(step)), 8_int64) == 0
   end function is_written_step

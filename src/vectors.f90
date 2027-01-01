@@ -15,7 +15,7 @@ module vectors
   use flat_loops, only: flatten, put_branches_back
   use processor, only: is_arm64, has_free_sums
   use vector_loops, only: widest, r_fixed, are_counted, rest, limit, find_counter, count_uses, role_of, find_roles, is_worth_it, &
-                          from_round, uses, most_terms
+                          from_round, uses, most_terms, needs_last, needs_sums
   use vector_lanes, only: choose_lanes
   use vector_places, only: find_dependences
   use vector_steps, only: has_steps, steps_pay, keep_together, stays_together
@@ -53,6 +53,7 @@ contains
       call find_counter(h, fits)
       if (fits) call judge(h, fits)
       if (fits) then
+        if (is_flat .and. needs_sums) needs_last = .true.        ! put_branches_back knows only the exit that was there
         call build(h)
         is_changed = .true.
       end if

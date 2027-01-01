@@ -1188,9 +1188,11 @@ contains
       call at_place(prefix, 0, code, d)
       return
     end if
-    if (is_in_table(x) .and. .not. is_in_table(y) .and. (code_of(v) == o_add .or. code_of(v) == o_multiply)) then
-      x = y
-      y = x_of(v)
+    if (code_of(v) == o_add .or. code_of(v) == o_multiply) then
+      if (stands_in_memory(x) .and. .not. stands_in_memory(y)) then       ! the instruction reads its second operand there
+        x = y
+        y = x_of(v)
+      end if
     end if
     x = fetch(x, xmm0, table)
     if (is_in_table(y)) then

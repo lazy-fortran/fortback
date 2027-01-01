@@ -9,7 +9,8 @@ module simplify
   use values, only: values_count, block_count, code_of, type_of, x_of, y_of, z_of, index_of, n_of, a_of, block_of, next_of, &
                     same_as, operand, first_of, end_kind, end_value, to_1, to_2, final_value, make_value, link_before, link_first, &
                     order, unlink, grow, has_list, has_effect, is_pure, is_commutative, is_constant, is_short, resolve, &
-                    only_variable_at, lanes_of, m_pure, c_phi, c_bits, c_select, c_rare, e_jump, e_branch, is_fused, c_splat
+                    only_variable_at, lanes_of, m_pure, c_phi, c_bits, c_select, c_rare, e_jump, e_branch, is_fused, c_splat, &
+                    is_distant
   use edges, only: sequence, reached_count, dominates
   use fixed_data, only: find_fixed_number
   use processor, only: inverts_divisors
@@ -151,6 +152,7 @@ contains
     w = bucket(place)
     do while (w > 0)
       if (is_equal(v, w)) then
+        if (is_distant(v) == 1) is_distant(w) = 1
         if (is_free .or. block_of(w) == block_of(v)) return
         if (.not. is_near) then
           if (dominates(block_of(w), block_of(v))) return
