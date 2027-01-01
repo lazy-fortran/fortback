@@ -168,7 +168,6 @@ contains
         call take(1, inverse_w)
         call add(interpolate(inverse_w, place_attribute + 12, .false.))
         call add(real_function(inverse_w, register(inverse_w), f_reciprocal))
-        header(160 + place_attribute/4 + 3) = .true.
       end if
     end if
     if (stage /= of_kernel) counts = .false.
@@ -1340,6 +1339,7 @@ contains
     call put_field(17, 1)
     if (stage == of_corner) call put_field(140, 255) ! nobody reads the outputs of another corner
     if (stage == of_point) call put_field(14, 1)     ! the colour goes only to its own picture
+    if (stage == of_point) header(160 + place_attribute/4 + 3) = .true.             ! the card refuses points without 1/w
     do i = 0, header_bytes - 1
       byte = 0
       do k = 0, 7

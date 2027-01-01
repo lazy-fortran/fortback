@@ -94,6 +94,18 @@ program test_stages
   call need(problem == '', 'image: ' // problem)
   call need(all(colours == transfer(image(0.75, -0.25, 9), 0_int32, 4)), 'image: colours')
 
+  call translate('flat')                             ! nothing in perspective, but the card wants 1/w
+  expected = 0
+  expected(0) = 2 + 4*2**5 + 5*2**10 + 2**14 + 1*2**17
+  call put_bits(expected, 160 + 31, 1)
+  call put_bits(expected, 192 + 2*5, 1)
+  call put_bits(expected, 576, 1)
+  call compare_header('flat')
+  attributes = -1
+  attributes(37) = transfer(0.375, 0_int32)
+  call run_thread(code, table, 0, [0, 0, 0])
+  call need(problem == '' .and. colours(0) == transfer(0.375, 0_int32), 'flat: colour')
+
   call refuse('stage 3', 'an unknown stage')
   call refuse('stage 1/input f32 -4/output f32 0', 'the place of a point for a corner')
   call refuse('stage 1/flat_input f32 0/output f32 0', 'a number of the whole triangle for a corner')
