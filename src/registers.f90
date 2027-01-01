@@ -11,7 +11,7 @@ module registers
                     same_as, final_value, unlink, make_value, link_first, link_last, operand_from, block_count, first_of, &
                     end_kind, end_value, to_1, order, order_count, is_reached, grow, grow_long, lanes_of, wide_used, has_list, &
                     is_constant, is_short, is_commutative, returns_twice, c_phi, c_bits, c_select, c_rare, c_quiet, c_fused, &
-                    c_wide_call, c_add_subtract, c_pair, e_branch
+                    c_numbers, c_wide_call, c_add_subtract, c_pair, e_branch
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_depth, loop_head, loop_before, successors, &
                    successor
   use processor, only: registers_count, holds_reals, most_candidates, whole_register, real_register, is_kept, is_changed_by_copy, &
@@ -307,8 +307,8 @@ contains
     logical :: answer
     answer = is_frame(v)
     if (code_of(v) == o_constant) then               ! a real one stands in memory behind the procedure
-      answer = type_is_real(type_of(v))
-      if (.not. answer) answer = is_short(n_of(v))
+      answer = type_is_real(type_of(v)) .and. a_of(v) == 0             ! 1: in front of a loop of ARM64, a register serves all uses
+      if (.not. type_is_real(type_of(v))) answer = is_short(n_of(v))
     end if
   end function is_made_again
 
@@ -527,6 +527,10 @@ contains
     answer = .false.
     if (code_of(w) == c_pair .and. .not. is_arm64) then        ! two constants, 16 bytes in memory
       if (is_constant(x_of(w)) .and. is_constant(y_of(w))) answer = uses(w) == 1 .and. lanes_of(v) == 2
+      return
+    end if
+    if (code_of(w) == c_numbers) then
+      answer = uses(w) == 1 .and. lanes_of(v) == 4
       return
     end if
     if (code_of(w) /= o_load .or. block_of(w) /= block_of(v)) return

@@ -1,14 +1,16 @@
 ! Branches that need no jump: a condition already known here or on one of the ways, and values chosen by a condition.
 module branches
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_is_real, type_bytes, t_i32, t_i64, o_constant, o_load, o_add, o_local, o_parameter, o_divide, o_remainder, &
-                o_multiply, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal
+  use ir, only: type_is_real, type_bytes, t_i32, t_i64, t_f32, t_f64, o_constant, o_load, o_add, o_local, o_parameter, &
+                o_divide, o_remainder, o_multiply, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, next_of, same_as, operand, &
                     operand_from, first_of, last_of, end_kind, end_value, to_1, to_2, has_list, make_value, link_last, unlink, &
-                    is_pure, is_constant, grow, c_phi, c_select, e_jump, e_branch, order, link_first, a_of, index_of, lanes_of, &
-                    final_value
+                    is_pure, is_constant, grow, c_phi, c_bits, c_select, e_jump, e_branch, order, link_first, a_of, &
+                    index_of, lanes_of, final_value, fact_of
   use edges, only: sequence, reached_count, before_first, before_count, before, dominates, comes_before, replace_successor, &
                    add_from, add_edge, above
+  use loops, only: is_in_used_object
+  use processor, only: is_arm64
   implicit none
   private
   public :: simplify_branches
@@ -187,7 +189,7 @@ contains
   subroutine choose_values(b, is_changed)
     integer, intent(in) :: b
     logical, intent(inout) :: is_changed
-    integer :: first, second, behind, v, w, next, k, count, one, other
+    integer :: first, second, behind, v, w, next, count, one, other
     first = to_1(b)
     second = to_2(b)
     if (first == second) return
@@ -206,7 +208,12 @@ contains
     do while (v > 0)
       if (code_of(v) /= c_phi) exit
       count = count + 1
-      if (type_is_real(type_of(v)) .or. count > most_chosen) return
+      if (count > most_chosen) return
+      if (type_is_real(type_of(v))) then
+        call find_ways(v, b, first, second, behind, one, other)
+        if (.not. is_real_choice((type_of(v)), (end_value(b)), one, other)) return
+        if (comes_from(one, v) .or. comes_from(other, v)) return
+      end if
       v = next_of(v)
     end do
     if (count == 0) return
@@ -216,12 +223,7 @@ contains
     do while (v > 0)
       if (code_of(v) /= c_phi) exit
       next = next_of(v)
-      one = 0
-      other = 0
-      do k = x_of(v), x_of(v) + y_of(v) - 1
-        if (operand_from(k) == first .and. first /= behind .or. operand_from(k) == b .and. first == behind) one = operand(k)
-        if (operand_from(k) == second .and. second /= behind .or. operand_from(k) == b .and. second == behind) other = operand(k)
-      end do
+      call find_ways(v, b, first, second, behind, one, other)
       w = make_value(c_select, type_of(v), one, other, 0_int64)
       z_of(w) = end_value(b)
       call link_last(b, w)
@@ -235,6 +237,44 @@ contains
     to_2(b) = 0
     is_changed = .true.
   end subroutine choose_values
+
+  subroutine find_ways(v, b, first, second, behind, one, other)      ! what the phi v gets from b by way of first and of second
+    integer, intent(in) :: v, b, first, second, behind
+    integer, intent(out) :: one, other
+    integer :: k
+    one = 0
+    other = 0
+    do k = x_of(v), x_of(v) + y_of(v) - 1
+      if (operand_from(k) == first .and. first /= behind .or. operand_from(k) == b .and. first == behind) &
+        one = final_value(operand(k))
+      if (operand_from(k) == second .and. second /= behind .or. operand_from(k) == b .and. second == behind) &
+        other = final_value(operand(k))
+    end do
+  end subroutine find_ways
+
+  ! x is what v was in the round before: a guess of the branch lets the next round begin at once, a choice has to wait
+  function comes_from(x, v) result(answer)
+    integer, intent(in) :: x, v
+    logical :: answer
+    integer :: k
+    answer = .false.
+    if (code_of(x) /= c_phi) return
+    do k = x_of(x), x_of(x) + y_of(x) - 1
+      if (final_value(operand(k)) == v) answer = .true.
+    end do
+  end function comes_from
+
+  ! There is an instruction for it: x86-64 only has the smaller or larger one of the two numbers that c compares
+  function is_real_choice(type, c, one, other) result(answer)
+    integer, intent(in) :: type, c, one, other
+    logical :: answer
+    answer = .false.
+    if (type /= t_f32 .and. type /= t_f64) return
+    answer = is_arm64
+    if (code_of(c) /= o_less .and. code_of(c) /= o_greater .or. answer) return
+    if (a_of(c) /= type) return
+    answer = one == x_of(c) .and. other == y_of(c) .or. one == y_of(c) .and. other == x_of(c)
+  end function is_real_choice
 
   ! if (c) x = a%y; else x = a%z: the address is chosen, so that the way down a tree needs no guess
   subroutine choose_place(b, is_changed)
@@ -263,12 +303,19 @@ contains
       end if
       v = next_of(v)
     end do
-    place_1 = place_behind(b, (x_of(one)), (n_of(one)))
-    place_2 = place_behind(b, (x_of(other)), (n_of(other)))
-    choice = make_value(c_select, t_i64, place_1, place_2, 0_int64)
-    z_of(choice) = end_value(b)
-    call link_last(b, choice)
-    w = make_value(o_load, (type_of(one)), choice, 0, 0_int64)
+    if (is_in_used_object(one, b) .and. is_in_used_object(other, b)) then
+      place_1 = load_behind(b, one)                  ! both loads can begin before the condition is known
+      place_2 = load_behind(b, other)
+      w = make_value(c_select, (type_of(one)), place_1, place_2, 0_int64)
+      z_of(w) = end_value(b)
+    else
+      place_1 = place_behind(b, (x_of(one)), (n_of(one)))
+      place_2 = place_behind(b, (x_of(other)), (n_of(other)))
+      choice = make_value(c_select, t_i64, place_1, place_2, 0_int64)
+      z_of(choice) = end_value(b)
+      call link_last(b, choice)
+      w = make_value(o_load, (type_of(one)), choice, 0, 0_int64)
+    end if
     call link_last(b, w)
     v = first_of(behind)
     do while (v > 0)
@@ -312,6 +359,14 @@ contains
     end do
   end function place_from
 
+  function load_behind(b, v) result(w)               ! the load v once more at the end of b
+    integer, intent(in) :: b, v
+    integer :: w
+    w = make_value(o_load, (type_of(v)), (x_of(v)), 0, (n_of(v)))
+    fact_of(w) = fact_of(v)
+    call link_last(b, w)
+  end function load_behind
+
   function place_behind(b, x, n) result(w)           ! the address x + n at the end of b
     integer, intent(in) :: b, x
     integer(int64), intent(in) :: n
@@ -336,7 +391,8 @@ contains
     do while (v > 0)
       code = code_of(v)
       if (code /= o_constant .and. code /= o_local .and. code /= o_parameter) then
-        if (.not. is_pure(code) .or. code == o_divide .or. code == o_remainder .or. type_is_real(type_of(v))) return
+        if (.not. is_pure(code) .or. code == o_divide .or. code == o_remainder) return
+        if (type_is_real(type_of(v)) .and. code /= c_bits) return
         count = count + 1
         if (code == o_multiply .or. count > most_moved) return
       end if
