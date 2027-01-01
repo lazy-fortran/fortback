@@ -8,14 +8,14 @@ module simplify
   use values, only: values_count, block_count, code_of, type_of, x_of, y_of, z_of, index_of, n_of, a_of, block_of, next_of, &
                     same_as, operand, first_of, end_kind, end_value, to_1, to_2, final_value, make_value, link_before, link_first, &
                     order, unlink, grow, has_list, has_effect, is_pure, is_commutative, is_constant, is_short, resolve, &
-                    only_variable_at, lanes_of, m_pure, c_phi, c_bits, c_select, c_rare, e_jump, e_branch
+                    only_variable_at, lanes_of, m_pure, c_phi, c_bits, c_select, c_rare, e_jump, e_branch, is_fused
   use edges, only: sequence, reached_count, dominates
   use fixed_data, only: find_fixed_number
   use real_arithmetic, only: calculate_real, compare_reals, inverse_power_of_2
   use memory, only: open_memory, start_state, note_effect, leave_state, state, state_before, made_by, passes
   implicit none
   private
-  public :: simplify_values, remove_unused, canonical, state_of
+  public :: simplify_values, remove_unused, canonical, state_of, is_truth
 
   integer, allocatable :: bucket(:), bucket_next(:)
   integer :: buckets
@@ -363,7 +363,10 @@ contains
     end if
     if (code == c_select) then
       if (x_of(v) == y_of(v)) w = x_of(v)
-      if (.not. is_constant(z_of(v))) return
+      if (.not. is_constant(z_of(v))) then
+        if (w == v .and. lanes_of(v) == 0) w = simpler_choice(v)
+        return
+      end if
       w = x_of(v)
       if (n_of(z_of(v)) == 0) w = y_of(v)
       return
@@ -398,6 +401,34 @@ contains
     end if
     if (code_of(v) == o_add .or. code_of(v) == o_subtract) w = simpler_sum(v)
   end function simpler
+
+  recursive function simpler_choice(v) result(w)     ! between truths: z .and. x, or z .or. y. Lanes of truths know these
+    integer, intent(in) :: v
+    integer :: w, x, y, z
+    w = v
+    x = x_of(v)
+    y = y_of(v)
+    z = z_of(v)
+    if (type_of(z) /= type_of(v) .or. .not. is_truth(z, 2)) return
+    if (is_constant(y) .and. is_truth(x, 2)) then
+      if (n_of(y) == 0) w = build(o_and, (type_of(v)), z, x, 0_int64, 0, v)
+    else if (is_constant(x) .and. is_truth(y, 2)) then
+      if (n_of(x) == 1) w = build(o_or, (type_of(v)), z, y, 0_int64, 0, v)
+    end if
+  end function simpler_choice
+
+  recursive function is_truth(v, depth) result(answer)         ! 0 or 1
+    integer, intent(in) :: v, depth
+    logical :: answer
+    integer :: code
+    code = code_of(v)
+    answer = code >= o_equal .and. code <= o_greater_equal .and. lanes_of(v) == 0
+    if (answer .or. depth == 0) return
+    if (is_constant(v)) answer = .not. type_is_real(type_of(v)) .and. (n_of(v) == 0 .or. n_of(v) == 1)
+    if (code /= o_and .and. code /= o_or .and. code /= o_xor) return
+    answer = is_truth(x_of(v), depth - 1)
+    if (answer) answer = is_truth(y_of(v), depth - 1)
+  end function is_truth
 
   subroutine simplify_rare(v, w)                     ! the condition as a comparison, n tells its meaning
     integer, intent(in) :: v
@@ -448,6 +479,7 @@ contains
     end if
     if (.not. is_constant(y_of(v))) return
     if (is_constant(x_of(v))) then
+      if (n_of(v) == is_fused) return                ! the product would get a rounding of its own
       call calculate_real(code, type, (n_of(x_of(v))), (n_of(y_of(v))), n, is_known)
       if (is_known) w = build_constant(type, n, v)
       return

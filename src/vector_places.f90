@@ -2,9 +2,9 @@
 module vector_places
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_bytes, o_load, o_store, o_add
-  use values, only: code_of, type_of, x_of, a_of, n_of, block_of, next_of, first_of, fact_of, c_phi, stands_before
-  use memory, only: are_distinct, is_named
-  use vector_loops, only: widest, steps, from_front
+  use values, only: code_of, type_of, x_of, y_of, a_of, n_of, block_of, next_of, first_of, fact_of, c_phi, stands_before
+  use memory, only: are_distinct, is_named, never_changes
+  use vector_loops, only: widest, steps, from_front, is_gathered
   implicit none
   private
   public :: find_dependences
@@ -50,6 +50,15 @@ contains
     integer(int64) :: distance
     integer :: x, y
     if (are_distinct((fact_of(s)), (fact_of(m)), h)) return
+    if (code_of(m) == o_load .and. never_changes(m)) return
+    if (is_gathered(m, h)) then                      ! its places can be anywhere in a table
+      x = table_of((x_of(m)))
+      y = start_of(x_of(s), h)
+      fits = .false.
+      if (x == 0) return
+      if (is_named(y)) fits = code_of(x) /= code_of(y) .or. a_of(x) /= a_of(y)
+      return
+    end if
     if (x_of(s) == x_of(m)) then
       distance = n_of(m) - n_of(s)
       if (abs(distance) >= widest) return
@@ -75,6 +84,22 @@ contains
     check_other(checks) = m
     is_strict(checks) = .false.
   end subroutine compare_places
+
+  function table_of(v) result(x)                     ! the variable in whose memory the address v lies, 0: not known
+    integer, intent(in) :: v
+    integer :: x, steps
+    x = v
+    do steps = 1, 20
+      if (is_named(x)) return
+      if (code_of(x) /= o_add) exit
+      if (is_named(y_of(x))) then
+        x = y_of(x)
+      else
+        x = x_of(x)
+      end if
+    end do
+    x = 0
+  end function table_of
 
   ! A load and a store of the same place need only one question, then for both orders
   function is_asked(s, m) result(answer)

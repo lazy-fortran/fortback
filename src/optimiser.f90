@@ -3,7 +3,7 @@ module optimiser
   use buffers, only: buffer, open_buffer, put_text, put_byte_to
   use names, only: name_table, put_name
   use ir, only: code_list, o_call
-  use values, only: read_procedure
+  use values, only: read_procedure, expand_calls, has_late_calls
   use edges, only: tidy_blocks, find_blocks_before, find_dominators, find_loops, split_edges, keep_loops_together
   use copies, only: split_short_copies
   use strides, only: count_in_strides
@@ -44,7 +44,7 @@ contains
     integer, intent(in) :: first, last
     type(name_table), intent(in) :: table
     logical :: is_correct, is_changed, is_split, is_joined
-    integer :: round, i, save_name
+    integer :: i, save_name
     labels = 0
     foreign_uses = 0
     if (makes_object) call put_text(a2_text, '.procedure ')
@@ -60,24 +60,14 @@ contains
     if (.not. is_correct) call reject(table, list%op(first)%a)
     call tidy_blocks()
     call find_dominators()
-    do round = 1, 12
-      call split_short_copies(.false., is_changed)
-      call simplify_until_stable()
-      call promote_variables(is_changed)
-      if (is_changed) cycle
-      call place_temporaries(is_changed)
-      if (is_changed) cycle
-      call simplify_branches(is_changed)
-      if (is_changed) then
-        call tidy_blocks()
-        call find_dominators()
-        cycle
-      end if
-      call unroll_short_loops(is_changed)            ! each element of a small array can then become a value
+    call make_values_stable(is_changed)
+    if (has_late_calls) then
+      call join_late_calls()
+      call expand_calls(list)
       call tidy_blocks()
       call find_dominators()
-      if (.not. is_changed) exit
-    end do
+      call make_values_stable(is_changed)
+    end if
     call split_short_copies(.true., is_split)
     if (is_changed .or. is_split) call simplify_until_stable()         ! is_changed: 12 rounds were not enough
     call improve_loops()
@@ -108,6 +98,40 @@ contains
     if (is_arm64) call write_arm64_code(table)
     if (.not. is_arm64) call write_machine_code(table)
   end subroutine write_procedure
+
+  subroutine make_values_stable(is_changed)
+    logical, intent(out) :: is_changed               ! not yet stable
+    integer :: round
+    do round = 1, 12
+      call split_short_copies(.false., is_changed)
+      call simplify_until_stable()
+      call promote_variables(is_changed)
+      if (is_changed) cycle
+      call place_temporaries(is_changed)
+      if (is_changed) cycle
+      call simplify_branches(is_changed)
+      if (is_changed) then
+        call tidy_blocks()
+        call find_dominators()
+        cycle
+      end if
+      call unroll_short_loops(is_changed)            ! each element of a small array can then become a value
+      call tidy_blocks()
+      call find_dominators()
+      if (.not. is_changed) exit
+    end do
+  end subroutine make_values_stable
+
+  ! Calls of functions whose operations follow later: a function of the same number once, and in front of the loop if it can
+  subroutine join_late_calls()
+    logical :: is_changed
+    call open_loops()
+    call move_out_of_loops()
+    call simplify_values(is_changed)
+    call find_dominators()
+    call join_ways(is_changed)
+    if (is_changed) call simplify_until_stable()
+  end subroutine join_late_calls
 
   subroutine improve_loops()
     logical :: is_changed

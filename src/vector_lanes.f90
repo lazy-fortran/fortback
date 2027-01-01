@@ -8,7 +8,7 @@ module vector_lanes
                     c_select, c_bits, c_rare
   use number_ranges, only: endless, find_range_as, find_bits, is_never_negative, has_32_bits
   use vector_loops, only: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, role, need, lane, stride, role_of, &
-                          as_vector, part_sum
+                          as_vector, part_sum, is_gathered
   implicit none
   private
   public :: choose_lanes
@@ -145,6 +145,7 @@ contains
     is_real = type_is_real(type)
     if (code == o_load) then
       lane(v) = type_bytes(type)
+      if (is_gathered(v, h)) call ask(x, 64, h)
       return
     else if (code == o_store) then
       lane(v) = type_bytes(type)

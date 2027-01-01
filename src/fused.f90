@@ -4,7 +4,7 @@ module fused
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_is_real, t_f32, t_f64, o_constant, o_add, o_subtract, o_multiply, o_fence, o_call, o_call_address
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, block_of, first_of, next_of, lanes_of, end_value, &
-                    operand, operand_from, has_list, unlink, resolve, final_value, grow, c_fused, c_phi, c_add_subtract
+                    operand, operand_from, has_list, unlink, resolve, final_value, grow, c_fused, c_phi, c_add_subtract, is_fused
   use edges, only: sequence, reached_count
   use processor, only: has_fma
   implicit none
@@ -12,7 +12,8 @@ module fused
   public :: fuse_products
 
   integer, allocatable :: uses(:), sums(:)           ! of each product: all uses, and those that can take it in
-  !$omp threadprivate(uses, sums)
+  integer, allocatable :: depends(:)                 ! on a sum with this product
+  !$omp threadprivate(uses, sums, depends)
 
 contains
 
@@ -21,9 +22,11 @@ contains
     if (.not. has_fma) return
     call grow(uses, values_count + 1)
     call grow(sums, values_count + 1)
+    call grow(depends, values_count + 1)
     do i = 1, values_count
       uses(i) = 0
       sums(i) = 0
+      depends(i) = 0
     end do
     do i = 1, reached_count
       v = first_of(sequence(i))
@@ -60,15 +63,48 @@ contains
           x = x_of(v)
           y = y_of(v)
           if (fits(y, v)) then
-            if (uses(y) == sums(y)) call fuse(v, y, x, .true.)
+            if (sums(y) > 1 .and. uses(y) == sums(y)) call keep_if_sums_follow((y))
+            if (uses(y) == sums(y) .or. n_of(y) == is_fused) call fuse(v, y, x, .true.)
           else if (fits(x, v)) then
-            if (uses(x) == sums(x)) call fuse(v, x, y, .false.)
+            if (sums(x) > 1 .and. uses(x) == sums(x)) call keep_if_sums_follow((x))
+            if (uses(x) == sums(x) .or. n_of(x) == is_fused) call fuse(v, x, y, .false.)
           end if
         end if
         v = next
       end do
     end do
   end subroutine fuse_products
+
+  ! One sum with the product m depends on another one, as in y = a + m, rest = (a - y) + m. Then the rest is that of a rounded product
+  subroutine keep_if_sums_follow(m)
+    integer, intent(in) :: m
+    integer :: w, count
+    count = 0
+    w = next_of(m)
+    do while (w > 0 .and. count < uses(m))
+      if (is_sum(w)) then
+        if (x_of(w) == m .or. y_of(w) == m) then
+          count = count + 1
+          if (follows((x_of(w)), m) .or. follows((y_of(w)), m)) then
+            sums(m) = -1
+            return
+          end if
+          depends(w) = m
+        end if
+      end if
+      if (.not. has_list(code_of(w))) then
+        if (follows((x_of(w)), m) .or. follows((y_of(w)), m) .or. follows((z_of(w)), m)) depends(w) = m
+      end if
+      w = next_of(w)
+    end do
+  end subroutine keep_if_sums_follow
+
+  function follows(w, m) result(answer)
+    integer, intent(in) :: w, m
+    logical :: answer
+    answer = .false.
+    if (w > 0) answer = depends(w) == m .and. block_of(w) == block_of(m)
+  end function follows
 
   subroutine count_one(v)
     integer, intent(in) :: v
@@ -85,7 +121,8 @@ contains
     integer, intent(in) :: m, v
     logical :: answer
     integer :: w
-    answer = .false.
+    answer = code_of(m) == o_multiply .and. n_of(m) == is_fused .and. n_of(v) == is_fused
+    if (answer .or. n_of(v) == is_fused) return
     if (code_of(m) /= o_multiply .or. block_of(m) /= block_of(v) .or. lanes_of(m) /= lanes_of(v)) return
     if (x_of(v) == y_of(v) .or. (code_of(v) == c_add_subtract .and. m == y_of(v))) return
     w = x_of(v) + y_of(v) - m

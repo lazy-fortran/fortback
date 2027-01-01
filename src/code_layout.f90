@@ -4,12 +4,14 @@ module code_layout
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: o_constant, o_local, o_multiply
   use values, only: code_of, type_of, x_of, y_of, n_of, next_of, operand, operand_from, block_count, first_of, end_kind, to_1, &
-                    order, order_count, class_of, lanes_of, is_constant, grow, c_phi, e_jump
+                    to_2, order, order_count, class_of, lanes_of, is_constant, grow, c_phi, e_jump, e_branch
+  use edges, only: loop_head
   use registers, only: register_of, slot_of, is_made_again, enter_block, leave_block, list_stays
   use processor, only: first_slot
   implicit none
   private
-  public :: goal, find_goals, following, needs_frame, known_zeros, power_of, has_register, place_or_none, stands_in_slot
+  public :: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, has_register, place_or_none
+  public :: stands_in_slot
   public :: list_moves, next_move, drop_move, move_to, move_from, move_value, move_class, way_none, way_ring, way_made, way_copy
 
   integer, allocatable :: goal(:)                    ! where a jump to a block leads, behind blocks without any instruction
@@ -79,6 +81,23 @@ contains
       if (goal(goal(b)) /= goal(b)) goal(b) = b
     end do
   end subroutine find_goals
+
+  ! The place in order of the block that jumps back to the block at place i, if only blocks of this loop stand between them, or 0
+  function end_of_loop(i) result(last)
+    integer, intent(in) :: i
+    integer :: last, k, b
+    last = 0
+    do k = i, order_count
+      b = order(k)
+      if (loop_head(b) /= order(i)) return
+      if (goal(b) /= b .and. k > i) cycle
+      if (end_kind(b) /= e_jump .and. end_kind(b) /= e_branch) cycle
+      if (goal(to_1(b)) == order(i)) last = k
+      if (end_kind(b) == e_branch) then
+        if (goal(to_2(b)) == order(i)) last = k
+      end if
+    end do
+  end function end_of_loop
 
   function known_zeros(v) result(bits)               ! the last binary digits that are 0 in any case, up to 5
     integer, intent(in) :: v

@@ -11,11 +11,12 @@ module machine_code
   use values, only: grow_long, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, next_of, operand, operand_from, &
                     block_count, first_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
                     case_to, order, order_count, frame_bytes, class_of, lanes_of, wide_name, c_splat, c_reduce, c_wide, c_quiet, &
-                    c_fused, c_wide_call, c_second, c_pair, c_lane, c_swap, c_numbers, c_rare, &
+                    c_fused, c_wide_call, c_second, c_pair, c_lane, c_swap, c_numbers, c_rare, is_commutative, &
                     wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, &
                     e_jump, e_branch, e_switch, e_return
-  use code_layout, only: goal, find_goals, following, needs_frame, known_zeros, power_of, has_register, place_or_none, &
-    stands_in_slot, list_moves, next_move, drop_move, move_to, move_from, move_value, move_class, way_none, way_ring, way_made
+  use code_layout, only: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, has_register, &
+                         place_or_none, stands_in_slot, list_moves, next_move, drop_move, move_to, move_from, move_value, &
+                         move_class, way_none, way_ring, way_made
   use registers, only: register_of, slot_of, slots, has_wide_slots, is_folded, is_made_again, needs_place, is_used, &
                        enter_block, leave_block, &
                        list_stays, stay_now, stay_register, loads_at, stores_at
@@ -25,7 +26,9 @@ module machine_code
                           place_bytes, at_place, with_memory, is_wide_now, second_now, vex_operand, &
                           m_label
   use processor, only: has_avx2, first_slot
-  use wide_code, only: long_now, wide_pair, wide_halves, wide_half, wide_twice, wide_swap, wide_lane
+  use wide_code, only: long_now, wide_pair, wide_halves, wide_half, wide_twice, wide_swap, wide_lane, wide_lane_bits, &
+                       wide_lanes_of_two, &
+                       wide_multiply_short
   use wide_code, only: scratch, in_memory, wide_copy, wide_load, wide_store, wide_splat, wide_reduce, wide_operation, &
                        wide_shift, wide_compare, wide_select, wide_convert, wide_load_some, wide_store_some, wide_bits, &
                        wide_multiply_long, write_fused, wide_signs
@@ -119,23 +122,6 @@ contains
     end if
     if (is_used(rbp)) call with_memory(0, 1, code, rbp, r15, place)
   end subroutine move_kept
-
-  ! The place in order of the block that jumps back to the block at place i, if only blocks of this loop stand between them, or 0
-  function end_of_loop(i) result(last)
-    integer, intent(in) :: i
-    integer :: last, k, b
-    last = 0
-    do k = i, order_count
-      b = order(k)
-      if (loop_head(b) /= order(i)) return
-      if (goal(b) /= b .and. k > i) cycle
-      if (end_kind(b) /= e_jump .and. end_kind(b) /= e_branch) cycle
-      if (goal(to_1(b)) == order(i)) last = k
-      if (end_kind(b) == e_branch) then
-        if (goal(to_2(b)) == order(i)) last = k
-      end if
-    end do
-  end function end_of_loop
 
   ! Where a block begins while the upper halves of the registers are in use: from the first operation with lanes to c_quiet
   subroutine find_wide_blocks()
@@ -524,7 +510,14 @@ contains
       call put_byte_to(a2_text, 10)
       call copy(home(v), xmm0, class_of(type_of(v)))
     case (c_lane)
-      call wide_lane(home(v), fetch((x_of(v)), xmm0, table), int(n_of(v)))
+      r = fetch((x_of(v)), xmm0, table)
+      if (type_is_real(type_of(v))) then
+        call wide_lane(home(v), r, int(n_of(v)))
+      else if (n_of(v) == 0) then
+        call copy(home(v), r, 2)
+      else
+        call wide_lane_bits(home(v), r)
+      end if
     case (c_second)
       call copy(home(v), xmm1, class_of(type_of(v)))
     case (c_reduce)
@@ -548,7 +541,7 @@ contains
   subroutine write_wide(v, table)                    ! an operation with several lanes
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
-    integer :: code, x, y, z, d, bytes, lanes
+    integer :: code, x, y, z, d, bytes, lanes, spare
     code = code_of(v)
     lanes = lanes_of(v)
     bytes = type_bytes(type_of(v))
@@ -587,7 +580,10 @@ contains
       call load_four(d, (x_of(v)))
     else if (code == c_lane) then
       call wide_half(d, fetch((x_of(v)), xmm0, table), int(n_of(v)))
-    else if (code >= o_add .and. code <= o_divide .and. type_is_real(type_of(v))) then
+    else if (code == o_multiply .and. bytes == 8 .and. .not. type_is_real(type_of(v)) .and. n_of(v) == 2) then
+      call fetch_two(v, x, y, table)
+      call wide_multiply_short(d, x, y)
+    else if (takes_slot(code, type_of(v))) then
       call fetch_two(v, x, y, table)
       call wide_operation(code, d, x, y, (type_of(v)))
     else
@@ -609,7 +605,19 @@ contains
         return
       end if
       if (code == c_pair) then
+        if (is_folded(y_of(v))) then
+          call find_memory((y_of(v)), table)
+          if (lanes == 2) call vex_operand(1, 1, 0, 0, 22, d, x)               ! vmovhpd
+          if (lanes == 4) call wide_halves(d, x, in_memory)
+          call settle(v)
+          return
+        end if
         y = fetch((y_of(v)), xmm1, table)
+        if (n_of(v) > 0) then
+          call wide_lanes_of_two(d, x, y, int(n_of(v)) - 1)
+          call settle(v)
+          return
+        end if
         if (lanes == 2) call wide_pair(d, x, y)
         if (lanes == 4) call wide_halves(d, x, y)
         call settle(v)
@@ -622,7 +630,9 @@ contains
       if (code == c_swap) then
         call wide_swap(d, x, n_of(v) == 1)
       else if (code == c_fused) then
-        call fetch_factor_and_term(v, scratch, y, z, table)
+        spare = scratch
+        if (d /= x .and. register_of(y_of(v)) /= d) spare = d  ! there the instruction needs no copy of it
+        call fetch_factor_and_term(v, spare, y, z, table)
         call write_fused(d, x, y, z, int(n_of(v)), bytes, .true.)
       else if (code == c_select) then
         z = fetch((z_of(v)), scratch, table)
@@ -634,7 +644,7 @@ contains
       else if (code == o_shift_left .or. code == o_shift_right) then
         call wide_shift(code, d, x, (type_of(v)), int(n_of(v)))
       else if (code == o_multiply .and. bytes == 8 .and. .not. type_is_real(type_of(v))) then
-        call wide_multiply_long(d, x, y, n_of(v) == 2)
+        call wide_multiply_long(d, x, y)
       else
         call wide_operation(code, d, x, y, (type_of(v)))
       end if
@@ -682,7 +692,15 @@ contains
     y_of(v) = x
   end subroutine put_slot_second
 
-  ! The operands of an addition, subtraction, multiplication or division of real numbers with lanes, x in a register
+  function takes_slot(code, type) result(answer)     ! the second operand of this operation with lanes can stand in memory
+    integer, intent(in) :: code, type
+    logical :: answer
+    answer = code == o_add .or. code == o_subtract
+    if (type_is_real(type)) answer = answer .or. code == o_multiply .or. code == o_divide
+    if (.not. type_is_real(type)) answer = answer .or. code == o_and .or. code == o_or .or. code == o_xor
+  end function takes_slot
+
+  ! The operands of an operation with lanes, x in a register
   subroutine fetch_two(v, x, y, table)
     integer, intent(in) :: v
     integer, intent(out) :: x, y
@@ -690,7 +708,7 @@ contains
     integer :: first, second
     first = x_of(v)
     second = y_of(v)
-    if (code_of(v) == o_add .or. code_of(v) == o_multiply) then
+    if (is_commutative(code_of(v))) then
       if (stands_in_wide_slot(first) .and. .not. is_folded(second) .and. .not. stands_in_wide_slot(second)) then
         first = y_of(v)
         second = x_of(v)

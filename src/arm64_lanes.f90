@@ -10,7 +10,7 @@ module arm64_lanes
   private
   public :: lanes_copy, lanes_bits, lanes_splat, lanes_splat_real, lanes_pair, lanes_lane, lanes_swap, lanes_operation, &
             lanes_multiply_long, lanes_fused, lanes_shift, lanes_compare, lanes_select, lanes_convert, lanes_reduce, &
-            lanes_narrow_bits
+            lanes_narrow_bits, lanes_lane_bits
   public :: lanes_scratch
 
   integer, parameter :: lanes_scratch = 30, second_scratch = 29, third_scratch = 28, spare = 31        ! no value has them
@@ -28,7 +28,8 @@ module arm64_lanes
                                i_wider_unsigned = 788571136, i_narrower = 237053952
   integer(int64), parameter :: i_long_product = 782286848, i_real_wider = 241268736, i_real_narrower = 241264640, &
                                i_to_whole = 245479424, i_from_whole = 237099008
-  integer(int64), parameter :: i_swap = 1845510144, i_two_low = 1321220096, i_high_from = 1847084032, i_second_lane = 1578632192
+  integer(int64), parameter :: i_swap = 1845510144, i_two_low = 1321220096, i_two_high = 1321236480
+  integer(int64), parameter :: i_high_from = 1847084032, i_second_lane = 1578632192
 
 contains
 
@@ -70,9 +71,15 @@ contains
     call word(1308623872_int64 + 65536_int64*bytes + 32*x + d)
   end subroutine lanes_splat_real
 
-  subroutine lanes_pair(d, x, y)                     ! two real numbers of 8 bytes
-    integer, intent(in) :: d, x, y
-    call operate(i_two_low, 0, 0, d, x, y)
+  subroutine lanes_lane_bits(d, x, lane)             ! umov: lane 0 or 1 of two into a register for integers
+    integer, intent(in) :: d, x, lane
+    call word(1309162496_int64 + 1048576_int64*lane + 32*x + d)
+  end subroutine lanes_lane_bits
+
+  subroutine lanes_pair(d, x, y, lane)               ! lane 0 or 1 of x and of y
+    integer, intent(in) :: d, x, y, lane
+    if (lane == 0) call operate(i_two_low, 0, 0, d, x, y)
+    if (lane == 1) call operate(i_two_high, 0, 0, d, x, y)
   end subroutine lanes_pair
 
   subroutine lanes_lane(d, x, lane)                  ! lane 0 or 1 of two as a number

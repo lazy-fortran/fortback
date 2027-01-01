@@ -9,7 +9,8 @@ module loops
                     order_count, block_count, first_of, end_kind, end_value, end_type, to_1, to_2, has_list, same_as, new_block, &
                     new_operands, make_value, link_first, link_last, link_before, unlink, resolve, is_pure, is_constant, is_short, &
                     grow, c_phi, e_jump, e_branch, m_pure, c_rare, index_of
-  use values, only: s_nothing, fact_of, fact_outside, fact_scope, scope_start, final_block, fact_base, fact_bytes, final_value
+  use values, only: s_nothing, fact_of, fact_object, fact_outside, fact_scope, scope_start, final_block, fact_base, fact_bytes, &
+                    final_value
   use memory, only: is_named, state_block
   use simplify, only: state_of
   use fixed_data, only: is_fixed
@@ -28,6 +29,7 @@ module loops
   integer, allocatable :: is_number(:)               ! of the present loop once it is written out. 2: a number, 1: from tables
   integer, parameter :: most_rounds = 16, most_copies = 300
   integer, parameter :: most_with_branches = 8       ! rounds of a loop with several blocks
+  integer, parameter :: body_for_table = 12          ! the same for each number that such a function takes from a table
   integer, parameter :: body_of_function = 35        ! operations of a function in place of its call, which counts as one
   integer, allocatable :: parts(:)                   ! its blocks, the first one is its head
   integer, allocatable :: part_copy(:)               ! of a block of the loop in the present round
@@ -188,6 +190,7 @@ contains
         if ((is_pure(code_of(v)) .or. code_of(v) == o_load) .and. follows_from_tables(v, h)) is_number(v) = 1
         if (.not. is_distance(v, h)) halves = halves + 2 - is_number(v)
         if (code_of(v) == c_rare) halves = halves - 2*body_of_function
+        if (is_in_known_table(v)) halves = halves - 2*body_for_table
       end if
       v = next_of(v)
     end do
@@ -657,12 +660,26 @@ contains
     end do
   end subroutine move_out_of_loops
 
+  function is_in_known_table(v) result(answer)       ! a load from a table of a function. It has all places that are asked for
+    integer, intent(in) :: v
+    logical :: answer
+    integer :: f
+    answer = .false.
+    if (code_of(v) /= o_load) return
+    f = fact_of(v)
+    do while (f > 0 .and. .not. answer)
+      answer = fact_object(f) == 3 .and. fact_bytes(f) > 0
+      f = fact_outside(f)
+    end do
+  end function is_in_known_table
+
   function can_always_be_loaded(v) result(answer)    ! its memory is there also where the program does not load it
     integer, intent(in) :: v
     logical :: answer
     integer :: f, x
     integer(int64) :: at
     answer = is_named((x_of(v)))
+    if (.not. answer) answer = is_in_known_table(v)
     f = fact_of(v)
     do while (f > 0 .and. .not. answer)
       at = n_of(v)
