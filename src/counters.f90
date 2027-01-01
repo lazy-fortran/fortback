@@ -1,15 +1,16 @@
 ! The fewer counters a loop has, the fewer registers and additions it needs. Behind the passes that make addresses into counters of
 ! their own, two passes take counters away again:
 !
-! drop_counters: a loop often counts its rounds down beside an index that counts up. The index alone is enough: the loop ends when
-! it has its last value, which is known in front.
+! drop_counters: a loop often counts its rounds beside an index or an address. The other one alone is enough: the loop ends when it
+! has its last value, which is known in front.
 !
 ! share_counters: two addresses that grow by the same number keep their distance. One of them becomes distance + other, which the
 ! processor adds within the load or store.
 module counters
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_bytes, type_is_real, t_i32, t_i64, t_u64, o_load, o_store, o_constant, o_add, o_subtract, o_multiply, &
-                o_equal, o_not_equal, o_less_equal, o_greater, o_convert, o_local, o_parameter
+                o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert, &
+                o_local, o_parameter
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, first_of, next_of, index_of, operand, &
                     operand_from, end_kind, end_value, to_1, to_2, has_list, make_value, link_last, link_before, is_constant, &
                     is_short, grow, c_phi, e_jump, e_branch
@@ -136,22 +137,24 @@ contains
   subroutine drop_counter(h, is_changed)
     integer, intent(in) :: h
     logical, intent(inout) :: is_changed
-    integer :: test, next, rounds, step, best, v, type, last_value
-    integer(int64) :: n
+    integer :: test, next, rounds, step, best, v, type, last_value, count
+    integer(int64) :: n, by, most, known
     if (end_kind(last_block) /= e_branch) return
     test = end_value(last_block)
     if (test > counted) return
-    if (code_of(test) /= o_greater .and. code_of(test) /= o_less_equal) return
     next = x_of(test)
-    if (.not. goes_on(test, next, last_block, h)) return
+    if (next == 0) return
     if (code_of(next) /= o_add) return
     rounds = x_of(next)
     if (code_of(rounds) /= c_phi) return
     if (block_of(rounds) /= h) return
     if (.not. is_counter(rounds)) return
     if (from_last(rounds) /= next .or. .not. is_constant(y_of(next))) return
-    if (n_of(y_of(next)) /= -1 .or. uses(rounds) /= 1 .or. uses(next) /= 2 .or. uses(test) /= 1) return
-    if (.not. is_positive((from_start(rounds)), start_block)) return
+    if (uses(rounds) /= 1 .or. uses(next) /= 2 .or. uses(test) /= 1) return
+    call find_rounds(test, next, rounds, h, known, by)
+    if (known == 0 .and. by == 0) return
+    most = 1024                                      ! so that the index has its last value only once
+    if (known > 0) most = 1073741824_int64
     best = 0                                         ! the index with most other uses
     v = first_of(h)
     do while (v > 0)
@@ -159,8 +162,15 @@ contains
       if (v /= rounds .and. is_counter(v)) then
         step = from_last(v)
         if (is_constant(y_of(step))) then
-          n = n_of(y_of(step))                       ! below 1024 so that it has its last value only once
-          if (n > 0 .and. n <= 1024 .and. uses(v) >= 2) then
+          n = n_of(y_of(step))
+          if (n > 0 .and. n <= most .and. uses(v) >= 2) then
+            if (by > 1) then                         ! the distance of the other counter is a multiple of this
+              if (mod(n, by) /= 0) n = 0
+            end if
+            if (n == 0) then
+              v = next_of(v)
+              cycle
+            end if
             if (best == 0) then
               best = v
             else if (uses(v) > uses(best)) then
@@ -175,8 +185,17 @@ contains
     type = type_of(best)
     step = from_last(best)
     n = n_of(y_of(step))
-    last_value = from_start(rounds)
-    if (n > 1) last_value = made(start_block, 0, o_multiply, type, last_value, number(start_block, 0, type, n))
+    if (known > 0) then
+      last_value = number(start_block, 0, type, known*n)
+    else
+      last_value = from_start(rounds)
+      if (by > 0) then
+        n = n/by
+        count = y_of(test)
+        last_value = made(start_block, 0, o_subtract, t_i64, count, last_value)
+      end if
+      if (n > 1) last_value = made(start_block, 0, o_multiply, type, last_value, number(start_block, 0, type, n))
+    end if
     last_value = made(start_block, 0, o_add, type, last_value, (from_start(best)))
     v = make_value(o_not_equal, t_i32, step, last_value, 0_int64)
     if (to_1(last_block) /= h) code_of(v) = o_equal
@@ -189,6 +208,56 @@ contains
     end_value(last_block) = v
     is_changed = .true.
   end subroutine drop_counter
+
+  ! How often the loop runs. known: this number, if it is fixed. by = -1: as often as the counter says at the beginning, by > 0: the
+  ! counter grows by this number until it is equal to a value from in front. Both 0: none of these
+  subroutine find_rounds(test, next, rounds, h, known, by)
+    integer, intent(in) :: test, next, rounds, h
+    integer(int64), intent(out) :: known, by
+    integer(int64) :: step, distance
+    integer :: code, limit
+    known = 0
+    by = 0
+    step = n_of(y_of(next))
+    if (step == -1) then
+      if (goes_on(test, next, last_block, h)) then
+        if (is_positive((from_start(rounds)), start_block)) by = -1
+      end if
+      return
+    end if
+    code = code_of(test)
+    if (to_1(last_block) == to_2(last_block) .or. step < 1 .or. step > 1024) return
+    if (to_1(last_block) /= h) then                  ! then the loop ends if the answer is yes
+      select case (code)
+      case (o_equal)
+        code = o_not_equal
+      case (o_greater_equal)
+        code = o_less
+      case (o_greater)
+        code = o_less_equal
+      case default
+        return
+      end select
+    end if
+    limit = y_of(test)
+    if (type_is_real(a_of(test)) .or. type_bytes(a_of(test)) /= 8) return
+    if (code == o_not_equal .and. .not. is_constant(limit)) then
+      if (is_outside(limit, h)) by = step
+      return
+    end if
+    if (.not. is_constant(limit) .or. .not. is_constant(from_start(rounds))) return
+    if (abs(n_of(limit)) > 2147483648_int64 .or. abs(n_of(from_start(rounds))) > 2147483648_int64) return
+    if (a_of(test) == t_u64 .and. min(n_of(limit), n_of(from_start(rounds))) < 0) return
+    distance = n_of(limit) - n_of(from_start(rounds))
+    select case (code)
+    case (o_not_equal)
+      if (distance > 0 .and. mod(distance, step) == 0) known = distance/step
+    case (o_less)
+      known = max(1_int64, (distance + step - 1)/step)
+    case (o_less_equal)
+      known = max(1_int64, (distance + step)/step)
+    end select
+  end subroutine find_rounds
 
   function goes_on(test, v, b, to) result(answer)    ! the branch of block b leads to another one exactly if v > 0
     integer, intent(in) :: test, v, b, to

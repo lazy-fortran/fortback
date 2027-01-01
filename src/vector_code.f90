@@ -8,13 +8,15 @@ module vector_code
                     order_count, first_of, end_kind, end_value, to_1, to_2, new_block, new_operands, make_value, link_last, &
                     grow, fact_of, lanes_of, wide_name, wide_used, c_phi, c_bits, c_select, c_rare, &
                     c_splat, c_reduce, c_wide, c_quiet, c_lane, c_pair, &
-                    c_wide_call, wide_form, e_jump, e_branch, stands_before, is_fused, is_rounded, is_constant
+                    c_wide_call, wide_form, e_jump, e_branch, stands_before, is_fused, is_rounded, is_constant, &
+                    same_as, link_before, unlink
   use edges, only: add_from, add_operand
   use loops, only: front_of
   use processor, only: has_avx2, is_arm64
   use number_ranges, only: find_range, is_never_negative, has_32_bits
   use vector_loops, only: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, role, need, lane, stride, twin, wide, &
-                          uses, last_value, begun, kept, rest, counter, limit, first_step, needs_last, steps, step_value, &
+                          uses, last_value, begun, kept, rest, counter, limit, first_step, needs_last, needs_sums, &
+                          steps, step_value, &
                               step_bytes, &
                           from_round, from_front, role_of, minus_zero, part_sum, most_terms, is_gathered, is_spread, partner_of, &
                           r_strided, step_of
@@ -54,6 +56,7 @@ contains
   !   loop
   !   behind:  sums, are there rounds left?        otherwise the exit of h
   !
+  ! If only sums are needed behind the loop, both exits meet in one more block, where each sum comes from h or from behind.
   ! If nothing behind the loop needs values from it and it calculates enough, the rest is one more round with a mask, and h is only
   ! for processors without AVX2 and for memory that overlaps:
   !
@@ -74,7 +77,7 @@ contains
   subroutine build(h)
     integer, intent(in) :: h
     integer :: front, question, prepare, loop, behind, exit_block, v, count, least, k, new_rest, now_rest, type, left, index
-    integer :: copies, joined
+    integer :: copies, joined, more
     logical :: has_mask
     wide_used = .true.
     front = front_of(h)
@@ -86,7 +89,9 @@ contains
     if (.not. has_mask .and. .not. has_steps(h)) copies = copies_for(h)
     k = 0
     if (copies > 1) k = 3
-    call new_blocks(h, 4 + k, question)
+    more = 0
+    if (needs_sums .and. .not. needs_last) more = 1
+    call new_blocks(h, 4 + k + more, question)
     prepare = question + 1
     joined = question + 4
     loop = question + 2 + k
@@ -152,6 +157,10 @@ contains
     end_value(behind) = compared(behind, o_equal, type, left, whole(behind, type, 0_int64))
     to_1(behind) = exit_block
     to_2(behind) = h
+    if (more == 1) then
+      call join_sums(h, behind, behind + 1, exit_block)
+      return
+    end if
     k = 0
     v = first_of(exit_block)
     if (v > 0) then
@@ -159,6 +168,49 @@ contains
     end if
     if (k == 1) call add_from(exit_block, h, behind)
   end subroutine build
+
+  ! The block both goes to the exit. What a sum has there is new: h keeps a copy of its last operation for itself
+  subroutine join_sums(h, behind, both, exit_block)
+    integer, intent(in) :: h, behind, both, exit_block
+    integer :: v, w, next, k, from_lanes
+    to_1(behind) = both
+    if (to_1(h) == exit_block) then
+      to_1(h) = both
+    else
+      to_2(h) = both
+    end if
+    end_kind(both) = e_jump
+    to_1(both) = exit_block
+    v = first_of(exit_block)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) exit
+      do k = x_of(v), x_of(v) + y_of(v) - 1
+        if (operand_from(k) == h) operand_from(k) = both
+      end do
+      v = next_of(v)
+    end do
+    v = first_of(h)
+    do while (v > 0)
+      if (code_of(v) /= c_phi) exit
+      if (role(v) == r_sum .or. role(v) == r_ordered) then
+        next = from_round(v, h)
+        w = make_value((code_of(next)), (type_of(next)), (x_of(next)), (y_of(next)), (n_of(next)))
+        a_of(w) = a_of(next)
+        z_of(w) = z_of(next)
+        call link_before(w, next)
+        from_lanes = 0
+        do k = x_of(v), x_of(v) + y_of(v) - 1
+          if (operand_from(k) == behind) from_lanes = operand(k)
+          if (operand_from(k) == h) operand(k) = w
+        end do
+        k = new_phi(both, behind, (type_of(next)), from_lanes)
+        call close_phi(k, h, w)
+        same_as(next) = k
+        call unlink(next)
+      end if
+      v = next_of(v)
+    end do
+  end subroutine join_sums
 
   ! How many rounds of the new loop one of the unrolled loop does. 1: none, because other things than its end take the time
   function copies_for(h) result(copies)
@@ -560,7 +612,7 @@ contains
     logical :: answer
     integer :: v, work
     answer = .false.
-    if (needs_last .or. is_arm64 .or. has_steps(h)) return             ! ARM has no loads and stores with masks
+    if (needs_last .or. needs_sums .or. is_arm64 .or. has_steps(h)) return       ! ARM has no loads and stores with masks
     work = 0
     v = first_of(h)
     do while (v > 0)

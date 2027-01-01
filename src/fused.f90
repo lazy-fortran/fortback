@@ -214,7 +214,8 @@ contains
     logical :: answer
     integer :: w
     answer = code_of(m) == o_multiply .and. n_of(m) == is_fused .and. n_of(v) == is_fused
-    if (answer .or. n_of(v) == is_fused .or. n_of(m) == is_rounded .or. rounds_products) return
+    if (answer .or. n_of(v) == is_fused) return
+    if ((n_of(m) == is_rounded .or. rounds_products) .and. .not. is_zero(x_of(v) + y_of(v) - m)) return
     if (code_of(m) /= o_multiply .or. block_of(m) /= block_of(v) .or. lanes_of(m) /= lanes_of(v)) return
     if (x_of(v) == y_of(v)) return
     if (code_of(v) == c_add_subtract .and. m == y_of(v)) then
@@ -229,6 +230,13 @@ contains
     end do
     answer = w == v
   end function fits
+
+  function is_zero(x) result(answer)                 ! 0 + x*y only changes the sign of a zero, also with one rounding
+    integer, intent(in) :: x
+    logical :: answer
+    answer = .false.
+    if (x > 0) answer = code_of(x) == o_constant .and. n_of(x) == 0
+  end function is_zero
 
   ! The same number in both lanes times exchanged ones: the second part of a complex product, for which ARM64 has an instruction
   function is_turned_product(m) result(answer)

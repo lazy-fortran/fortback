@@ -10,12 +10,13 @@ module values
                 o_negate, o_equal, o_not_equal, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, &
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
                 o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere, o_shared, &
-                o_any_order, o_pure, o_candidate, o_one_rounding, o_rounded, o_subtract
+                o_any_order, o_pure, o_candidate, o_one_rounding, o_rounded, o_distant, o_subtract
   use processor, only: is_arm64
   implicit none
   private
   public :: stands_before
   public :: m_mark, m_complete_mark, m_take, m_release, m_pure, is_fused, is_rounded, add_variable, wide_form
+  public :: is_distant
   public :: lanes_of, wide_name, wide_used, rare_used, c_splat, c_reduce, c_wide, c_quiet, c_fused, c_wide_call, c_second
   public :: f_always, f_itself, c_given, c_pair, c_lane, c_swap, c_add_subtract, c_numbers, c_rare, c_by_lane
   public :: c_phi, c_bits, c_select, e_none, e_jump, e_branch, e_switch, e_return
@@ -74,6 +75,7 @@ module values
   integer, allocatable :: code_of(:), type_of(:), x_of(:), y_of(:), z_of(:), index_of(:), scale_of(:), a_of(:)
   integer(int64), allocatable :: n_of(:)
   integer, allocatable :: lanes_of(:)                ! 0: an ordinary value
+  integer, allocatable :: is_distant(:)              ! 1: a number of bytes that is rarely the size of an element
   integer :: wide_name                               ! of the procedure that tells what the processor has, 0: none
   logical :: wide_used                               ! there are values with lanes
   logical :: rare_used                               ! and c_rare
@@ -158,7 +160,7 @@ module values
   integer, allocatable :: label_block(:)
   integer :: labels, label_shift                     ! of all procedures read here. The shift is that of the present one
   logical :: is_correct
-  !$omp threadprivate(values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, a_of, n_of, lanes_of, wide_name)
+  !$omp threadprivate(values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, a_of, n_of, lanes_of, is_distant, wide_name)
   !$omp threadprivate(wide_used, rare_used, block_of, next_of, before_of, same_as, operand, operand_from, operands, fact_of, facts)
   !$omp threadprivate(fact_waited, has_waiting, fact_scope, fact_outside, fact_object, fact_base, fact_bytes, kept_fact)
   !$omp threadprivate(waiting_fact, scopes, scope_start, joined_to, block_count, first_of, last_of, end_kind, end_value)
@@ -228,6 +230,7 @@ contains
     call grow(same_as, count)
     call grow(fact_of, count)
     call grow(lanes_of, count)
+    call grow(is_distant, count)
   end subroutine need_value_room
 
   ! ------ Values
@@ -260,6 +263,7 @@ contains
     same_as(v) = 0
     fact_of(v) = 0
     lanes_of(v) = 0
+    is_distant(v) = 0
   end function make_value
 
   subroutine link_last(b, v)
@@ -651,6 +655,8 @@ contains
     case (o_elsewhere, o_any_order, o_candidate, o_one_rounding)
     case (o_rounded)
       if (code_of(stack(depth)) == o_multiply .and. n_of(stack(depth)) == 0) n_of(stack(depth)) = is_rounded
+    case (o_distant)
+      if (code_of(stack(depth)) == o_load) is_distant(stack(depth)) = 1
     case (o_pure)
       call note_pure(list, i)
     case (o_vectors)

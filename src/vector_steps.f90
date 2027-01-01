@@ -85,7 +85,10 @@ contains
           if (is_gathered(v, h)) then
             if (.not. has_neighbour(v, h)) return
           else
-            if (partner_of(v) == 0) return
+            if (partner_of(v) == 0) then             ! a real number for both parts: twice in a register, then two of these in one
+              if (code_of(v) == o_store .or. type_of(v) /= t_f64 .or. is_spread(v, h)) return
+              gain = gain - 4
+            end if
             gain = gain + 2
           end if
         else if (type_of(v) == t_f64) then

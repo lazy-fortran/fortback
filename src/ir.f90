@@ -14,7 +14,7 @@ module ir
             o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, &
             o_elsewhere, o_shared, o_fixed, o_any_order, o_pure, o_candidate, o_round, o_one_rounding, &
             o_quick, o_absolute, o_smaller, o_larger, o_round_down, o_choose, &
-            o_stage, o_input, o_flat_input, o_output, o_sample, o_rounded, plain_calls
+            o_stage, o_input, o_flat_input, o_output, o_sample, o_rounded, o_distant, plain_calls
 
   integer, parameter :: t_none = 0, t_i8 = 1, t_i16 = 2, t_i32 = 3, t_i64 = 4, t_u8 = 5, t_u16 = 6, t_u32 = 7, t_u64 = 8, &
                         t_f32 = 9, t_f64 = 10
@@ -54,7 +54,8 @@ module ir
   integer, parameter :: o_pure = 62, o_candidate = 63, o_round = 64, o_one_rounding = 65
   integer, parameter :: o_quick = 66, o_absolute = 67, o_smaller = 68, o_larger = 69, o_round_down = 70, o_choose = 71
   integer, parameter :: o_stage = 72, o_input = 73, o_flat_input = 74, o_output = 75, o_sample = 76, o_rounded = 77
-  integer, parameter :: operation_count = 77
+  integer, parameter :: o_distant = 78
+  integer, parameter :: operation_count = 78
 
   character(len=17), parameter :: operation_name(operation_count) = [ &
     'procedure        ', 'end_procedure    ', 'data             ', 'end_data         ', 'zeros            ', &
@@ -73,7 +74,7 @@ module ir
     'pure             ', 'candidate        ', 'round            ', &
     'one_rounding     ', 'quick            ', 'absolute         ', 'smaller          ', 'larger           ', &
     'round_down       ', 'choose           ', 'stage            ', 'input            ', 'flat_input       ', &
-    'output           ', 'sample           ', 'rounded          ']
+    'output           ', 'sample           ', 'rounded          ', 'distant          ']
 
   ! What stands behind the name, in this order: m name, l label, f second type, n number, t type, r type or nothing
   character(len=3), parameter :: operation_form(operation_count) = [ &
@@ -84,7 +85,7 @@ module ir
     '   ', 'n  ', 'n  ', 'l  ', 'l  ', 'n  ', 'nl ', '   ', '   ', 't  ', &
     'nl ', 'mn ', 'm  ', 'm  ', '   ', 'nl ', 'm  ', '   ', 'nl ', '   ', &
     '   ', 'mn ', 'mnr', 'n  ', '   ', '   ', 't  ', 't  ', 't  ', 't  ', &
-    't  ', 'n  ', 'tn ', 'tn ', 'tn ', 'n  ', '   ']
+    't  ', 'n  ', 'tn ', 'tn ', 'tn ', 'n  ', '   ', '   ']
 
 contains
 
@@ -122,7 +123,8 @@ contains
     do i = 1, list%count
       if (list%op(i)%code == o_fence .or. list%op(i)%code == o_object .or. &
           list%op(i)%code == o_vectors .or. list%op(i)%code == o_any_order .or. &
-          list%op(i)%code == o_rounded .or. list%op(i)%code == o_pure .or. list%op(i)%code == o_candidate) cycle
+          list%op(i)%code == o_rounded .or. list%op(i)%code == o_distant .or. &
+          list%op(i)%code == o_pure .or. list%op(i)%code == o_candidate) cycle
       count = count + 1
       op = list%op(i)
       list%op(count) = op
