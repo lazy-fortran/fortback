@@ -272,7 +272,7 @@ contains
 
   recursive subroutine treat_access(v)                         ! numbers of the address go into the instruction
     integer, intent(in) :: v
-    integer :: x, k
+    integer :: x, k, w
     x = x_of(v)
     do while (code_of(x) == o_add)
       if (.not. is_constant(y_of(x))) return
@@ -282,12 +282,15 @@ contains
       x = x_of(x)
       x_of(v) = x
     end do
+    ! An inner procedure read in the place of its call has addresses in the memory of its host without their variable. Only here all
+    ! distances are in the address. Before, it can lead into another variable
     if (code_of(x) /= o_local .or. a_of(x) > 0) return
-    k = only_variable_at(n_of(x) + n_of(v))          ! a variable of the host in an inner procedure read in its place
+    k = only_variable_at(n_of(x) + n_of(v))
     if (k == 0) return
-    k = moved_place(x, (n_of(v)), v)
-    call treat(k)
-    x_of(v) = final_value(k)
+    w = moved_place(x, (n_of(v)), v)
+    a_of(w) = k
+    call treat(w)
+    x_of(v) = final_value(w)
     n_of(v) = 0
   end subroutine treat_access
 

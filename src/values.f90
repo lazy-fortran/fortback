@@ -10,7 +10,7 @@ module values
                 o_negate, o_equal, o_not_equal, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, &
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
                 o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere, o_shared, &
-                o_any_order, o_pure, o_candidate, o_one_rounding, o_rounded, o_distant, o_subtract, o_leading_zeros, &
+                o_any_order, o_pure, o_candidate, o_one_rounding, o_rounded, o_distant, o_nest, o_subtract, o_leading_zeros, &
                 o_multiply_high
   use processor, only: is_arm64
   implicit none
@@ -145,6 +145,8 @@ module values
   integer(int64), parameter :: largest_frame = 4096
   integer :: level                                   ! of procedures within procedures now
   integer :: inside(deepest)                         ! their names
+  integer :: scope_at(deepest + 1), nest_at(deepest + 1)       ! their scopes, the whole one first, and how many others are around each
+  integer :: object_nest                             ! the same of the procedure to which the next object belongs, -1: to this one
   integer :: given                                   ! place of the values of the present one in given_value, first parameter 0
   integer, allocatable :: given_value(:), given_fact(:)
   integer :: scope                                   ! of the present one
@@ -541,6 +543,9 @@ contains
     has_late_calls = .false.
     is_expanding = .false.
     level = 0
+    scope_at(1) = s_own
+    nest_at(1) = 0
+    object_nest = -1
     facts = 0
     scopes = s_own
     scope = s_own
@@ -665,6 +670,12 @@ contains
       end if
     case (o_object)
       call note_object(n, int(list%op(i)%a))
+    case (o_nest)
+      if (list%op(i + 1)%code == o_object) then
+        object_nest = int(n)
+      else
+        nest_at(level + 1) = int(n)
+      end if
     case (o_elsewhere, o_any_order, o_candidate, o_one_rounding)
     case (o_rounded)
       if (code_of(stack(depth)) == o_multiply .and. n_of(stack(depth)) == 0) n_of(stack(depth)) = is_rounded
@@ -881,7 +892,9 @@ contains
   subroutine note_object(k, bytes)
     integer(int64), intent(in) :: k
     integer, intent(in) :: bytes
-    integer :: fact, outside
+    integer :: fact, outside, i, nest
+    nest = object_nest
+    object_nest = -1
     if (depth == 0) return
     outside = stack_fact(depth)
     if (k == 1) then
@@ -897,7 +910,16 @@ contains
       call add_fact(s_all, int(-k), outside, 0, fact)
       outside = fact
     end if
-    call add_fact(scope, int(abs(k)), outside, bytes, fact)
+    i = level
+    do while (nest >= 0 .and. i > 0)                 ! all procedures up to the one of the variable know it by this number
+      if (nest_at(i + 1) <= nest) exit
+      i = i - 1
+    end do
+    do while (i <= level)
+      call add_fact(scope_at(i + 1), int(abs(k)), outside, bytes, fact)
+      outside = fact
+      i = i + 1
+    end do
     stack_fact(depth) = fact
   end subroutine note_object
 
@@ -1191,9 +1213,9 @@ contains
   function is_counted(code) result(answer)           ! the others become no instruction, or a part of one
     integer, intent(in) :: code
     logical :: answer
-    answer = code /= o_object .and. code /= o_vectors .and. code /= o_elsewhere .and. code /= o_variable .and. &
-             code /= o_shared .and. code /= o_constant .and. code /= o_local .and. code /= o_parameter .and. &
-             code /= o_block .and. code /= o_loop .and. code /= o_end .and. code /= o_convert
+    answer = code /= o_object .and. code /= o_nest .and. code /= o_vectors .and. code /= o_elsewhere .and. &
+             code /= o_variable .and. code /= o_shared .and. code /= o_constant .and. code /= o_local .and. &
+             code /= o_parameter .and. code /= o_block .and. code /= o_loop .and. code /= o_end .and. code /= o_convert
   end function is_counted
 
   subroutine open_fitness()
@@ -1330,6 +1352,8 @@ contains
     old_scope = scope
     scopes = scopes + 1
     scope = scopes
+    scope_at(level + 1) = scope
+    nest_at(level + 1) = 0
     call grow(scope_start, scopes)
     scope_start(scope) = here
     result_place = iand(frame_bytes + 7, -8_int64)
@@ -1579,7 +1603,7 @@ contains
         last = i - 1
         return
       end if
-      if (code /= o_load .and. code /= o_object .and. .not. is_pure(code)) return
+      if (code /= o_load .and. code /= o_object .and. code /= o_nest .and. .not. is_pure(code)) return
     end do
   end subroutine find_test
 
