@@ -34,6 +34,8 @@ Operations take their operands from a stack of values and put the result there. 
 | `and or xor shift_left shift_right` `T` | a, b | integers. `shift_right` keeps the sign of signed types |
 | `negate T` | a | -a |
 | `square_root T` | a | real types |
+| `leading_zeros T` | a | `i64` or `u64`: zeros in front of the highest bit that is 1, 64 for a = 0 |
+| `multiply_high u64` | a, b | the upper 64 bits of the product with 128 bits |
 | `equal not_equal less less_equal greater greater_equal` `T` | a, b | `i32` 1 or 0 |
 | `convert T U` | value of type T | the same as type U |
 | `call NAME n T`, `call_address n T` | n values, then the address | value of type T, none without T |

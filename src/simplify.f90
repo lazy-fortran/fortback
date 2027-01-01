@@ -1,7 +1,8 @@
 ! Simpler values: numbers calculated here, constants of a chain together at its end, equal values only once, unused ones gone.
 module simplify
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: o_call, type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, &
+  use ir, only: o_leading_zeros, &
+                o_call, type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, &
                 t_f32, t_f64, o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, &
                     o_subtract, &
                 o_multiply, o_divide, o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, &
@@ -343,6 +344,15 @@ contains
     end select
   end function canonical
 
+  function zeros_before(n) result(count)             ! in front of the first bit that is 1, of 64
+    integer(int64), intent(in) :: n
+    integer(int64) :: count
+    count = 0
+    do while (count < 64 .and. ishft(n, int(count)) >= 0)
+      count = count + 1
+    end do
+  end function zeros_before
+
   recursive function simpler(v) result(w)            ! w = v: v itself, which can have changed
     integer, intent(in) :: v
     integer :: w, k, code, type
@@ -377,6 +387,10 @@ contains
     end if
     if (code == c_rare) then
       call simplify_rare(v, w)
+      return
+    end if
+    if (code == o_leading_zeros) then
+      if (is_constant(x_of(v))) w = build_constant(type, zeros_before(n_of(x_of(v))), v)
       return
     end if
     if (code < o_add .or. code > o_greater_equal) return
