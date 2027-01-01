@@ -5,7 +5,7 @@ module value_facts
                 o_constant, o_divide, o_address, o_local, o_parameter, o_load, o_add, o_multiply, o_and, o_or, o_xor, &
                 o_shift_right, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert
   use values, only: code_of, type_of, x_of, y_of, z_of, n_of, a_of, make_value, link_before, is_constant, is_short, &
-                    only_variable_at, lanes_of, c_select
+                    lanes_of, c_select
   use processor, only: inverts_divisors
   use real_arithmetic, only: calculate_real, inverse_power_of_2
   implicit none
@@ -42,10 +42,8 @@ contains
   function moved_place(x, distance, place) result(v) ! the address x of a variable or parameter, or one so many bytes behind it
     integer, intent(in) :: x, place
     integer(int64), intent(in) :: distance
-    integer :: v, a
-    a = a_of(x)
-    if (code_of(x) == o_local .and. a == 0) a = only_variable_at(n_of(x) + distance)
-    v = new_value((code_of(x)), (type_of(x)), 0, 0, 0, a, place)
+    integer :: v
+    v = new_value((code_of(x)), (type_of(x)), 0, 0, 0, (a_of(x)), place)
     n_of(v) = n_of(x) + distance
   end function moved_place
 
