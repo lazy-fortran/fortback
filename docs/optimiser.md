@@ -15,8 +15,9 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `simplify.f90` | constants, sums with the number at the end, equal values and loads once, division by constants as multiplication, unused values gone |
 | `memory.f90` | which stores a load can see, by address and by `object`. Stores that a later one overwrites are gone |
 | `branches.f90` | behind a branch its condition is a constant, a jump over a known condition leads directly to its target, stores to the same place at the end of all ways to a block become one, a choice between two whole numbers or between two loads from one object needs no jump, on x86-64 also the smaller or larger one of two real numbers, on ARM64 any of two. If one of them is what the round before has left, the jump stays, because a guess lets the next round begin earlier. If the program has just used the object, both loads take place and the condition chooses between the numbers, otherwise between the addresses |
+| `tail_calls.f90` | a procedure that calls itself and then only returns begins again with a jump |
 | `temporaries.f90` | small memory for the length of a statement becomes a local variable |
-| `loops.f90` | loops of up to 16 rounds are written out if what stays of them is short, equal calculations and loads stand in front of the loop, counters have the width of addresses |
+| `loops.f90` | loops of up to 16 rounds are written out if what stays of them is short, unless they call elementary functions and fill whole lanes, equal calculations and loads stand in front of the loop, counters have the width of addresses |
 | `fixed_conditions.f90` | a condition that stays the same during a loop is asked once in front, and each answer gets its own copy of the loop. So does the question whether the elements of the arrays in a nest of loops follow each other without gaps |
 | `places.f90` | a variable whose address is known elsewhere is a value during a loop, loaded in front and stored on each way out. Calls in the loop must not reach it |
 | `addresses.f90` | the parts of an address that stay the same in a loop are added up in front of it |
@@ -30,10 +31,10 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `vector_places.f90` | which memory the rounds share, and what the program has to ask itself |
 | `vector_code.f90` | the new loop |
 | `bundles.f90` | equal operations of one block become one with two or four lanes, see below |
-| `register_calls.f90` | functions with a form for one number get it in a register, sine and cosine of the same number come from one call |
+| `register_calls.f90` | functions with a form for one number get it in a register, sine and cosine of the same number come from one call. A procedure marked with `n = -5` gets its own numbers in registers |
 | `counters.f90` | one counter for the rounds and all addresses of a loop |
 | `two_results.f90` | two long calculations of which bits choose one, such as the series of sine and cosine: a single number branches to one of them |
-| `real_bits.f90` | operations on the bits of real numbers stay in the registers for real numbers |
+| `real_bits.f90` | operations on the bits of real numbers, and a whole number from them that becomes a real, stay in the registers for real numbers |
 | `fixed_data.f90` | loads from tables that no program changes are numbers |
 | `real_arithmetic.f90` | sums, products, quotients and comparisons of real constants, rounded as the processor does |
 | `processor.f90` | what the processor of the program has, set by the front end, and its registers |
@@ -140,12 +141,16 @@ run time move by one element.
   its range fits. `iand(x, 255)*77/256` needs lanes of 16 bits, although the program calculates with 32.
 - No lane is narrower than the widest one that the loop needs, because the number of rounds at once stays the same and each change of width costs an instruction.
 - A loop with at least 8 operations on whole numbers does its last rounds in one more round under a mask (`vpmaskmovd`). A masked store takes 12 cycles on Zen 3. The original loop then only runs if a question in front is answered with no.
+- **Unrolled loops:** a loop with up to 12 operations and no division, root, function or table gets a third one in front, which does 2 or 4 of its
+  rounds in one. Each copy has its own sums, so the next product need not wait for the last addition, and all copies use the address of the first one with other
+  distances. On x86-64 only loops without a store, because Zen 3 is slower with several stores in a round (0.088 instead of 0.067 ns for each number of `y = y + a*x`). It leaves at least one round of the second loop, so the way out stays the same.
 - **Branches:** both ways of a branch are calculated in every round if they have no division, root or call and all their loads are
   from memory that is there. What every round does anyway can be anything. A store on one way gets a mask (AVX2, numbers of 4 or 8 bytes), or the old value if another store to
   the same place always takes place.
 - **Tables:** a load of 8 bytes whose place comes from a lane, as in `t(iand(j, 127))` or `a(p(i))`, takes one load for each lane, if the
   loop has at least 6 other operations for it. Two neighbouring numbers from the same places are loaded as pairs and sorted into two registers.
 - **Signs:** a narrow value widens by its own type up to the width of this type, and beyond it as the operation reads it.
+- **Constants:** on x86-64, a number in all lanes stands 32 bytes long behind the procedure, as an operand from memory or, in a loop, in a register.
 - **Operations:** loads, stores, sums, products, shifts by constants, logic, comparisons, `c_select`, conversions, square roots.
   Sums over the rounds only with whole numbers, because the order changes the result of real ones. For these the terms come from
   lanes and are added one after the other, if a round has at least 3 operations for each term. A division, a root and a function
@@ -176,7 +181,7 @@ Loops and bundles take it in lanes. Its last operation is a call `rare(y, is_rar
 
 - **Code:** one test and a jump behind the procedure, where `STUB` is called. It keeps all registers, so no value moves for it.
 - **`STUB` on x86-64:** `eax` has one bit for each lane that is rare, `ymm0` the arguments, `ymm1` the results.
-- **`STUB` on ARM64:** bits 0 and 32 of `x0`, arguments in `v0`, results in `v1`.
+- **`STUB` on ARM64:** bit 0 of `x0` and one in every 64/lanes bits above it, arguments in `v0`, results in `v1`.
 - **Second argument:** the front end passes it as `y` where `is_rare` holds, so that `STUB` finds it in the place of the result.
 - **Exact sums:** `one_rounding` asks for FMA where a formula needs what a product lost in its rounding.
 - **Length:** when a short loop is written out, the function counts as one operation, as its call did. It is known by `c_rare` and by loads from its tables.
@@ -188,9 +193,12 @@ Loops and bundles take it in lanes. Its last operation is a call `rare(y, is_rar
 | nothing set | SSE2 for single numbers. Loops ask at run time for AVX2 |
 | `has_avx2` | no question at run time, and the AVX forms with three operands for all real numbers |
 | `is_arm64` | machine code for ARM64 instead of x86-64 |
-| `has_fma` | `x*y + z`, `x*y - z` and `z - x*y` with one rounding, a sum or difference if `y` is -1, in single numbers and in vectors |
+| `has_fma` | `x*y + z`, `x*y - z` and `z - x*y` with one rounding, unless `rounded` stands behind the product, a sum or difference if `y` is -1, in single numbers and in vectors |
+| `rounds_products` | a product keeps its own rounding also with `has_fma`. Only `one_rounding` asks for one rounding of both |
+| `has_free_sums` | sums marked with `any_order` are added in lanes, also if `+` and `-` are mixed |
+| `inverts_divisors` | `x/y` becomes `x*(1/y)` if `y` is a constant or stays the same in a loop |
 
-`has_fma` changes the last digits of results, so a front end sets it only if its options allow that.
+`has_fma`, `has_free_sums` and `inverts_divisors` change the last digits of results, so a front end sets them only if its options allow that.
 
 ### ARM64
 

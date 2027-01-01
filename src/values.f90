@@ -10,14 +10,14 @@ module values
                 o_negate, o_equal, o_not_equal, o_greater_equal, o_convert, o_call, o_call_address, o_return, o_block, o_loop, &
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
                 o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere, o_shared, &
-                o_any_order, o_pure, o_candidate, o_one_rounding
+                o_any_order, o_pure, o_candidate, o_one_rounding, o_rounded, o_subtract
   use processor, only: is_arm64
   implicit none
   private
   public :: stands_before
-  public :: m_mark, m_complete_mark, m_take, m_release, m_pure, is_fused, add_variable, wide_form
+  public :: m_mark, m_complete_mark, m_take, m_release, m_pure, is_fused, is_rounded, add_variable, wide_form
   public :: lanes_of, wide_name, wide_used, rare_used, c_splat, c_reduce, c_wide, c_quiet, c_fused, c_wide_call, c_second
-  public :: c_pair, c_lane, c_swap, c_add_subtract, c_numbers, c_rare
+  public :: f_always, f_itself, c_given, c_pair, c_lane, c_swap, c_add_subtract, c_numbers, c_rare
   public :: c_phi, c_bits, c_select, e_none, e_jump, e_branch, e_switch, e_return
   public :: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, before_of, &
             same_as
@@ -38,9 +38,12 @@ module values
   integer, parameter :: c_splat = 63, c_reduce = 64, c_wide = 65, c_quiet = 66, c_fused = 67
   integer, parameter :: c_wide_call = 68, c_second = 69
   integer, parameter :: c_pair = 70, c_lane = 71, c_swap = 72, c_add_subtract = 73, c_numbers = 74, c_rare = 75
+  integer, parameter :: c_given = 76
   ! c_bits: the same bits as another type of this size
+  ! c_given: parameter a of a procedure that has its numbers in registers, only as the first values of the first block
 
   integer(int64), parameter :: m_mark = 1, m_complete_mark = 2, m_take = 3, m_release = 4      ! n of a call, otherwise 0
+  integer(int64), parameter :: is_rounded = 4        ! a product in parentheses: a sum does not take it in
   integer(int64), parameter :: is_fused = 2          ! a product and its sum: they must get one rounding
   integer(int64), parameter :: m_pure = 5            ! its result depends only on its operands
 
@@ -66,6 +69,7 @@ module values
   integer :: pure_count = 0                          ! functions of this program with a form for several lanes
   integer :: pure_name(80), pure_wide(80), pure_lanes(80)
   integer, parameter :: f_rare = -3, f_always = -4   ! in place of a number of lanes: a call of it is c_rare, or its operations
+  integer, parameter :: f_itself = -5                ! and the procedure around it has its numbers in registers
   integer, allocatable :: code_of(:), type_of(:), x_of(:), y_of(:), z_of(:), index_of(:), scale_of(:), a_of(:)
   integer(int64), allocatable :: n_of(:)
   integer, allocatable :: lanes_of(:)                ! 0: an ordinary value
@@ -644,6 +648,8 @@ contains
     case (o_object)
       call note_object(n, int(list%op(i)%a))
     case (o_elsewhere, o_any_order, o_candidate, o_one_rounding)
+    case (o_rounded)
+      if (code_of(stack(depth)) == o_multiply .and. n_of(stack(depth)) == 0) n_of(stack(depth)) = is_rounded
     case (o_pure)
       call note_pure(list, i)
     case (o_vectors)
@@ -695,7 +701,7 @@ contains
         call note_box_use(x)
         call note_box_use(y)
         n = 0
-        if (code == o_add .and. type_is_real(type) .and. list%op(i - 1)%code == o_any_order) n = 1     ! see vectors.f90
+        if ((code == o_add .or. code == o_subtract) .and. type_is_real(type) .and. list%op(i - 1)%code == o_any_order) n = 1
         if (list%op(i - 1)%code == o_one_rounding .and. code_of(y) == o_multiply) then
           n = is_fused                               ! see fused.f90
           n_of(y) = is_fused
@@ -829,7 +835,7 @@ contains
     type(code_list), intent(in) :: list
     integer, intent(in) :: i
     integer :: k
-    if (list%op(i)%n == 0) return
+    if (list%op(i)%n == 0 .or. list%op(i)%n == f_itself) return
     k = i + 1
     do while (list%op(k)%code == o_pure)
       k = k + 1

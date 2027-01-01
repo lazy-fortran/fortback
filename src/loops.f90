@@ -2,15 +2,18 @@
 ! addresses need them.
 module loops
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_bytes, o_load, type_is_real, t_i32, t_i64, t_u64, o_constant, o_address, o_procedure_address, o_local, &
+  use ir, only: type_bytes, t_f32, o_load, type_is_real, t_i32, t_i64, t_u64, o_constant, o_address, o_procedure_address, o_local, &
                 o_parameter, o_add, o_divide, o_remainder, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, &
-                o_convert, o_copy_memory, o_call, o_call_address, o_store
-  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, order, &
+                o_convert, o_copy_memory, o_call, o_call_address, o_store, o_multiply
+  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, lanes_of, operand, &
+      operand_from, order, &
                     order_count, block_count, first_of, end_kind, end_value, end_type, to_1, to_2, has_list, same_as, new_block, &
                     new_operands, make_value, link_first, link_last, link_before, unlink, resolve, is_pure, is_constant, is_short, &
-                    grow, c_phi, e_jump, e_branch, m_pure, c_rare, index_of
+                    grow, c_phi, e_jump, e_branch, m_pure, c_rare, index_of, &
+                    wide_form, f_always
   use values, only: s_nothing, fact_of, fact_object, fact_outside, fact_scope, scope_start, final_block, fact_base, fact_bytes, &
                     final_value
+  use processor, only: has_avx2, is_arm64, inverts_divisors
   use memory, only: is_named, state_block
   use simplify, only: state_of
   use fixed_data, only: is_fixed
@@ -18,7 +21,8 @@ module loops
                    replace_successor, find_blocks_before, find_dominators, find_loops
   implicit none
   private
-  public :: unroll_short_loops, open_loops, move_out_of_loops, widen_counters, front_of, is_in_loop, is_outside, &
+  public :: unroll_short_loops, open_single_rounds, open_loops, move_out_of_loops, widen_counters, front_of, is_in_loop, &
+      is_outside, &
             can_always_be_loaded, is_in_used_object
 
   integer, allocatable :: front(:)                   ! for the first block of a loop: the block in front, which leads only to it
@@ -117,6 +121,7 @@ contains
       if (code_of(v) /= c_phi) exit
       first = new_operands(count + y_of(v))          ! those from outside for a phi in the new block, the others stay
       w = make_value(c_phi, type_of(v), first, 0, 0_int64)
+      lanes_of(w) = lanes_of(v)
       stay = first + count
       do k = x_of(v), x_of(v) + y_of(v) - 1
         if (dominates(h, operand_from(k))) then
@@ -169,10 +174,47 @@ contains
       call count_rounds(h, h, rounds)
       if (rounds == 0) cycle
       if (rounds*length_of(h) > most_copies) cycle
+      if (fills_lanes(h, rounds)) cycle
       call unroll(h, rounds)
       is_changed = .true.
     end do
   end subroutine unroll_short_loops
+
+  subroutine open_single_rounds(is_changed)          ! of loops with lanes: what does all in one round is no loop
+    logical, intent(out) :: is_changed
+    integer :: i, h, rounds
+    is_changed = .false.
+    call open_loops()
+    do i = 1, reached_count
+      h = sequence(i)
+      if (loop_head(h) /= h) cycle
+      if (front(h) == 0) cycle
+      if (end_kind(h) /= e_branch .or. to_1(h) /= h .and. to_2(h) /= h) cycle
+      call count_rounds(h, h, rounds)
+      if (rounds /= 1) cycle
+      call unroll(h, 1)
+      is_changed = .true.
+    end do
+  end subroutine open_single_rounds
+
+  ! The numbers of an elementary function in block b fill whole registers, so that vector_loops makes a round or a few out of the loop
+  function fills_lanes(b, rounds) result(answer)
+    integer, intent(in) :: b, rounds
+    logical :: answer
+    integer :: v
+    logical :: is_function
+    answer = .false.
+    if (.not. (has_avx2 .or. is_arm64)) return
+    v = first_of(b)
+    do while (v > 0)
+      is_function = code_of(v) == c_rare
+      if (code_of(v) == o_call) is_function = wide_form(a_of(v), f_always) > 0         ! its operations follow later, see expand_calls
+      if (is_function .and. type_of(v) == t_f32) answer = mod(rounds, 8) == 0
+      if (is_function .and. type_of(v) /= t_f32) answer = mod(rounds, 4) == 0
+      if (answer) return
+      v = next_of(v)
+    end do
+  end function fills_lanes
 
   ! The operations of a round that are left when the counter is a number: not those with it and with numbers alone. What follows
   ! from entries of tables and what stands outside counts half, because tables hold the same few numbers again and again
@@ -354,6 +396,7 @@ contains
     do i = 1, part_count
       length = length + length_of((parts(i)))
       if (rounds*length > most_copies) return
+      if (fills_lanes((parts(i)), rounds)) return
     end do
     is_changed = .true.
     call grow(copy_of, values_count + 1)
@@ -632,6 +675,10 @@ contains
       do while (v > 0)
         next = next_of(v)
         call resolve(v)
+        if (inverts_divisors .and. code_of(v) == o_divide) then
+          call take_inverse(v, (loop_head(b)))
+          if (code_of(v) == o_multiply) v = y_of(v)
+        end if
         is_load = code_of(v) == o_load
         if (is_load .or. is_worth_it(v) .or. is_pure_call(v)) then
           target = 0
@@ -659,6 +706,21 @@ contains
       end do
     end do
   end subroutine move_out_of_loops
+
+  ! x/y becomes x*(1/y), if y stays the same in the loop, and x does not
+  subroutine take_inverse(v, h)
+    integer, intent(in) :: v, h
+    integer :: one, w
+    if (.not. type_is_real(type_of(v))) return
+    if (front(h) == 0 .or. .not. is_outside((y_of(v)), h) .or. is_outside((x_of(v)), h)) return
+    one = make_value(o_constant, (type_of(v)), 0, 0, ishft(1023_int64, 52))
+    if (type_of(v) == t_f32) n_of(one) = 1065353216
+    call link_before(one, v)
+    w = make_value(o_divide, (type_of(v)), one, (y_of(v)), 0_int64)
+    call link_before(w, v)
+    code_of(v) = o_multiply
+    y_of(v) = w
+  end subroutine take_inverse
 
   function is_in_known_table(v) result(answer)       ! a load from a table of a function. It has all places that are asked for
     integer, intent(in) :: v

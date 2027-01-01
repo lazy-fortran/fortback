@@ -158,7 +158,6 @@ contains
     else if (code == c_rare) then
       lane(v) = type_bytes(type)
       need(z_of(v)) = max(need(z_of(v)), lane(v))
-      if (lane(v) /= 8) fits = .false.
       return
     else if (code == c_bits) then
       lane(v) = type_bytes(type)

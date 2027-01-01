@@ -9,6 +9,8 @@ module processor
   logical, public :: has_fma = .false.               ! a product and a sum with one rounding
   logical, public :: keeps_distance = .true.         ! r14 of x86-64 holds the distance to the data in memory, see a2_lines
   logical, public :: has_free_sums = .true.          ! the terms that `any_order` names can be added in any order
+  logical, public :: inverts_divisors = .false.    ! x/y can be x*(1/y)
+  logical, public :: rounds_products = .false.       ! also before a sum. Only `one_rounding` asks for one rounding of both
 
   ! Registers for values. Numbers from first_real on hold real numbers and lanes, those below whole numbers and addresses, and so do
   ! those behind last_real, which only ARM64 has. What is not listed serves within one operation or has a fixed task, see

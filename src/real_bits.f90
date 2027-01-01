@@ -2,8 +2,8 @@
 ! values with lanes of which only the low one counts. The way to a register for whole numbers and back takes several cycles.
 module real_bits
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_bytes, type_is_real, t_none, t_i64, t_u64, t_f64, t_i32, t_u32, o_constant, o_add, o_subtract, o_and, o_or, &
-                o_xor, o_shift_left, o_shift_right, o_negate, o_convert
+  use ir, only: type_bytes, type_is_real, type_is_signed, t_none, t_i64, t_f32, t_f64, t_i32, o_constant, o_add, o_subtract, &
+                o_multiply, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_convert
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, index_of, block_of, block_count, end_value, &
                     operand, make_value, link_before, has_list, is_constant, lanes_of, wide_used, grow, c_bits, c_pair
   use processor, only: is_arm64, has_avx2
@@ -27,7 +27,7 @@ contains
       fits(v) = 0
       if (block_of(v) == 0 .or. lanes_of(v) > 0) cycle
       if (is_known(v)) fits(v) = 1
-      if (code_of(v) == c_bits .and. fits(v) == 1) count = count + 1
+      if (is_bits_of_real(v)) count = count + 1
     end do
     if (count == 0) return
     is_changed = .true.
@@ -42,8 +42,18 @@ contains
     end do
     do v = 1, known
       if (fits(v) == 1) call move(v)
+      if (fits(v) == 2) call move_convert(v)
     end do
   end subroutine keep_bits_in_place
+
+  function is_bits_of_real(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = .false.
+    if (code_of(v) /= c_bits .or. lanes_of(v) > 0 .or. type_is_real(type_of(v))) return
+    if (.not. type_is_real(a_of(v))) return
+    answer = type_bytes(type_of(v)) == type_bytes(a_of(v)) .and. type_bytes(a_of(v)) >= 4
+  end function is_bits_of_real
 
   function is_known(v) result(answer)
     integer, intent(in) :: v
@@ -52,22 +62,32 @@ contains
     answer = .false.
     if (type_of(v) == t_none .or. type_is_real(type_of(v))) return
     bytes = type_bytes(type_of(v))
+    if (bytes < 4) return
     code = code_of(v)
-    if (code == c_bits) then
-      if (type_is_real(a_of(v))) answer = bytes == type_bytes(a_of(v)) .and. bytes >= 4
-    end if
+    if (code == c_bits) answer = is_bits_of_real(v)
     if (code == o_and .or. code == o_or .or. code == o_xor .or. code == o_add .or. code == o_subtract .or. code == o_negate) &
-      answer = bytes >= 4
-    if (code == o_shift_left .and. is_constant(y_of(v))) answer = bytes == 8 .and. n_of(y_of(v)) > 0 .and. n_of(y_of(v)) < 64
-    if (code == o_shift_right .and. is_constant(y_of(v))) &
-      answer = type_of(v) == t_u64 .and. n_of(y_of(v)) > 0 .and. n_of(y_of(v)) < 64
-    if (code == o_convert) answer = bytes == 8 .and. (a_of(v) == t_i64 .or. a_of(v) == t_u64)
+      answer = .true.
+    if (code == o_shift_left .or. code == o_shift_right) then
+      if (is_constant(y_of(v))) answer = n_of(y_of(v)) > 0 .and. n_of(y_of(v)) < 8*bytes
+      if (code == o_shift_right .and. bytes == 8 .and. type_is_signed(type_of(v))) answer = .false.
+    end if
+    if (code == o_multiply .and. is_constant(y_of(v))) answer = doublings(n_of(y_of(v))) > 0
+    if (code == o_convert .and. .not. type_is_real(a_of(v))) answer = bytes == type_bytes(a_of(v))
   end function is_known
+
+  function doublings(n) result(k)                    ! n = 2**k, or k = 0
+    integer(int64), intent(in) :: n
+    integer :: k
+    do k = 62, 1, -1
+      if (ishft(1_int64, k) == n) return
+    end do
+    k = 0
+  end function doublings
 
   subroutine refuse(v)
     integer, intent(in) :: v
     if (v == 0) return
-    if (fits(v) == 0) return
+    if (fits(v) /= 1) return
     fits(v) = 0
     is_changed = .true.
   end subroutine refuse
@@ -90,7 +110,9 @@ contains
         if (.not. is_there(y)) call refuse_without(v, x)
       end if
     end if
-    if (fits(v) == 0) then
+    if (code_of(v) == o_convert .and. type_of(v) == t_f32 .and. a_of(v) == t_i32 .and. lanes_of(v) == 0) then
+      fits(v) = 2*fits(x)                            ! 2: a number that becomes a real there
+    else if (fits(v) == 0) then
       if (code_of(v) /= c_bits .or. .not. type_is_real(type_of(v)) .or. lanes_of(v) > 0) call refuse(x)
       call refuse(y)
       call refuse((z_of(v)))
@@ -109,14 +131,14 @@ contains
   function is_there(x) result(answer)
     integer, intent(in) :: x
     logical :: answer
-    answer = is_constant(x) .or. fits(x) == 1
+    answer = is_constant(x) .or. fits(x) == 1 .or. is_bits_of_real(x)
   end function is_there
 
   subroutine move(v)
     integer, intent(in) :: v
     integer :: k
     integer(int64) :: n
-    lanes_of(v) = 2
+    lanes_of(v) = 16/type_bytes(type_of(v))
     wide_used = .true.
     if (code_of(v) == o_negate) then
       code_of(v) = o_subtract
@@ -126,7 +148,11 @@ contains
     else if (code_of(v) /= c_bits) then
       k = operand_for(v, (x_of(v)))
       x_of(v) = k
-      if (code_of(v) == o_shift_left .or. code_of(v) == o_shift_right) then
+      if (code_of(v) == o_multiply) then
+        code_of(v) = o_shift_left
+        n_of(v) = doublings(n_of(y_of(v)))
+        y_of(v) = 0
+      else if (code_of(v) == o_shift_left .or. code_of(v) == o_shift_right) then
         n = n_of(y_of(v))
         n_of(v) = n
         y_of(v) = 0
@@ -137,15 +163,28 @@ contains
         y_of(v) = k
       end if
     end if
-    if (type_of(v) == t_i32) type_of(v) = t_i64
-    if (type_of(v) == t_u32) type_of(v) = t_u64
   end subroutine move
+
+  subroutine move_convert(v)
+    integer, intent(in) :: v
+    integer :: w, x
+    x = operand_for(v, (x_of(v)))
+    w = make_value(o_convert, t_f32, x, 0, 0_int64)
+    a_of(w) = t_i32
+    lanes_of(w) = 4
+    call link_before(w, v)
+    code_of(v) = c_bits
+    x_of(v) = w
+    a_of(v) = t_f32
+  end subroutine move_convert
 
   function operand_for(v, x) result(w)               ! x as an operand of v
     integer, intent(in) :: v, x
     integer :: w
     if (is_constant(x)) then
       w = in_real_register(n_of(x), v)
+    else if (is_bits_of_real(x)) then                ! the real number itself has them
+      w = x_of(x)
     else if (fits(x) == 0) then
       w = make_value(c_bits, t_i64, x, 0, 0_int64)
       a_of(w) = t_i64

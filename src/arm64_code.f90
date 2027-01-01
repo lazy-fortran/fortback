@@ -809,16 +809,17 @@ contains
   subroutine write_rare(v, table)
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
-    integer :: condition, d, z, rare, back
+    integer :: condition, d, z, rare, back, full
+    full = lanes_of(v)*type_bytes(type_of(v))/16     ! 0: the 32 bits of two short lanes
     labels = labels + 2
     rare = labels - 1
     back = labels
     z = z_of(v)
     condition = if_not_equal
     if (lanes_of(v) > 0) then
-      call lanes_narrow_bits(lanes_scratch, fetch(z, lanes_scratch, table))
+      call lanes_narrow_bits(lanes_scratch, fetch(z, lanes_scratch, table), type_bytes(type_of(v)))
       call two_reals(i_bits_from_64, 0, 0, lanes_scratch)
-      if (n_of(v) == 1) call three(i_not_or, 1, 0, 31, 0)
+      if (n_of(v) == 1) call three(i_not_or, full, 0, 31, 0)
       call compare_number(1, 0, 0_int64)
     else if (is_folded(z)) then
       call write_flags(z, condition, table)

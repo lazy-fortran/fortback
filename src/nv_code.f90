@@ -141,7 +141,8 @@ contains
   function is_remark(code) result(answer)            ! what only helps an optimiser. No load is moved or left out here
     integer, intent(in) :: code
     logical :: answer
-    answer = code == o_object .or. code == o_fence .or. code == o_any_order .or. code == o_variable .or. code == o_vectors
+    answer = code == o_object .or. code == o_fence .or. code == o_any_order .or. code == o_variable .or. code == o_vectors .or. &
+             code == o_rounded
   end function is_remark
 
   subroutine start_kernel(list, first, last)
