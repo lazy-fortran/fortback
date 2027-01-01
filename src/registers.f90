@@ -2021,13 +2021,15 @@ contains
 
   subroutine note_last(v, b, now)                    ! a use in a loop counts until the end of the loop
     integer, intent(in) :: v, b, now
-    integer :: h
+    integer :: h, own
     if (v == 0) return
     calls_until(v) = max(calls_until(v), now)
-    if (loop_head(b) == loop_head(block_of(v))) return
+    own = 0
+    if (block_of(v) > 0) own = loop_head(block_of(v))
+    if (loop_head(b) == own) return
     h = loop_head(b)
     do while (h > 0)
-      if (is_within((loop_head(block_of(v))), h)) return
+      if (is_within(own, h)) return
       calls_until(v) = max(calls_until(v), loop_calls(h))
       h = loop_before(h)
     end do
@@ -2042,6 +2044,7 @@ contains
     if (v == 0) return
     if (v > values_before) return
     if (.not. crosses .and. calls_until(v) == calls_at(v)) return
+    if (block_of(v) == 0) return
     home = quiet_loop(block_of(v))
     if (home == h) return
     if (type_of(v) == t_none .or. is_made_again(v) .or. lanes_of(v) > 0) return

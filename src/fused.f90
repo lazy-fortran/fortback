@@ -356,6 +356,7 @@ contains
     logical :: answer
     integer :: x
     answer = .false.
+    if (v == 0) return                               ! an operation without operands
     x = v
     if (code_of(x) == c_splat) x = x_of(x)
     if (code_of(x) /= o_constant) return
