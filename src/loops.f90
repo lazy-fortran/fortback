@@ -12,8 +12,8 @@ module loops
                     new_operands, make_value, link_first, link_last, link_before, unlink, resolve, is_pure, is_constant, is_short, &
                     grow, c_phi, e_jump, e_branch, m_pure, c_rare, index_of, c_pair, c_splat, c_quiet, c_wide_call, &
                     wide_form, f_always
-  use values, only: s_nothing, fact_of, fact_object, fact_outside, fact_scope, scope_start, final_block, fact_base, fact_bytes, &
-                    final_value
+  use values, only: s_nothing, s_own, is_reached, fact_of, fact_object, fact_outside, fact_scope, scope_start, final_block, &
+                    fact_base, fact_bytes, final_value
   use processor, only: has_avx2, is_arm64, inverts_divisors
   use memory, only: is_named, state_block, is_call
   use simplify, only: state_of
@@ -699,7 +699,7 @@ contains
             if (is_load) then                        ! no operation of the loop writes there, and a loop without rounds is no loop
               if (is_in_loop((final_block((state_block(state_of(v))))), h)) exit
               if (b /= h) then
-                if (.not. can_always_be_loaded(v)) then
+                if (.not. can_always_be_loaded(v, (front(h)))) then
                   if (.not. is_reached_first(v, b, h)) exit
                 end if
               end if
@@ -793,8 +793,10 @@ contains
     end do
   end function is_in_known_table
 
-  function can_always_be_loaded(v) result(answer)    ! its memory is there also where the program does not load it
-    integer, intent(in) :: v
+  ! The memory of v is there also in block b, where the program does not load it. What a called procedure knows holds from its
+  ! beginning on: its caller may have asked before if the argument is present
+  function can_always_be_loaded(v, b) result(answer)
+    integer, intent(in) :: v, b
     logical :: answer
     integer :: f, x
     integer(int64) :: at
@@ -814,10 +816,20 @@ contains
           x = final_value((x_of(x)))
         end if
       end if
-      if (x == x_of(v) .and. at >= 0) answer = at + type_bytes(type_of(v)) <= fact_bytes(f)
+      if (x == x_of(v) .and. at >= 0 .and. at + type_bytes(type_of(v)) <= fact_bytes(f)) answer = holds_in((fact_scope(f)), b)
       f = fact_outside(f)
     end do
   end function can_always_be_loaded
+
+  function holds_in(scope, b) result(answer)
+    integer, intent(in) :: scope, b
+    logical :: answer
+    integer :: start
+    answer = scope <= s_own
+    if (answer) return
+    start = final_block((scope_start(scope)))
+    if (is_reached(start)) answer = dominates(start, b)
+  end function holds_in
 
   ! The memory of the load v is there at the end of block b, because the program has just used another part of the same object
   function is_in_used_object(v, b) result(answer)
