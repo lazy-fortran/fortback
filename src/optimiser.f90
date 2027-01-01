@@ -7,7 +7,7 @@ module optimiser
   use edges, only: tidy_blocks, find_blocks_before, find_dominators, find_loops, split_edges, keep_loops_together
   use copies, only: split_short_copies
   use strides, only: count_in_strides
-  use fused, only: fuse_products
+  use fused, only: fuse_products, join_parts
   use real_bits, only: keep_bits_in_place
   use two_results, only: part_results, repeat_conditions
   use promotion, only: promote_variables
@@ -17,7 +17,8 @@ module optimiser
   use memory, only: remove_overwritten
   use branches, only: simplify_branches
   use joins, only: join_ways
-  use loops, only: unroll_short_loops, open_single_rounds, open_loops, move_out_of_loops, widen_counters
+  use loops, only: unroll_short_loops, open_single_rounds, open_loops, move_out_of_loops, widen_counters, &
+                   move_lanes_out_of_loops
   use places, only: keep_in_loops
   use bundles, only: bundle_operations
   use addresses, only: add_addresses_in_front
@@ -86,7 +87,11 @@ contains
     if (is_changed) call simplify_values(is_changed)
     call join_functions(is_joined)
     call bundle_operations(is_changed)
-    if (is_changed) call remove_unused()
+    if (is_changed) then
+      call remove_unused()
+      call open_loops()
+      call move_lanes_out_of_loops()
+    end if
     call call_in_registers(is_changed)
     if (is_changed .or. is_joined) call simplify_values(is_changed)    ! what uses their results
     call part_results(is_changed)
@@ -98,6 +103,7 @@ contains
     call repeat_conditions()
     call keep_bits_in_place()
     call fuse_products()
+    call join_parts()
     call choose_addresses()
     if (is_arm64) then
       call open_loops()

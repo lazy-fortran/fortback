@@ -13,8 +13,8 @@ module vector_loops
   private
   public :: find_counter, from_round, from_front, count_uses, role_of, find_roles, as_vector, minus_zero, part_sum, is_worth_it
   public :: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, most_terms, role, need, lane, stride, twin, wide, uses
-  public :: is_gathered, last_value, begun, kept, are_counted, rest, counter, limit, first_step, needs_last, steps, step_value, &
-      step_bytes
+  public :: is_gathered, is_spread, partner_of, last_value, begun, kept, are_counted, rest, counter, limit, first_step
+  public :: needs_last, steps, step_value, step_bytes
 
   integer :: widest = 32                             ! bytes of a register
   !$omp threadprivate(widest)
@@ -22,6 +22,7 @@ module vector_loops
   integer, parameter :: r_ordered = 7                ! a sum of real numbers that keeps the order of its terms, one after the other
   integer, allocatable :: role(:), need(:), lane(:)  ! need: lowest bits that others look at, for a mask bytes. lane: bytes of one
   integer(int64), allocatable :: stride(:)           ! of a linear value: how much it grows in a round
+  integer, allocatable :: partner_of(:)              ! see find_partners, 0: none
   integer, allocatable :: twin(:), wide(:)           ! of a value of the loop: the scalar and the vector value in the new one
   integer, allocatable :: uses(:), inner(:)
   integer, allocatable :: last_value(:)              ! of a linear phi: behind the new loop
@@ -36,7 +37,7 @@ module vector_loops
   integer, parameter :: most_steps = 6, most_terms = 8
   integer :: steps, step_value(most_steps)           ! what addresses grow by in a round, only known at run time, and the bytes
   integer(int64) :: step_bytes(most_steps)           ! of an element, which it has to be
-  !$omp threadprivate(role, need, lane, stride, twin, wide, uses, inner, last_value, begun, kept, known, are_counted, rest, next_rest)
+  !$omp threadprivate(role, need, lane, stride, partner_of, twin, wide, uses, inner, last_value, begun, kept, known, are_counted, rest, next_rest)
   !$omp threadprivate(counter, limit, first_step, needs_last, steps, step_value, step_bytes)
 
 contains
@@ -119,6 +120,7 @@ contains
     call grow(lane, known + 1)
     call grow_long(stride, known + 1)
     call grow(twin, known + 1)
+    call grow(partner_of, known + 1)
     call grow(wide, known + 1)
     call grow(uses, known + 1)
     call grow(last_value, known + 1)
@@ -215,13 +217,90 @@ contains
       v = next_of(v)
     end do
     fits = results > 0
+    if (.not. fits) return
+    call find_partners(h)
+    if (.not. needs_last) needs_last = reads_further(h)
   end subroutine find_roles
 
-  function bytes_at(v, h) result(bytes)              ! that a load or store finds at this address + something, 0: none
+  ! A load of every second number reads the one behind the last, too. It is there if one more round follows
+  function reads_further(h) result(answer)
+    integer, intent(in) :: h
+    logical :: answer
+    integer :: v
+    answer = .true.
+    v = first_of(h)
+    do while (v > 0)
+      if (code_of(v) == o_load .and. is_spread(v, h)) then
+        if (stride(x_of(v)) == 16 .and. partner_of(v) == 0) return
+      end if
+      v = next_of(v)
+    end do
+    answer = .false.
+  end function reads_further
+
+  ! A load or store of 8 bytes whose place goes on by a known number of bytes that is not its own size
+  function is_spread(v, h) result(answer)
     integer, intent(in) :: v, h
-    integer(int64) :: bytes
-    integer :: w, x
+    logical :: answer
+    integer(int64) :: step
+    answer = .false.
+    if (code_of(v) /= o_load .and. code_of(v) /= o_store) return
+    if (type_bytes(type_of(v)) /= 8 .or. z_of(v) /= 0 .or. a_of(v) /= 0) return
+    if (role_of((x_of(v)), h) /= r_linear) return
+    step = stride(x_of(v))
+    answer = step == -8 .or. abs(step) >= 16 .and. iand(step, 7_int64) == 0
+  end function is_spread
+
+  ! Two loads or stores whose places are 8 bytes apart and fill memory without gaps, as the parts of complex numbers, go together.
+  ! No store may stand between two loads, and nothing that uses memory between two stores
+  subroutine find_partners(h)
+    integer, intent(in) :: h
+    integer :: v, w
+    v = first_of(h)
+    do while (v > 0)
+      partner_of(v) = 0
+      v = next_of(v)
+    end do
+    v = first_of(h)
+    do while (v > 0)
+      if (is_spread(v, h) .and. partner_of(v) == 0) then
+        w = next_of(v)
+        do while (w > 0)
+          if (code_of(w) == o_load .or. code_of(w) == o_store) then
+            if (partner_of(w) == 0) then
+              if (are_partners(v, w, h)) then
+                partner_of(v) = w
+                partner_of(w) = v
+                exit
+              end if
+            end if
+            if (code_of(w) == o_store .or. code_of(v) == o_store) exit
+          end if
+          w = next_of(w)
+        end do
+      end if
+      v = next_of(v)
+    end do
+  end subroutine find_partners
+
+  function are_partners(v, w, h) result(answer)
+    integer, intent(in) :: v, w, h
+    logical :: answer
+    answer = .false.
+    if (code_of(v) /= code_of(w) .or. x_of(v) /= x_of(w)) return
+    if (.not. is_spread(v, h) .or. .not. is_spread(w, h)) return
+    answer = stride(x_of(v)) == 16 .and. abs(n_of(v) - n_of(w)) == 8
+  end function are_partners
+
+  ! How much memory the loads and stores of a round use from this address on, as the two parts of a complex number. 0: none
+  function bytes_at(v, h) result(bytes)
+    integer, intent(in) :: v, h
+    integer(int64) :: bytes, first, behind
+    integer :: w, x, place
     bytes = 0
+    place = 0
+    first = 0
+    behind = 0
     w = first_of(h)
     do while (w > 0)
       if (code_of(w) == o_load .or. code_of(w) == o_store) then
@@ -230,11 +309,19 @@ contains
           if (y_of(x) == v) x = v
           if (x /= v) x = x_of(x)
         end if
-        if (x == v) bytes = type_bytes(type_of(w))
-        if (x == v) return
+        if (x == v .and. place == 0) then
+          place = x_of(w)
+          bytes = type_bytes(type_of(w))
+          first = n_of(w)
+          behind = first + bytes
+        else if (x == v .and. x_of(w) == place .and. bytes == 8 .and. type_bytes(type_of(w)) == 8) then
+          first = min(first, n_of(w))
+          behind = max(behind, n_of(w) + 8)
+        end if
       end if
       w = next_of(w)
     end do
+    if (behind - first <= 64) bytes = behind - first
   end function bytes_at
 
   subroutine find_role_of_phi(v, h)                  ! a counter, or a sum over the rounds
@@ -356,7 +443,7 @@ contains
       if (x == r_fixed .and. code == o_load) role(v) = r_fixed          ! no store of the loop may meet it, see ask_memory
       if (is_gathered(v, h)) role(v) = r_vector
       if (x /= r_linear) return
-      if (stride(x_of(v)) /= type_bytes(type_of(v))) return
+      if (stride(x_of(v)) /= type_bytes(type_of(v)) .and. .not. is_spread(v, h)) return
       if (code == o_store) then
         y = as_vector(role_of((y_of(v)), h))
         if (y /= r_vector .and. y /= r_fixed) return
@@ -386,7 +473,12 @@ contains
       if (x == r_mask .or. y == r_mask .or. x == r_fixed .and. y == r_fixed) return
       role(v) = r_mask
     else if (code == c_select .or. code == c_rare) then
-      if (x == r_mask .or. y == r_mask .or. role_of((z_of(v)), h) /= r_mask) return
+      if (role_of((z_of(v)), h) /= r_mask) return
+      if (x == r_mask .or. y == r_mask) then         ! a choice of truths, of which one can be known
+        if (x /= r_mask .and. .not. is_known_truth((x_of(v))) .or. y /= r_mask .and. .not. is_known_truth((y_of(v)))) return
+        if (code == c_select) role(v) = r_mask
+        return
+      end if
       role(v) = r_vector
     else if (x == r_mask .or. y == r_mask) then
       if (code /= o_and .and. code /= o_or .and. code /= o_xor) return
@@ -402,6 +494,13 @@ contains
       role(v) = r_vector
     end if
   end subroutine find_role_of
+
+  function is_known_truth(v) result(answer)          ! the constant 0 or 1
+    integer, intent(in) :: v
+    logical :: answer
+    answer = is_constant(v)
+    if (answer) answer = .not. type_is_real(type_of(v)) .and. (n_of(v) == 0 .or. n_of(v) == 1)
+  end function is_known_truth
 
   ! A load that finds the address of each round in a lane, as in a table. Each lane has a load of its own, so the numbers have as
   ! many bytes as an address

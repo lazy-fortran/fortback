@@ -2,15 +2,17 @@
 ! It takes the time of the product alone.
 module fused
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_is_real, t_f32, t_f64, o_constant, o_add, o_subtract, o_multiply, o_negate, o_fence, o_call, o_call_address
+  use ir, only: type_is_real, t_f32, t_f64, o_constant, o_add, o_subtract, o_multiply, o_negate, o_fence, o_call, o_call_address, &
+                o_load
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, block_of, first_of, next_of, lanes_of, end_value, &
                     operand, operand_from, has_list, unlink, resolve, final_value, grow, c_fused, c_phi, c_splat, c_add_subtract, &
+                    c_pair, c_swap, c_lane, c_by_lane, make_value, link_before, a_of, fact_of, has_effect, &
                     is_fused, is_rounded
   use edges, only: sequence, reached_count
-  use processor, only: has_fma, rounds_products
+  use processor, only: has_fma, rounds_products, is_arm64
   implicit none
   private
-  public :: fuse_products
+  public :: fuse_products, join_parts
 
   integer, allocatable :: uses(:), sums(:)           ! of each product: all uses, and those that can take it in
   integer, allocatable :: depends(:)                 ! on a sum with this product
@@ -76,6 +78,95 @@ contains
     end do
   end subroutine fuse_products
 
+  ! The complex product x*y with both parts of x in lanes of their own: x whole is enough for the instructions
+  subroutine join_parts()
+    integer :: i, v, next
+    if (.not. is_arm64 .or. .not. has_fma) return
+    do i = 1, reached_count
+      v = first_of(sequence(i))
+      do while (v > 0)
+        next = next_of(v)
+        if (code_of(v) == c_fused .and. n_of(v) == 4) call join_parts_of(v)
+        v = next
+      end do
+    end do
+  end subroutine join_parts
+
+  subroutine join_parts_of(v)
+    integer, intent(in) :: v
+    integer :: product, y, low, high, both, w
+    product = z_of(v)
+    high = number_of(x_of(v))
+    if (high == 0) return
+    if (code_of(high) == o_negate .and. lanes_of(high) == 0) then
+      high = x_of(high)
+      w = make_value(c_pair, t_f64, high, high, 0_int64)
+      lanes_of(w) = 2
+      call link_before(w, v)
+      x_of(v) = w
+      n_of(v) = 5
+    end if
+    if (code_of(product) /= o_multiply .or. lanes_of(product) /= 2) return
+    y = y_of(product)
+    low = number_of(x_of(product))
+    if (low == 0) then
+      y = x_of(product)
+      low = number_of(y_of(product))
+    end if
+    if (low == 0) return
+    both = whole_number(low, high)
+    if (both == 0) return
+    x_of(v) = both
+    code_of(product) = c_by_lane
+    n_of(product) = 0
+    x_of(product) = y
+    y_of(product) = both
+  end subroutine join_parts_of
+
+  function number_of(x) result(v)                    ! that stands in both lanes of x, 0: none
+    integer, intent(in) :: x
+    integer :: v
+    v = 0
+    if (lanes_of(x) /= 2) return
+    if (code_of(x) == c_splat) v = x_of(x)
+    if (code_of(x) /= c_pair .or. n_of(x) /= 0) return
+    if (x_of(x) == y_of(x)) v = x_of(x)
+  end function number_of
+
+  function whole_number(low, high) result(both)      ! with these two lanes, 0: there is none
+    integer, intent(in) :: low, high
+    integer :: both, first, last, w
+    both = 0
+    if (code_of(low) == c_lane .and. code_of(high) == c_lane) then
+      if (x_of(low) == x_of(high) .and. n_of(low) == 0 .and. n_of(high) == 1 .and. lanes_of(x_of(low)) == 2) both = x_of(low)
+      return
+    end if
+    if (code_of(low) /= o_load .or. code_of(high) /= o_load .or. block_of(low) /= block_of(high)) return
+    if (x_of(low) /= x_of(high) .or. n_of(high) /= n_of(low) + 8 .or. type_of(low) /= t_f64 .or. type_of(high) /= t_f64) return
+    if (z_of(low) /= 0 .or. z_of(high) /= 0 .or. a_of(low) /= 0 .or. a_of(high) /= 0) return
+    first = low
+    last = high
+    w = first
+    do while (w > 0 .and. w /= last)
+      if (has_effect(code_of(w))) return
+      w = next_of(w)
+    end do
+    if (w == 0) then
+      first = high
+      last = low
+      w = first
+      do while (w > 0 .and. w /= last)
+        if (has_effect(code_of(w))) return
+        w = next_of(w)
+      end do
+      if (w == 0) return
+    end if
+    both = make_value(o_load, t_f64, (x_of(low)), 0, (n_of(low)))
+    lanes_of(both) = 2
+    fact_of(both) = fact_of(low)
+    call link_before(both, first)
+  end function whole_number
+
   ! One sum with the product m depends on another one, as in y = a + m, rest = (a - y) + m. Then the rest is that of a rounded product
   subroutine keep_if_sums_follow(m)
     integer, intent(in) :: m
@@ -125,7 +216,10 @@ contains
     answer = code_of(m) == o_multiply .and. n_of(m) == is_fused .and. n_of(v) == is_fused
     if (answer .or. n_of(v) == is_fused .or. n_of(m) == is_rounded .or. rounds_products) return
     if (code_of(m) /= o_multiply .or. block_of(m) /= block_of(v) .or. lanes_of(m) /= lanes_of(v)) return
-    if (x_of(v) == y_of(v) .or. (code_of(v) == c_add_subtract .and. m == y_of(v))) return
+    if (x_of(v) == y_of(v)) return
+    if (code_of(v) == c_add_subtract .and. m == y_of(v)) then
+      if (.not. is_turned_product(m)) return
+    end if
     w = x_of(v) + y_of(v) - m
     if (is_waiting_for(w, v)) return
     w = next_of(m)                                   ! the way of rounding can change between them
@@ -135,6 +229,36 @@ contains
     end do
     answer = w == v
   end function fits
+
+  ! The same number in both lanes times exchanged ones: the second part of a complex product, for which ARM64 has an instruction
+  function is_turned_product(m) result(answer)
+    integer, intent(in) :: m
+    logical :: answer
+    integer :: x, y
+    answer = .false.
+    if (.not. is_arm64 .or. type_of(m) /= t_f64) return
+    call find_factors(m, x, y)
+    answer = x > 0
+  end function is_turned_product
+
+  subroutine find_factors(m, x, y)                   ! of such a product, y before the exchange. x = 0: it is none
+    integer, intent(in) :: m
+    integer, intent(out) :: x, y
+    integer :: i
+    do i = 1, 2
+      x = x_of(m)
+      y = y_of(m)
+      if (i == 2) x = y
+      if (i == 2) y = x_of(m)
+      if (code_of(y) /= c_swap .or. lanes_of(y) /= 2) cycle
+      y = x_of(y)
+      if (code_of(x) == c_splat) return
+      if (code_of(x) == c_pair) then
+        if (x_of(x) == y_of(x) .and. n_of(x) == 0) return
+      end if
+    end do
+    x = 0
+  end subroutine find_factors
 
   ! In a short loop that adds up products, each round waits for the sum of the last one, and a sum alone is there a cycle earlier
   function is_waiting_for(z, v) result(answer)
@@ -158,11 +282,12 @@ contains
   subroutine fuse(v, m, other, is_second)
     integer, intent(in) :: v, m, other
     logical, intent(in) :: is_second                 ! m is the second operand
-    integer :: signs
+    integer :: signs, x, y
     signs = 0
     if (code_of(v) == o_subtract .and. is_second) signs = 1
     if (code_of(v) == o_subtract .and. .not. is_second) signs = 2
     if (code_of(v) == c_add_subtract) signs = 3
+    if (signs == 3 .and. is_second) signs = 4
     if (signs < 2 .and. is_minus_one(y_of(m))) then  ! the product is exact, and a difference is there a cycle earlier
       code_of(v) = o_subtract
       if (signs == 1) code_of(v) = o_add
@@ -178,6 +303,12 @@ contains
     z_of(v) = other
     x_of(v) = x_of(m)
     y_of(v) = y_of(m)
+    if (signs == 4) then
+      call find_factors(m, x, y)
+      x_of(v) = x
+      y_of(v) = y
+      uses(y) = uses(y) + 1
+    end if
     uses(x_of(m)) = uses(x_of(m)) + 1
     uses(y_of(m)) = uses(y_of(m)) + 1
     call leave_product(m)

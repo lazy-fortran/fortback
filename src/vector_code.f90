@@ -1,9 +1,9 @@
 ! The new loop with several rounds at once. It stands in front of the old one, which does what is left.
 module vector_code
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_bytes, type_is_real, t_i8, t_i16, t_i32, t_i64, t_u8, t_u64, t_f64, o_constant, o_load, o_store, o_add, &
-                o_subtract, o_multiply, o_and, o_or, o_shift_left, o_shift_right, o_equal, o_not_equal, o_greater_equal, &
-                o_less_equal, o_convert, o_negate, o_call, o_divide, o_square_root
+  use ir, only: type_bytes, type_is_real, type_is_signed, t_i8, t_i16, t_i32, t_i64, t_u8, t_u64, t_f64, o_constant, o_load, &
+                o_store, o_add, o_subtract, o_multiply, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_equal, o_not_equal, &
+                o_greater_equal, o_less_equal, o_convert, o_negate, o_call, o_divide, o_square_root
   use values, only: code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, order, &
                     order_count, first_of, end_kind, end_value, to_1, to_2, new_block, new_operands, make_value, link_last, &
                     grow, fact_of, lanes_of, wide_name, wide_used, c_phi, c_bits, c_select, c_rare, &
@@ -16,8 +16,9 @@ module vector_code
   use vector_loops, only: widest, r_fixed, r_linear, r_vector, r_mask, r_sum, r_ordered, role, need, lane, stride, twin, wide, &
                           uses, last_value, begun, kept, rest, counter, limit, first_step, needs_last, steps, step_value, &
                               step_bytes, &
-                          from_round, from_front, role_of, minus_zero, part_sum, most_terms, is_gathered
+                          from_round, from_front, role_of, minus_zero, part_sum, most_terms, is_gathered, is_spread, partner_of
   use vector_lanes, only: together
+  use vector_steps, only: choose_order, round_of, stays_together, has_steps, load_steps, store_steps
   use vector_places, only: checks, check_store, check_other, is_strict
   implicit none
   private
@@ -29,6 +30,8 @@ module vector_code
   integer :: prepare_block                           ! in front of the new loop
   integer :: masks                                   ! 1 while the last rounds are written, which only use some lanes
   integer :: mask_for(8)                             ! by the bytes of a lane, 4 or 8
+  integer, allocatable :: other(:)                   ! what wide is for the first of two rounds side by side, for the second
+  !$omp threadprivate(other)
   !$omp threadprivate(next_index, splats, splat_of, splat_lane, splat_value, prepare_block, masks, mask_for)
   integer :: lanes_with_places, block_of_places, place_in_lane(4)      ! the addresses that were last taken out of lanes
   !$omp threadprivate(lanes_with_places, block_of_places, place_in_lane)
@@ -76,9 +79,10 @@ contains
     front = front_of(h)
     exit_block = to_1(h)
     if (exit_block == h) exit_block = to_2(h)
+    call choose_order(h)
     has_mask = takes_mask(h)
     copies = 1
-    if (.not. has_mask) copies = copies_for(h)
+    if (.not. has_mask .and. .not. has_steps(h)) copies = copies_for(h)
     k = 0
     if (copies > 1) k = 3
     call new_blocks(h, 4 + k, question)
@@ -427,9 +431,13 @@ contains
   subroutine write_round(b, h)                       ! of all lanes
     integer, intent(in) :: b, h
     integer :: v, w, x
+    if (stays_together) then
+      call write_two_rounds(b, h)
+      return
+    end if
     v = first_of(h)
     do while (v > 0)
-      if (is_gathered(v, h)) wide(v) = 0
+      if (is_gathered(v, h) .or. is_spread(v, h)) wide(v) = 0
       v = next_of(v)
     end do
     v = first_of(h)
@@ -453,6 +461,52 @@ contains
       v = next_of(v)
     end do
   end subroutine write_round
+
+  ! Each operation once for this round and once for the next. wide and other have their results
+  subroutine write_two_rounds(b, h)
+    integer, intent(in) :: b, h
+    integer :: v, w, k, x
+    integer(int64) :: distance
+    v = first_of(h)
+    do while (v > 0)
+      call grow(other, v)
+      if (code_of(v) /= c_phi .and. role_of(v, h) == r_linear) then
+        w = scalar(v, b, h)
+      else if (role_of(v, h) == r_vector) then
+        do k = 0, 1
+          distance = 0
+          if ((code_of(v) == o_load .or. code_of(v) == o_store) .and. role_of(x_of(v), h) == r_linear) then
+            x = scalar((x_of(v)), b, h)
+            distance = k*stride(x_of(v))
+          else
+            x = in_round(k, (x_of(v)), b, h)
+          end if
+          w = in_round(k, (y_of(v)), b, h)
+          w = make_value(code_of(v), type_of(v), x, w, n_of(v) + distance)
+          a_of(w) = a_of(v)
+          fact_of(w) = fact_of(v)
+          call link_last(b, w)
+          if (k == 0) wide(v) = w
+          if (k == 1) other(v) = w
+        end do
+      end if
+      v = next_of(v)
+    end do
+  end subroutine write_two_rounds
+
+  function in_round(k, x, b, h) result(w)            ! operand x in this round or, with k = 1, in the next
+    integer, intent(in) :: k, x, b, h
+    integer :: w
+    w = x
+    if (x == 0) return
+    if (role_of(x, h) == r_vector) then
+      w = wide(x)
+      if (k == 1) w = other(x)
+      return
+    end if
+    w = scalar(x, b, h)
+    if (k == 1 .and. role_of(x, h) == r_linear) w = made(b, o_add, type_of(x), w, whole(b, type_of(x), (stride(x))))
+  end function in_round
 
   ! The last sum of a round stands for all: s + a + b becomes s + a1 + b1 + a2 + b2 ..., as the rounds one by one
   subroutine write_ordered_sum(v, b, h)
@@ -504,7 +558,7 @@ contains
     logical :: answer
     integer :: v, work
     answer = .false.
-    if (needs_last .or. is_arm64) return             ! ARM has no loads and stores with masks
+    if (needs_last .or. is_arm64 .or. has_steps(h)) return             ! ARM has no loads and stores with masks
     work = 0
     v = first_of(h)
     do while (v > 0)
@@ -691,7 +745,8 @@ contains
   ! the start of what is read before it
   subroutine ask_memory(question, h, count)
     integer, intent(in) :: question, h, count
-    integer :: i, s, m, a, b, c, d, answer, rounds
+    integer :: i, s, m, a, b, c, d, answer, rounds, first_end, second_end
+    integer(int64) :: step, other, reach
     if (has_avx2 .or. is_arm64) then
       answer = whole(question, t_i32, 1_int64)
     else
@@ -709,27 +764,28 @@ contains
       m = check_other(i)
       a = first_place(s, question, h)
       b = first_place(m, question, h)
-      if (type_bytes(type_of(s)) == type_bytes(type_of(m)) .and. role_of((x_of(m)), h) /= r_fixed) then
+      step = stride(x_of(s))
+      other = 0
+      if (role_of((x_of(m)), h) /= r_fixed) other = stride(x_of(m))
+      if (type_bytes(type_of(s)) == type_bytes(type_of(m)) .and. step == other) then
+        reach = max(int(widest, int64), together*abs(step))
         d = made(question, o_subtract, t_u64, a, b)
-        if (code_of(m) == o_load .and. .not. is_strict(i) .and. stands_before(m, s)) then
+        if (code_of(m) == o_load .and. .not. is_strict(i) .and. step > 0 .and. stands_before(m, s)) then
           d = made(question, o_add, t_u64, d, whole(question, t_u64, -1_int64))
-          c = compared(question, o_greater_equal, t_u64, d, whole(question, t_u64, int(widest - 1, int64)))
+          c = compared(question, o_greater_equal, t_u64, d, whole(question, t_u64, reach - 1))
         else
-          d = made(question, o_add, t_u64, d, whole(question, t_u64, int(widest - 1, int64)))
-          c = compared(question, o_greater_equal, t_u64, d, whole(question, t_u64, int(2*widest - 1, int64)))
+          d = made(question, o_add, t_u64, d, whole(question, t_u64, reach - 1))
+          c = compared(question, o_greater_equal, t_u64, d, whole(question, t_u64, 2*reach - 1))
         end if
       else                                           ! one lies completely in front of the other
         if (rounds == 0) then
           rounds = count
           if (type_of(count) /= t_i64) rounds = long(question, count)
         end if
-        d = made(question, o_multiply, t_i64, rounds, whole(question, t_i64, int(type_bytes(type_of(s)), int64)))
-        d = made(question, o_add, t_u64, a, d)
-        c = compared(question, o_less_equal, t_u64, d, b)
-        d = whole(question, t_i64, int(type_bytes(type_of(m)), int64))
-        if (role_of((x_of(m)), h) /= r_fixed) d = made(question, o_multiply, t_i64, rounds, d)
-        d = made(question, o_add, t_u64, b, d)
-        d = compared(question, o_less_equal, t_u64, d, a)
+        call find_ends_of_places(question, rounds, step, bytes_with_partner(s), a, first_end)
+        call find_ends_of_places(question, rounds, other, bytes_with_partner(m), b, second_end)
+        c = compared(question, o_less_equal, t_u64, first_end, b)
+        d = compared(question, o_less_equal, t_u64, second_end, a)
         c = made(question, o_or, t_i32, c, d)
       end if
       answer = made(question, o_and, t_i32, answer, c)
@@ -737,6 +793,32 @@ contains
     end_kind(question) = e_branch
     end_value(question) = answer
   end subroutine ask_memory
+
+  function bytes_with_partner(v) result(bytes)       ! of a load or store, or of both parts of a complex number
+    integer, intent(in) :: v
+    integer :: bytes
+    bytes = type_bytes(type_of(v))
+    if (partner_of(v) > 0) bytes = 2*bytes
+  end function bytes_with_partner
+
+  subroutine find_ends_of_places(b, rounds, step, bytes, low, high)        ! low: the place in the first round, then the lowest one
+    integer, intent(in) :: b, rounds, bytes
+    integer(int64), intent(in) :: step
+    integer, intent(inout) :: low
+    integer, intent(out) :: high
+    integer :: length
+    if (step == 0) then
+      high = made(b, o_add, t_u64, low, whole(b, t_u64, int(bytes, int64)))
+      return
+    end if
+    length = made(b, o_multiply, t_i64, rounds, whole(b, t_i64, abs(step)))
+    if (step > 0) then
+      high = made(b, o_add, t_u64, low, length)
+    else
+      high = made(b, o_add, t_u64, low, whole(b, t_u64, -step))
+      low = made(b, o_subtract, t_u64, high, length)
+    end if
+  end subroutine find_ends_of_places
 
   function first_place(v, b, h) result(w)            ! the address of load or store v in the first round
     integer, intent(in) :: v, b, h
@@ -814,7 +896,7 @@ contains
   function is_ramp(v, h) result(answer)
     integer, intent(in) :: v, h
     logical :: answer
-    answer = role_of(v, h) == r_linear .and. lane(v) > 0
+    answer = role_of(v, h) == r_linear .and. lane(v) > 0 .and. .not. stays_together
   end function is_ramp
 
   function ramp(first, v, b) result(w)               ! first: the value of the first lane in all lanes
@@ -823,7 +905,7 @@ contains
     integer(int64) :: packed
     packed = 0
     do k = 0, together - 1                           ! the distances, one byte each
-      packed = ior(packed, ishft(iand(k*stride(v), 255_int64), 8*k))
+      packed = ior(packed, ishft(iand(round_of(k)*stride(v), 255_int64), 8*k))
     end do
     bits = lanes_value(b, c_bits, 1, whole(b, t_i64, packed), 0)
     w = lanes_value(b, o_convert, (lane(v)), bits, 0)
@@ -992,6 +1074,16 @@ contains
     if (low >= 0 .and. high < ishft(1_int64, bits)) fit = 2
   end function fit_of
 
+  function truth_in_lanes(x, type, bytes, b, h) result(w)      ! all bits of a lane are 1 or 0
+    integer, intent(in) :: x, type, bytes, b, h
+    integer :: w
+    if (role_of(x, h) == r_mask) then
+      w = in_lanes(x, type, bytes, .true., b, h)
+    else
+      w = splat(whole(prepare_block, type_of_lane(bytes, .true.), -n_of(x)), bytes)
+    end if
+  end function truth_in_lanes
+
   function in_lanes(x, type, bytes, is_mask, b, h) result(w)   ! operand x, read as this type, with lanes of this size
     integer, intent(in) :: x, type, bytes, b, h
     logical, intent(in) :: is_mask
@@ -1039,6 +1131,9 @@ contains
     if (is_gathered(v, h)) then
       if (wide(v) == 0) call write_gathered(v, b, h) ! otherwise its neighbour has
       return
+    else if (is_spread(v, h)) then
+      call write_steps(v, b, h)
+      return
     else if (code == o_load .or. code == o_store) then
       call find_address((x_of(v)), b, h, x, distance)
       y = 0
@@ -1071,13 +1166,12 @@ contains
       a_of(w) = type_of_lane(bytes, .true.)
       if (type_is_real(a_of(v))) a_of(w) = a_of(v)
     else if (role(v) == r_mask) then
-      x = in_lanes((x_of(v)), type, bytes, .true., b, h)
-      if (role_of((y_of(v)), h) == r_mask) then
-        y = in_lanes((y_of(v)), type, bytes, .true., b, h)
-      else
-        y = splat(whole(prepare_block, type_of_lane(bytes, .true.), -1_int64), bytes)
-      end if
+      x = truth_in_lanes((x_of(v)), type, bytes, b, h)
+      y = truth_in_lanes((y_of(v)), type, bytes, b, h)
+      z = 0
+      if (code == c_select) z = in_lanes((z_of(v)), type, bytes, .true., b, h)
       w = lanes_value(b, code, bytes, x, y)
+      z_of(w) = z
     else if (code == c_bits) then                    ! the same register
       w = in_lanes((x_of(v)), (a_of(v)), bytes, .false., b, h)
     else if (code == c_rare) then
@@ -1099,8 +1193,17 @@ contains
     else if (code == o_shift_left .or. code == o_shift_right) then
       x = in_lanes((x_of(v)), type, bytes, .false., b, h)
       w = lanes_value(b, code, bytes, x, 0)
-      n_of(w) = n_of(y_of(v))
-      if (code == o_shift_right .and. is_never_negative((x_of(v)), type)) type_of(w) = type_of_lane(bytes, .false.)
+      n_of(w) = n_of(y_of(v))                        ! can be more than the lane has if the number needs no more
+      if (code == o_shift_right .and. .not. is_never_negative((x_of(v)), type)) n_of(w) = min(n_of(w), 8_int64*bytes - 1)
+      if (n_of(w) >= 8*bytes) then
+        w = splat(whole(prepare_block, t_i32, 0_int64), bytes)
+      else if (code == o_shift_right) then
+        if (is_never_negative((x_of(v)), type)) then
+          type_of(w) = type_of_lane(bytes, .false.)
+        else if (bytes == 8 .and. type_is_signed(type) .and. .not. is_arm64) then
+          call spread_sign(w, b)
+        end if
+      end if
     else if (code == o_negate .and. .not. type_is_real(type)) then
       x = splat(whole(prepare_block, t_i32, 0_int64), bytes)
       y = in_lanes((x_of(v)), type, bytes, .false., b, h)
@@ -1140,6 +1243,39 @@ contains
     end do
     power = 0
   end function power_of_factor
+
+  subroutine write_steps(v, b, h)                    ! also for its partner
+    integer, intent(in) :: v, b, h
+    integer :: partner, x, y, z
+    partner = partner_of(v)
+    x = scalar((x_of(v)), b, h)
+    if (code_of(v) == o_load) then
+      if (wide(v) > 0) return
+      call load_steps(v, x, b, y, z)
+      wide(v) = y
+      if (partner > 0) wide(partner) = z
+      return
+    end if
+    y = in_lanes((y_of(v)), (type_of(v)), 8, .false., b, h)
+    z = 0
+    if (partner > 0) then
+      wide(v) = y
+      if (wide(partner) == 0) return                 ! the second one stores both
+      z = wide(partner)
+    end if
+    call store_steps(v, x, y, z, b)
+  end subroutine write_steps
+
+  ! AVX2 shifts 8 bytes to the right only without their sign. With m, the place of the sign behind the shift: (x xor m) - m
+  subroutine spread_sign(w, b)
+    integer, intent(inout) :: w
+    integer, intent(in) :: b
+    integer :: m
+    type_of(w) = type_of_lane(8, .false.)
+    m = splat(whole(prepare_block, t_i64, ishft(1_int64, 63 - int(n_of(w)))), 8)
+    w = lanes_value(b, o_xor, 8, w, m)
+    w = lanes_value(b, o_subtract, 8, w, m)
+  end subroutine spread_sign
 
   subroutine write_gathered(v, b, h)                 ! one load for each lane, or for each lane of v and of the next 8 bytes
     integer, intent(in) :: v, b, h

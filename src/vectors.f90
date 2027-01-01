@@ -11,12 +11,14 @@ module vectors
                     n_of, block_of, first_of, next_of, make_value, link_before, is_constant, c_select, c_rare, c_phi
   use edges, only: sequence, reached_count, loop_head
   use loops, only: front_of
+  use simplify, only: is_truth
   use flat_loops, only: flatten, put_branches_back
   use processor, only: is_arm64, has_free_sums
   use vector_loops, only: widest, r_fixed, are_counted, rest, limit, find_counter, count_uses, role_of, find_roles, is_worth_it, &
                           from_round, uses, most_terms
   use vector_lanes, only: choose_lanes
   use vector_places, only: find_dependences
+  use vector_steps, only: has_steps, steps_pay, keep_together, stays_together
   use vector_code, only: build
   implicit none
   private
@@ -121,12 +123,30 @@ contains
     are_counted = .false.
   end subroutine add_negative
 
-  ! A choice by a whole number, such as a bit, gets a comparison with 0, whose lanes the choice can take
+  ! A choice by a whole number, such as a bit, gets a comparison with 0, whose lanes the choice can take. Two truths that are not
+  ! equal are an exclusive or
   subroutine compare_choices(h)
     integer, intent(in) :: h
-    integer :: v, w, zero
+    integer :: v, w, zero, one
     v = first_of(h)
     do while (v > 0)
+      if (code_of(v) == o_not_equal .or. code_of(v) == o_equal) then
+        if (.not. (is_constant(x_of(v)) .or. is_constant(y_of(v)))) then
+          if (is_truth((x_of(v)), 4) .and. is_truth((y_of(v)), 4)) then
+            if (code_of(v) == o_equal) then
+              one = make_value(o_constant, t_i32, 0, 0, 1_int64)
+              call link_before(one, v)
+              w = make_value(o_xor, t_i32, (x_of(v)), (y_of(v)), 0_int64)
+              call link_before(w, v)
+              x_of(v) = w
+              y_of(v) = one
+            end if
+            code_of(v) = o_xor
+            a_of(v) = 0
+            are_counted = .false.
+          end if
+        end if
+      end if
       if (code_of(v) == c_select .or. code_of(v) == c_rare) then
         if (.not. is_question(z_of(v), 4)) then
           zero = make_value(o_constant, (type_of(z_of(v))), 0, 0, 0_int64)
@@ -148,6 +168,7 @@ contains
     integer :: code
     code = code_of(v)
     answer = code >= o_equal .and. code <= o_greater_equal .or. is_constant(v) .or. depth == 0
+    if (code == c_select) answer = is_truth(v, depth)
     if (answer .or. code /= o_and .and. code /= o_or .and. code /= o_xor) return
     answer = is_question((x_of(v)), depth - 1)
     if (answer) answer = is_question((y_of(v)), depth - 1)
@@ -161,6 +182,10 @@ contains
     if (fits .and. rest == 0) fits = role_of(limit, h) == r_fixed
     if (fits) fits = is_worth_it(h)
     if (fits) call choose_lanes(h, fits)
+    if (fits) then
+      call keep_together(h)
+      if (has_steps(h) .and. .not. stays_together) fits = steps_pay(h)
+    end if
     if (fits) call find_dependences(h, fits)
   end subroutine judge
 

@@ -4,7 +4,7 @@ module vector_places
   use ir, only: type_bytes, o_load, o_store, o_add
   use values, only: code_of, type_of, x_of, y_of, a_of, n_of, block_of, next_of, first_of, fact_of, c_phi, stands_before
   use memory, only: are_distinct, is_named, never_changes
-  use vector_loops, only: widest, steps, from_front, is_gathered
+  use vector_loops, only: widest, steps, from_front, is_gathered, is_spread, partner_of, stride
   implicit none
   private
   public :: find_dependences
@@ -47,8 +47,8 @@ contains
   subroutine compare_places(s, m, h, fits)           ! store s and another load or store
     integer, intent(in) :: s, m, h
     logical, intent(inout) :: fits
-    integer(int64) :: distance
-    integer :: x, y
+    integer(int64) :: distance, step, gap
+    integer :: x, y, first, second
     if (are_distinct((fact_of(s)), (fact_of(m)), h)) return
     if (code_of(m) == o_load .and. never_changes(m)) return
     if (is_gathered(m, h)) then                      ! its places can be anywhere in a table
@@ -61,7 +61,16 @@ contains
     end if
     if (x_of(s) == x_of(m)) then
       distance = n_of(m) - n_of(s)
-      if (abs(distance) >= widest) return
+      if (is_spread(s, h)) then
+        step = abs(stride(x_of(s)))
+        gap = mod(distance, step)                    ! from the store to the next place of the other
+        if (gap < 0) gap = gap + step
+        if (gap >= 8 .and. step - gap >= type_bytes(type_of(m))) return
+        if (abs(distance) >= widest/8*step) return
+        if (stride(x_of(s)) < 0) distance = -distance
+      else if (abs(distance) >= widest) then
+        return
+      end if
       if (type_bytes(type_of(m)) == type_bytes(type_of(s))) then
         if (distance == 0) return                    ! each lane gets what its own round has stored
         if (code_of(m) == o_load .and. distance > 0 .and. stands_before(m, s)) return
@@ -74,16 +83,26 @@ contains
     if (is_named(x) .and. is_named(y)) then
       if (code_of(x) /= code_of(y) .or. a_of(x) /= a_of(y)) return
     end if
-    if (is_asked(s, m)) return
+    first = first_part(s)
+    second = first_part(m)
+    if (is_asked(first, second)) return
     if (checks == most_checks) then
       fits = .false.
       return
     end if
     checks = checks + 1
-    check_store(checks) = s
-    check_other(checks) = m
+    check_store(checks) = first
+    check_other(checks) = second
     is_strict(checks) = .false.
   end subroutine compare_places
+
+  function first_part(v) result(w)                   ! both parts of a complex number need one question, which begins at the first
+    integer, intent(in) :: v
+    integer :: w
+    w = v
+    if (partner_of(v) == 0) return
+    if (n_of(partner_of(v)) < n_of(v)) w = partner_of(v)
+  end function first_part
 
   function table_of(v) result(x)                     ! the variable in whose memory the address v lies, 0: not known
     integer, intent(in) :: v

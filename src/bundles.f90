@@ -10,9 +10,10 @@ module bundles
   use ir, only: t_f64, t_i32, t_none, o_call_address, o_copy_memory, o_clear_memory, o_load, o_store, o_add, o_subtract, &
                 o_multiply, o_divide, o_square_root, o_call, o_constant, type_is_real
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, index_of, block_of, first_of, next_of, lanes_of, &
-                    fact_of, end_value, operand, has_list, has_effect, unlink, link_last, resolve, final_value, make_value, &
-                    same_as, wide_form, wide_used, grow, m_pure, c_phi, c_wide_call, c_pair, c_lane, c_swap, c_add_subtract, &
-                    c_quiet, c_numbers, c_splat, new_operands, operand_from, is_fused, is_rounded
+                    fact_of, end_value, operand, has_list, has_effect, unlink, link_before, link_last, resolve, final_value, &
+                    make_value, same_as, wide_form, wide_used, grow, m_pure, c_phi, c_wide_call, c_pair, c_lane, c_swap, &
+                    c_add_subtract, c_quiet, c_numbers, c_splat, new_operands, operand_from, is_fused, is_rounded, &
+                    end_kind, to_1, to_2, e_branch
   use edges, only: sequence, reached_count
   use memory, only: open_memory, are_apart
   use simplify, only: remove_unused
@@ -59,10 +60,72 @@ contains
     call bundle_blocks(is_changed)
     if (is_changed) wide_used = .true.
     if (.not. is_changed .or. is_arm64) return
+    call split_whole_loads()
     call remove_unused()
     width = 2
     call bundle_blocks(is_wider)
   end subroutine bundle_operations
+
+  ! Both parts of a complex number, each in two lanes: one load of the whole number, which a second round can join with the next one
+  subroutine split_whole_loads()
+    integer :: i, v, w, next
+    do i = 1, reached_count
+      v = first_of(sequence(i))
+      do while (v > 0)
+        next = next_of(v)
+        if (is_twice(v)) then
+          w = next
+          do while (w > 0)
+            if (has_effect(code_of(w))) exit
+            if (is_twice(w)) then
+              if (x_of(x_of(w)) == x_of(x_of(v)) .and. abs(n_of(x_of(w)) - n_of(x_of(v))) == 8) exit
+            end if
+            w = next_of(w)
+          end do
+          if (w > 0) then
+            if (.not. has_effect(code_of(w))) call load_whole(v, w)
+          end if
+        end if
+        v = next
+      end do
+    end do
+  end subroutine split_whole_loads
+
+  function is_twice(v) result(answer)                ! a number from memory in two lanes
+    integer, intent(in) :: v
+    logical :: answer
+    integer :: x, w
+    answer = .false.
+    if (code_of(v) /= c_pair .or. lanes_of(v) /= 2 .or. n_of(v) /= 0) return
+    x = x_of(v)
+    if (x /= y_of(v) .or. code_of(x) /= o_load .or. type_of(x) /= t_f64 .or. block_of(x) /= block_of(v)) return
+    if (index_of(x) + z_of(x) /= 0) return
+    w = x                                            ! nothing is stored between the two
+    do while (w > 0 .and. w /= v)
+      if (has_effect(code_of(w))) return
+      w = next_of(w)
+    end do
+    answer = w == v
+  end function is_twice
+
+  subroutine load_whole(v, w)
+    integer, intent(in) :: v, w
+    integer :: low, both
+    low = x_of(v)
+    if (n_of(x_of(w)) < n_of(low)) low = x_of(w)
+    both = make_value(o_load, t_f64, (x_of(low)), 0, (n_of(low)))
+    lanes_of(both) = 2
+    fact_of(both) = fact_of(low)
+    call link_before(both, v)
+    n_of(v) = 1
+    n_of(w) = 1
+    if (x_of(v) /= low) n_of(v) = 2
+    if (x_of(w) /= low) n_of(w) = 2
+    x_of(v) = both
+    y_of(v) = both
+    x_of(w) = both
+    y_of(w) = both
+  end subroutine load_whole
 
   subroutine bundle_blocks(is_changed)
     logical, intent(out) :: is_changed
@@ -248,11 +311,14 @@ contains
       if (a_of(v) == a_of(w)) answer = is_function(v) .and. is_function(w)
     else if (code == c_swap) then
       answer = n_of(v) == n_of(w)
+    else if (code == c_pair) then
+      answer = n_of(v) == n_of(w) .and. n_of(v) > 0
     else if (code == c_add_subtract) then
       answer = .true.
     else
       answer = code == o_add .or. code == o_subtract .or. code == o_multiply .or. code == o_divide .or. code == o_square_root
       if (answer .and. type_is_real(type_of(v)) .and. (n_of(v) == is_fused .or. n_of(w) == is_fused)) answer = .false.
+      if (answer .and. code == o_multiply) answer = (n_of(v) == is_rounded) .eqv. (n_of(w) == is_rounded)
     end if
     if (.not. answer) return
     answer = .not. depends_on(v, w) .and. .not. depends_on(w, v)
@@ -620,15 +686,32 @@ contains
       end if
       w = value_of(b, k)
       is_loud = width == 2
-      if (code_of(v) == o_store) cycle
-      if (uses(low(k)) > users(k)) call take_lane(b, w, 0, (low(k)))
-      if (uses(high(k)) > users(k)) call take_lane(b, w, 1, (high(k)))
-      if (i == last) then
+      if (code_of(v) /= o_store) then
+        if (uses(low(k)) > users(k)) call take_lane(b, w, 0, (low(k)))
+        if (uses(high(k)) > users(k)) call take_lane(b, w, 1, (high(k)))
+      end if
+      if (i == last .and. .not. goes_on(b)) then
         call make_quiet(b)
         is_loud = .false.
       end if
     end do
   end subroutine write_block
+
+  function goes_on(b) result(answer)                 ! a loop from vectors.f90, which has c_quiet behind it
+    integer, intent(in) :: b
+    logical :: answer
+    integer :: v, behind
+    answer = .false.
+    if (end_kind(b) /= e_branch) return
+    behind = to_1(b)
+    if (behind == b) behind = to_2(b)
+    if (to_1(b) /= b .and. to_2(b) /= b) return
+    v = first_of(behind)
+    do while (v > 0 .and. .not. answer)
+      answer = code_of(v) == c_quiet
+      v = next_of(v)
+    end do
+  end function goes_on
 
   function leaves_procedure(v) result(answer)
     integer, intent(in) :: v
@@ -678,7 +761,7 @@ contains
         w = make_value(c_pair, t_f64, final_value(v), w, 0_int64)
         if (width == 2 .and. x_of(w) == y_of(w) .and. code_of(x_of(w)) == c_pair) then
           x = x_of(w)
-          if (x_of(x) == y_of(x)) w = make_value(c_splat, t_f64, (x_of(x)), 0, 0_int64)
+          if (x_of(x) == y_of(x) .and. n_of(x) == 0) w = make_value(c_splat, t_f64, (x_of(x)), 0, 0_int64)
         end if
       end if
     else if (kind(k) == b_scaled) then

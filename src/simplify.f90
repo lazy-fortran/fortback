@@ -427,7 +427,7 @@ contains
     answer = code >= o_equal .and. code <= o_greater_equal .and. lanes_of(v) == 0
     if (answer .or. depth == 0) return
     if (is_constant(v)) answer = .not. type_is_real(type_of(v)) .and. (n_of(v) == 0 .or. n_of(v) == 1)
-    if (code /= o_and .and. code /= o_or .and. code /= o_xor) return
+    if (code /= o_and .and. code /= o_or .and. code /= o_xor .and. code /= c_select) return
     answer = is_truth(x_of(v), depth - 1)
     if (answer) answer = is_truth(y_of(v), depth - 1)
   end function is_truth
@@ -622,7 +622,7 @@ contains
     integer, intent(in) :: v, x
     integer(int64), intent(in) :: c
     integer, intent(inout) :: w
-    integer :: type, p, bits, y, sign
+    integer :: type, p, bits, y, sign, plain
     integer(int64) :: factor
     logical :: is_negative
     type = type_of(v)
@@ -634,8 +634,11 @@ contains
     if (p > 0 .and. p < bits - 1) then
       y = x
       if (is_negative) then
-        y = build(o_shift_right, type, x, build_constant(type, int(bits - 1, int64), v), 0_int64, 0, v)
-        y = build(o_and, type, y, build_constant(type, c - 1, v), 0_int64, 0, v)
+        plain = t_u32                                ! c - 1 if x is negative, otherwise 0: the sign p times, moved down
+        if (bits == 64) plain = t_u64
+        y = x
+        if (p > 1) y = build(o_shift_right, type, x, build_constant(type, int(p - 1, int64), v), 0_int64, 0, v)
+        y = build(o_shift_right, plain, y, build_constant(plain, int(bits - p, int64), v), 0_int64, 0, v)
         y = build(o_add, type, x, y, 0_int64, 0, v)
       end if
       w = build(o_shift_right, type, y, build_constant(type, int(p, int64), v), 0_int64, 0, v)
