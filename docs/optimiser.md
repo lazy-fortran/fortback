@@ -113,8 +113,8 @@ A value that finds no free register takes that of others if together they are us
 follows from its place: a loop eight times, each way of a branch equally often. Another value that finds a free register elsewhere
 moves there and costs nothing.
 
-A `switch` with at least five cases, of whose numbers from the first to the last at least a third have a case, jumps into a list of
-jumps. Others, and the parts of a larger one, are found by comparisons, which halve the cases.
+A `switch` with at least five cases, of whose numbers from the first to the last at least a third have a case, jumps by a list
+of distances, on ARM64 into a list of jumps. Others, and the parts of a larger one, are found by comparisons, which halve the cases.
 
 Among registers that suit a value equally well, the one that others already have in the same blocks comes first. So values with a
 short life share few registers. A result goes on in the register of an operand that ends there.
