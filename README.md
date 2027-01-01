@@ -23,6 +23,10 @@ the sources of a front end. [docs/ir.md](docs/ir.md) defines the operations.
 | `eu_instructions.f90` | one instruction of Intel graphics (EU, generation 9.5) to its 16 bytes |
 | `eu_code.f90` | a kernel to machine code for Intel graphics, [docs/eu.md](docs/eu.md) |
 | `../app/ir_to_eu.f90` | program: IR text of one kernel to machine code |
+| `nv_instructions.f90` | one instruction of NVIDIA cards (Blackwell) to its 16 bytes |
+| `nv_waits.f90` | how long these instructions wait for each other |
+| `nv_code.f90` | a kernel to machine code for NVIDIA cards, [docs/nv.md](docs/nv.md) |
+| `../app/ir_to_nv.f90` | program: IR text of one kernel to machine code |
 | `../app/object_file.f90` | program: assembled bytes to an ELF object file for x86-64 |
 
 ```sh

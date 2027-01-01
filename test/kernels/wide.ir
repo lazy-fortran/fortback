@@ -1,0 +1,83 @@
+! l = k(i)*1234567890123 - shiftl(k(i) - 3, 33); l = ieor(l, z'123456789abcdef'); if (l < -5*k(i)) l = -l
+! e(i) = the lowest 32 bits of shiftr(l, 7) + shifta(l, 40). Parameters: addresses of k, e
+procedure wide 8
+local 0
+parameter 0
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load i32
+convert i32 i64
+constant i64 1234567890123
+multiply i64
+parameter 0
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load i32
+constant i32 3
+subtract i32
+convert i32 i64
+constant i64 33
+shift_left i64
+subtract i64
+store i64
+local 0
+local 0
+load i64
+constant i64 81985529216486895
+xor i64
+store i64
+local 0
+load i64
+parameter 0
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+load i32
+convert i32 i64
+constant i64 -5
+multiply i64
+less i64
+if
+local 0
+local 0
+load i64
+negate i64
+store i64
+end
+parameter 1
+load u64
+round 0
+convert i32 i64
+constant i64 4
+multiply i64
+convert i64 u64
+add u64
+local 0
+load i64
+convert i64 u64
+constant u64 7
+shift_right u64
+local 0
+load i64
+constant i64 40
+shift_right i64
+convert i64 u64
+add u64
+convert u64 i32
+store i32
+return
+end_procedure

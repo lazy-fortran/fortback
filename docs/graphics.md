@@ -1,6 +1,6 @@
 # Graphics processors
 
-How Fortran kernels and shaders become machine code of a GPU. The steps G0 to G7 stand in the [plan](../PLAN.md#graphics-processors). None of them is done.
+How Fortran kernels and shaders become machine code of a GPU. The steps G0 to G7 stand in the [plan](../PLAN.md#graphics-processors). Done of them: kernels for Intel and NVIDIA without groups, barriers and atomic operations.
 
 ```text
 do concurrent ── ffc ───────┐
@@ -77,7 +77,7 @@ So the compiler does what other processors do in hardware:
 - Instructions of fixed length need the right number of clocks. Others, such as loads, need a barrier.
 - **A number that is too small gives wrong results without any message.** `nvdisasm` does not notice.
 - The waiting times in NAK come from the B100, another chip of this family. For the RTX cards its authors add a margin "to get everything passing" [Mesa]. So the exact values of our card are not public.
-- We start with large values that are certainly enough, and lower them by measurement on the card.
+- We start with their upper bound of 30 clocks for every result, and lower it by measurement on the card.
 
 **The descriptor (QMD)** tells the card where the program is, its number of registers, size of the grid and of the groups, shared memory, tables of constants, and what to write at the end. The header names each field with its bits.
 Its last part writes a number into memory: this is the completion, without help of the processor.
@@ -100,8 +100,8 @@ Its last part writes a number into memory: this is the completion, without help 
 
 | Step | Done when | Card |
 |---|---|---|
-| N1 encoder for the instructions of three kernels | bytes equal those of NAK | no |
-| N2 registers, barriers, clocks with a margin | the checker and the small machine accept the kernels of G0 | no |
+| N1 encoder for the instructions of the kernels in `test/kernels`. **Done** | `nvdisasm` reads each one as it was meant | no |
+| N2 registers, barriers, clocks with a margin. **Done**, [nv.md](nv.md) | the small machine, which counts clocks, gives the bits of Fortran | no |
 | N3 QMD and queue, submitted through NVIDIA's module on Linux | **the sum of two arrays is right on the RTX 5060 Ti** | yes |
 | N4 clocks measured and lowered | 1,000,000 runs with random data without an error. Speed as in G4 | yes |
 | N5 shaders: inputs from the stage before, derivatives, images with samplers, `discard`, outputs | a set of 20 shaders gives the pictures of Mesa within one level for each colour | yes |
