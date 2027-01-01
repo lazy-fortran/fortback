@@ -162,7 +162,6 @@ contains
     do i = 1, member_count
       is_nest = is_nest .or. loop_head(members(i)) /= h
     end do
-    if (.not. is_nest) return
     do i = 1, member_count
       b = members(i)
       v = first_of(b)
@@ -171,11 +170,69 @@ contains
         v = next_of(v)
       end do
     end do
+    if (.not. is_nest) call keep_neighbours()
     do i = 1, places
       k = place_stride(i)
+      if (k == 0) cycle
       if (place_high(i) - place_low(i) > bytes_of(k)) bytes_of(k) = int(min(place_high(i) - place_low(i), 4096_int64))
     end do
   end subroutine find_strides
+
+  ! A single loop needs the question only for elements side by side, which the rounds of a short loop within it have left.
+  ! make_vectors asks for the others.
+  subroutine keep_neighbours()
+    integer :: i, k, v, kept, new_number(most_strides)
+    do k = 1, strides
+      new_number(k) = 0
+    end do
+    do i = 1, member_count
+      v = first_of(members(i))
+      do while (v > 0)
+        if (code_of(v) == o_add) then
+          k = stride_of((x_of(v)))
+          if (k == 0) k = stride_of((y_of(v)))
+          if (k > 0) new_number(k) = 1
+        end if
+        v = next_of(v)
+      end do
+    end do
+    kept = 0
+    do k = 1, strides
+      if (new_number(k) == 0) cycle
+      kept = kept + 1
+      new_number(k) = kept
+      stride(kept) = stride(k)
+      bytes_of(kept) = bytes_of(k)
+    end do
+    strides = kept
+    do i = 1, places
+      place_stride(i) = new_number(place_stride(i))
+    end do
+  end subroutine keep_neighbours
+
+  function stride_of(x) result(k)                    ! x is this stride or a fixed multiple of it, 0: of none
+    integer, intent(in) :: x
+    integer :: k
+    do k = 1, strides
+      if (x == stride(k)) return
+      if (code_of(x) /= o_multiply) cycle
+      if (x_of(x) == stride(k) .and. code_of(y_of(x)) == o_constant) return
+      if (y_of(x) == stride(k) .and. code_of(x_of(x)) == o_constant) return
+    end do
+    k = 0
+  end function stride_of
+
+  function multiple(x, k) result(number)             ! bytes of x, for which stride_of gives k
+    integer, intent(in) :: x, k
+    integer(int64) :: number
+    number = bytes_of(k)
+    if (x == stride(k)) return
+    if (x_of(x) == stride(k)) then
+      number = number*n_of(y_of(x))
+    else
+      number = number*n_of(x_of(x))
+    end if
+  end function multiple
 
   recursive subroutine find_in_sum(x, v, h, inner, depth)
     integer, intent(in) :: x, v, h, inner, depth
@@ -243,18 +300,19 @@ contains
     integer :: v, w, k
     v = first_of(b)
     do while (v > 0)
-      if (code_of(v) == o_multiply) then
-        do k = 1, strides
-          if (x_of(v) /= stride(k) .and. y_of(v) /= stride(k)) cycle
-          w = make_value(o_constant, (type_of(v)), 0, 0, int(bytes_of(k), int64))
+      if (code_of(v) == o_multiply .or. code_of(v) == o_add .or. code_of(v) == o_subtract) then
+        k = stride_of((x_of(v)))
+        if (k > 0) then
+          w = make_value(o_constant, (type_of(v)), 0, 0, multiple((x_of(v)), k))
           call link_before(w, v)
-          if (x_of(v) == stride(k)) then
-            x_of(v) = w
-          else
-            y_of(v) = w
-          end if
-          exit
-        end do
+          x_of(v) = w
+        end if
+        k = stride_of((y_of(v)))
+        if (k > 0) then
+          w = make_value(o_constant, t_i64, 0, 0, multiple((y_of(v)), k))
+          call link_before(w, v)
+          y_of(v) = w
+        end if
       end if
       v = next_of(v)
     end do
