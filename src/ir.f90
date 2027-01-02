@@ -15,7 +15,7 @@ module ir
             o_elsewhere, o_shared, o_fixed, o_any_order, o_pure, o_candidate, o_round, o_one_rounding, &
             o_quick, o_absolute, o_smaller, o_larger, o_round_down, o_choose, &
             o_stage, o_input, o_flat_input, o_output, o_sample, o_rounded, o_distant, o_leading_zeros, o_multiply_high, &
-            o_nest, plain_calls
+            o_nest, o_spares, o_changes, plain_calls
 
   integer, parameter :: t_none = 0, t_i8 = 1, t_i16 = 2, t_i32 = 3, t_i64 = 4, t_u8 = 5, t_u16 = 6, t_u32 = 7, t_u64 = 8, &
                         t_f32 = 9, t_f64 = 10
@@ -55,8 +55,8 @@ module ir
   integer, parameter :: o_pure = 62, o_candidate = 63, o_round = 64, o_one_rounding = 65
   integer, parameter :: o_quick = 66, o_absolute = 67, o_smaller = 68, o_larger = 69, o_round_down = 70, o_choose = 71
   integer, parameter :: o_stage = 72, o_input = 73, o_flat_input = 74, o_output = 75, o_sample = 76, o_rounded = 77
-  integer, parameter :: o_distant = 78, o_leading_zeros = 79, o_multiply_high = 80, o_nest = 81
-  integer, parameter :: operation_count = 81
+  integer, parameter :: o_distant = 78, o_leading_zeros = 79, o_multiply_high = 80, o_nest = 81, o_spares = 82, o_changes = 83
+  integer, parameter :: operation_count = 83
 
   character(len=17), parameter :: operation_name(operation_count) = [ &
     'procedure        ', 'end_procedure    ', 'data             ', 'end_data         ', 'zeros            ', &
@@ -76,7 +76,8 @@ module ir
     'one_rounding     ', 'quick            ', 'absolute         ', 'smaller          ', 'larger           ', &
     'round_down       ', 'choose           ', 'stage            ', 'input            ', 'flat_input       ', &
     'output           ', 'sample           ', 'rounded          ', 'distant          ', &
-    'leading_zeros    ', 'multiply_high    ', 'nest             ']
+    'leading_zeros    ', 'multiply_high    ', 'nest             ', 'spares           ', &
+    'changes          ']
 
   ! What stands behind the name, in this order: m name, l label, f second type, n number, t type, r type or nothing
   character(len=3), parameter :: operation_form(operation_count) = [ &
@@ -88,7 +89,7 @@ module ir
     'nl ', 'mn ', 'm  ', 'm  ', '   ', 'nl ', 'm  ', '   ', 'nl ', '   ', &
     '   ', 'mn ', 'mnr', 'n  ', '   ', '   ', 't  ', 't  ', 't  ', 't  ', &
     't  ', 'n  ', 'tn ', 'tn ', 'tn ', 'n  ', '   ', '   ', 't  ', 't  ', &
-    'n  ']
+    'n  ', 'n  ', 'n  ']
 
 contains
 
@@ -127,7 +128,8 @@ contains
       if (list%op(i)%code == o_fence .or. list%op(i)%code == o_object .or. &
           list%op(i)%code == o_vectors .or. list%op(i)%code == o_any_order .or. &
           list%op(i)%code == o_rounded .or. list%op(i)%code == o_distant .or. &
-          list%op(i)%code == o_pure .or. list%op(i)%code == o_candidate .or. list%op(i)%code == o_nest) cycle
+          list%op(i)%code == o_pure .or. list%op(i)%code == o_candidate .or. list%op(i)%code == o_nest .or. &
+          list%op(i)%code == o_spares .or. list%op(i)%code == o_changes) cycle
       count = count + 1
       op = list%op(i)
       list%op(count) = op
