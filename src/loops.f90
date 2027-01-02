@@ -32,7 +32,6 @@ module loops
   integer, allocatable :: copy_of(:), later(:)       ! of the values of a loop in the present round and of its phis in the next one
   integer, allocatable :: is_number(:)               ! of the present loop once it is written out. 2: a number, 1: from tables
   integer, parameter :: most_rounds = 16, most_copies = 300
-  integer, parameter :: most_lanes = 6
   integer, parameter :: most_with_branches = 8       ! rounds of a loop with several blocks
   integer, parameter :: body_for_table = 12          ! the same for each number that such a function takes from a table
   integer, parameter :: body_of_function = 35        ! operations of a function in place of its call, which counts as one
@@ -708,10 +707,12 @@ contains
   end subroutine move_out_of_loops
 
   ! Values with lanes that bundles.f90 has made from others that stay the same in a loop. Those with 32 bytes only if no operation of
-  ! the loop empties the upper halves of the registers. At most most_lanes for each loop, because each needs a register
+  ! the loop empties the upper halves of the registers. At most so many for each loop, because each needs a register
   subroutine move_lanes_out_of_loops()
-    integer :: i, b, v, next, h, moved
+    integer :: i, b, v, next, h, moved, most
     logical :: stays
+    most = 10
+    if (is_arm64) most = 18
     do i = 1, reached_count
       b = sequence(i)
       h = loop_head(b)
@@ -723,7 +724,7 @@ contains
         next = next_of(v)
         call resolve(v)
         if (code_of(v) == c_pair .or. code_of(v) == c_splat) then
-          if (is_same_in(v, h) .and. moved < most_lanes) then
+          if (is_same_in(v, h) .and. moved < most) then
             stays = lanes_of(v) == 2
             if (.not. stays) stays = .not. empties_halves(h)
             if (stays) then

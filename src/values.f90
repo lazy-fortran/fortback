@@ -11,7 +11,7 @@ module values
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
                 o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere, o_shared, &
                 o_any_order, o_pure, o_candidate, o_one_rounding, o_rounded, o_distant, o_nest, o_subtract, o_leading_zeros, &
-                o_multiply_high, o_smaller, o_larger
+                o_multiply_high, o_smaller, o_larger, o_spares, o_changes
   use processor, only: is_arm64
   implicit none
   private
@@ -26,7 +26,7 @@ module values
   public :: operand, operand_from, operands
   public :: block_count, first_of, last_of, end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, &
             case_to, case_total
-  public :: variable_is_shared
+  public :: variable_is_shared, has_sparing, changed
   public :: returns_twice, order, order_count, is_reached, variables, variable_offset, variable_bytes, own_bytes, &
             frame_bytes
   public :: open_inlining, close_inlining, read_procedure, expand_calls, has_late_calls, make_value, &
@@ -128,6 +128,9 @@ module values
   ! Local memory. Behind a new variable, local n means it if n lies within
   integer :: variables
   integer(int64), allocatable :: variable_offset(:), variable_bytes(:)
+  logical :: has_sparing                             ! calls of this procedure say what they leave alone, see read_sparing
+  integer :: changes
+  integer, allocatable :: changed(:)
   logical, allocatable :: variable_is_shared(:)      ! procedures inside reach it through the address of the whole local memory
   integer, allocatable :: known(:)                   ! variables that have not ended, by rising offset
   integer :: known_count
@@ -539,6 +542,8 @@ contains
     has_waiting = .false.
     known_count = 0
     returns_twice = .false.
+    has_sparing = .false.
+    changes = 0
     wide_name = 0
     wide_used = .false.
     rare_used = .false.
@@ -678,7 +683,7 @@ contains
       else
         nest_at(level + 1) = int(n)
       end if
-    case (o_elsewhere, o_any_order, o_candidate, o_one_rounding)
+    case (o_elsewhere, o_any_order, o_candidate, o_one_rounding, o_spares, o_changes)
     case (o_rounded)
       if (code_of(stack(depth)) == o_multiply .and. n_of(stack(depth)) == 0) n_of(stack(depth)) = is_rounded
     case (o_distant)
@@ -792,8 +797,40 @@ contains
       if (code_of(operand(k)) == o_local .and. is_expanding) n_of(v) = 0
     end do
     if (list%op(i - 1)%code == o_pure) n_of(v) = m_pure
+    call read_sparing(list, i, v)
     if (list%op(i)%type /= t_none) call push(v)
   end subroutine read_call
+
+  ! What the lines in front of call v say: scale_of is -1 if it keeps no address, -2 if it also changes no descriptor, and below
+  ! that -3 - k if only the objects changed(k + 1), ... change, and there are changed(k) of them
+  subroutine read_sparing(list, i, v)
+    type(code_list), intent(in) :: list
+    integer, intent(in) :: i, v
+    integer :: k, m, count, fact, outside
+    k = i - 1
+    do while (list%op(k)%code == o_candidate)
+      k = k - 1
+    end do
+    count = 0
+    do while (list%op(k)%code == o_changes)
+      k = k - 1
+      count = count + 1
+    end do
+    if (list%op(k)%code /= o_spares) return
+    has_sparing = .true.
+    scale_of(v) = -1 - int(list%op(k)%n)
+    if (list%op(k)%n < 2) return
+    call grow(changed, changes + count + 1)
+    scale_of(v) = -4 - changes
+    changed(changes + 1) = count
+    do m = 1, count
+      outside = 0
+      if (list%op(k + m)%n < 0) call add_fact(s_all, int(-list%op(k + m)%n), 0, 0, outside)
+      call add_fact(scope, int(abs(list%op(k + m)%n)), outside, 0, fact)
+      changed(changes + 1 + m) = fact
+    end do
+    changes = changes + count + 1
+  end subroutine read_sparing
 
   subroutine read_rare(list, i, name)                ! name: the function for the rare case. The first argument is on top
     type(code_list), intent(in) :: list
@@ -1225,7 +1262,8 @@ contains
   function is_counted(code) result(answer)           ! the others become no instruction, or a part of one
     integer, intent(in) :: code
     logical :: answer
-    answer = code /= o_object .and. code /= o_nest .and. code /= o_vectors .and. code /= o_elsewhere .and. &
+    answer = code /= o_object .and. code /= o_nest .and. code /= o_spares .and. code /= o_changes .and. code /= o_vectors .and. &
+             code /= o_elsewhere .and. &
              code /= o_variable .and. code /= o_shared .and. code /= o_constant .and. code /= o_local .and. &
              code /= o_parameter .and. code /= o_block .and. code /= o_loop .and. code /= o_end .and. code /= o_convert
   end function is_counted

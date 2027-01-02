@@ -19,7 +19,7 @@ module bundles
   use edges, only: sequence, reached_count
   use memory, only: open_memory, are_apart
   use simplify, only: remove_unused
-  use processor, only: has_avx2, is_arm64
+  use processor, only: has_avx2, has_fma, rounds_products, is_arm64
   implicit none
   private
   public :: bundle_operations
@@ -459,7 +459,7 @@ contains
     call find_operands(v, x, y)
     call find_operands(w, other_x, other_y)
     if (code_of(v) == code_of(w) .and. (are_turned(x, other_x) .and. .not. are_turned(other_y, y) .or. &
-        are_turned(y, other_y) .and. .not. are_turned(other_x, x))) then
+        are_turned(y, other_y) .and. .not. are_turned(other_x, x)) .and. .not. can_fuse(v, x, y)) then
       part = bundle(w, v, depth)                     ! turned once behind the operation instead of each operand in front of it
       k = new_bundle(b_swap, v, w)
       from_x(k) = part
@@ -488,6 +488,17 @@ contains
       users(part) = users(part) + 1
     end if
   end function bundle
+
+  ! A product that a sum can take in, unless it has to be turned in between. One factor is the same in each round of a loop, so that
+  ! its lanes are put in order before it
+  function can_fuse(v, x, y) result(answer)
+    integer, intent(in) :: v, x, y
+    logical :: answer
+    answer = .false.
+    if (code_of(v) /= o_multiply .or. .not. has_fma) return
+    if (rounds_products .or. n_of(v) == is_rounded .or. x == 0 .or. y == 0) return
+    answer = place(x) == 0 .or. place(y) == 0
+  end function can_fuse
 
   function are_turned(v, w) result(answer)           ! a bundle has w in the low lane and v in the high one
     integer, intent(in) :: v, w

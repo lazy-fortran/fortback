@@ -5,7 +5,9 @@ module memory
                 o_constant, o_add, o_subtract, t_f32, t_f64
   use values, only: block_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, block_of, next_of, first_of, final_value, &
                     has_effect, is_constant, is_reached, unlink, grow, fact_of, fact_scope, fact_object, fact_outside, &
-                    values_count, scope_start, lanes_of, final_block, s_own, operand, c_phi, m_take, m_pure
+                    values_count, scope_start, lanes_of, final_block, s_own, operand, c_phi, m_take, m_pure, &
+                    scale_of, has_sparing, changed, variable_is_shared, variables, end_value
+  use operands, only: places_in, operand_at
   use fixed_data, only: is_fixed
   use edges, only: sequence, reached_count, above, dominates, before_first, before_count, before, is_open
   implicit none
@@ -30,6 +32,9 @@ module memory
   integer, parameter :: longest = 100
   integer, allocatable :: has_met(:)                 ! 1: this operation has stopped a load that comes before it
   integer :: marked                                  ! values with such a mark, not those made later
+  integer, allocatable :: root_of(:)                 ! 1, 2, ...: an address in this variable
+  integer :: rooted                                  ! variables when the addresses were looked at
+  logical, allocatable :: is_kept(:)                 ! for each variable: its address can be somewhere else
   integer, parameter :: most_ways = 12
   integer :: way(most_ways), ways                    ! the values that an address may come from
 
@@ -53,7 +58,108 @@ contains
       list_count(b) = -2
       stamp(b) = 0
     end do
+    if (has_sparing) call find_kept()
   end subroutine open_memory
+
+  ! No procedure of Fortran keeps the address of an argument that is no target. So the variables of this procedure only change in
+  ! calls that get their address, if it is nowhere else
+  subroutine find_kept()
+    integer :: i, k, v, code, x
+    call grow(root_of, marked + 1)
+    if (allocated(is_kept)) then
+      if (size(is_kept) < variables) deallocate (is_kept)
+    end if
+    if (.not. allocated(is_kept)) allocate (is_kept(2*variables + 100))
+    rooted = variables
+    do k = 1, variables
+      is_kept(k) = variable_is_shared(k)
+    end do
+    do v = 1, marked
+      root_of(v) = 0
+    end do
+    do i = 1, reached_count
+      v = first_of(sequence(i))
+      do while (v > 0)
+        code = code_of(v)
+        if (code == o_add) then
+          root_of(v) = root(x_of(v))
+          k = root(y_of(v))
+          if (root_of(v) /= 0 .and. k /= 0) call keep(y_of(v))
+          if (root_of(v) == 0) root_of(v) = k
+        else if (code == o_call .or. code == o_call_address) then
+          if (scale_of(v) == 1) then
+            do k = 1, places_in(v)
+              call keep(operand_at(v, k))
+            end do
+          end if
+        else
+          do k = 1, places_in(v)
+            x = operand_at(v, k)
+            if (x == 0) cycle
+            if (k == 1 .and. (code == o_load .or. code == o_store)) cycle
+            if (k <= 2 .and. (code == o_copy_memory .or. code == o_clear_memory)) cycle
+            call keep(x)
+          end do
+        end if
+        v = next_of(v)
+      end do
+      call keep(end_value(sequence(i)))
+    end do
+  end subroutine find_kept
+
+  subroutine keep(x)
+    integer, intent(in) :: x
+    integer :: k
+    if (x == 0) return
+    k = root(x)
+    if (k > 0) is_kept(k) = .true.
+  end subroutine keep
+
+  recursive function root(x) result(k)               ! 0: no variable, -1: not known
+    integer, intent(in) :: x
+    integer :: k, v, other
+    k = 0
+    if (x == 0) return
+    v = final_value(x)
+    if (code_of(v) == o_local) then
+      k = a_of(v)
+      if (k == 0) k = -1
+    else if (v <= marked) then
+      k = root_of(v)
+    else if (code_of(v) == o_add) then
+      k = root(x_of(v))
+      other = root(y_of(v))
+      if (k == 0) k = other
+    else if (code_of(v) /= o_constant .and. code_of(v) /= o_address) then
+      k = -1
+    end if
+  end function root
+
+  function is_spared(c, v, from) result(answer)            ! call c leaves alone what load or store v touches
+    integer, intent(in) :: c, v, from
+    logical :: answer
+    integer :: k, i, other
+    answer = .false.
+    if (.not. has_sparing .or. scale_of(c) == 1) return
+    if (scale_of(c) <= -2) answer = is_descriptor((fact_of(v)))
+    if (answer) return
+    if (scale_of(c) <= -3) then
+      k = -3 - scale_of(c)
+      do i = k + 1, k + changed(k)
+        if (.not. are_distinct((changed(i)), (fact_of(v)), from)) exit
+      end do
+      answer = i > k + changed(k)
+      if (answer) return
+    end if
+    k = root(x_of(v))
+    if (k <= 0 .or. k > rooted) return
+    if (is_kept(k)) return
+    do i = 1, places_in(c)
+      other = root(operand_at(c, i))
+      if (other == k .or. other < 0) return
+    end do
+    answer = .true.
+  end function is_spared
 
   function has_stopped(v) result(answer)             ! in this round, with the address that v had then
     integer, intent(in) :: v
@@ -245,6 +351,7 @@ contains
     answer = .false.
     if (is_call(code_of(c))) then                    ! not even an argument is safe: another thread can have waited for the call
       if (n_of(c) < 0) answer = .not. is_of_thread(x_of(v))
+      if (.not. answer) answer = is_spared(c, v, from)
       return
     end if
     answer = are_distinct((fact_of(c)), (fact_of(v)), from)

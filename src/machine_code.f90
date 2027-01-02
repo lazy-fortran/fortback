@@ -1166,6 +1166,16 @@ contains
     x = fetch((x_of(v)), rax, table)
     call copy(rax, x, 1 + wide)
     extension = 6
+    if (wide == 1) then                              ! two numbers below 2**32 take a third of the time
+      call line('48 89 c2')
+      call two(0, 1, 11, rdx, y)
+      call line('48 c1 ea 20')                       ! now 0
+      if (y >= 8) call line('75 05')
+      if (y < 8) call line('75 04')
+      call two(0, 0, 247, 6, y)
+      if (type_is_signed(type_of(v))) call line('eb 12')
+      if (.not. type_is_signed(type_of(v))) call line('eb 05')
+    end if
     if (type_is_signed(type_of(v))) then
       extension = 7
       call with_number(0, wide, 7, y, -1_int64)      ! the smallest number has no positive one, and the processor would stop there
