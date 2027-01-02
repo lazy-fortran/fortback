@@ -28,6 +28,7 @@ module optimiser
   use fixed_conditions, only: split_loops, split_for_strides
   use counters, only: drop_counters, share_counters
   use registers, only: choose_addresses, assign_registers, split_at_loops
+  use long_blocks, only: split_in_long_blocks
   use machine_code, only: write_machine_code
   use arm64_code, only: write_arm64_code
   use processor, only: is_arm64
@@ -114,6 +115,7 @@ contains
     call find_dominators()
     call find_loops()
     call split_at_loops()
+    call split_in_long_blocks()
     call assign_registers()
     call keep_loops_together()
     if (is_arm64) call write_arm64_code(table)

@@ -2,10 +2,10 @@
 module memory
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_bytes, o_load, o_store, o_call, o_call_address, o_copy_memory, o_clear_memory, o_local, o_address, &
-                o_constant, o_add, t_f32, t_f64
+                o_constant, o_add, o_subtract, t_f32, t_f64
   use values, only: block_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, block_of, next_of, first_of, final_value, &
                     has_effect, is_constant, is_reached, unlink, grow, fact_of, fact_scope, fact_object, fact_outside, &
-                    values_count, scope_start, lanes_of, final_block, s_own
+                    values_count, scope_start, lanes_of, final_block, s_own, operand, c_phi, m_take
   use fixed_data, only: is_fixed
   use edges, only: sequence, reached_count, above, dominates, before_first, before_count, before, is_open
   implicit none
@@ -30,6 +30,8 @@ module memory
   integer, parameter :: longest = 100
   integer, allocatable :: has_met(:)                 ! 1: this operation has stopped a load that comes before it
   integer :: marked                                  ! values with such a mark, not those made later
+  integer, parameter :: most_ways = 12
+  integer :: way(most_ways), ways                    ! the values that an address may come from
 
 contains
 
@@ -257,7 +259,11 @@ contains
     if (code_of(c) == o_store) first = n_of(c)
     second = n_of(v)
     if (x /= y) then
-      if (.not. is_named(x) .or. .not. is_named(y)) return
+      if (is_named(x) .neqv. is_named(y)) then       ! memory that was taken is no variable
+        if (is_named(x)) answer = is_taken(y)
+        if (is_named(y)) answer = is_taken(x)
+      end if
+      if (answer .or. .not. is_named(x) .or. .not. is_named(y)) return
       answer = code_of(x) /= code_of(y) .or. a_of(x) /= a_of(y)
       if (answer) return
       first = first + n_of(x)
@@ -277,6 +283,46 @@ contains
     end if
     answer = first + bytes <= second
   end function are_apart
+
+  function is_taken(x) result(answer)                ! an address in memory for the values of a statement, on every way
+    integer, intent(in) :: x
+    logical :: answer
+    integer :: next, v, i
+    answer = .false.
+    ways = 0
+    call note_way(x)
+    next = 1
+    do while (next <= ways)
+      v = way(next)
+      next = next + 1
+      if (code_of(v) == o_call) then
+        if (n_of(v) /= m_take) return
+      else if (code_of(v) == o_add) then             ! the address is the first operand, unless a constant took its place
+        if (code_of(final_value(y_of(v))) == o_subtract) return
+        call note_way(x_of(v))
+      else if (code_of(v) == c_phi) then
+        do i = x_of(v), x_of(v) + y_of(v) - 1
+          call note_way(operand(i))
+          if (ways > most_ways) return
+        end do
+      else
+        return
+      end if
+      if (ways > most_ways) return
+    end do
+    answer = .true.
+  end function is_taken
+
+  subroutine note_way(x)
+    integer, intent(in) :: x
+    integer :: v, k
+    v = final_value(x)
+    do k = 1, ways
+      if (way(k) == v) return
+    end do
+    ways = ways + 1
+    if (ways <= most_ways) way(ways) = v
+  end subroutine note_way
 
   function is_real(type) result(answer)
     integer, intent(in) :: type
