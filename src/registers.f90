@@ -4,7 +4,7 @@
 ! processor.f90 names the registers and those that a call keeps.
 module registers
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: o_leading_zeros, &
+  use ir, only: o_smaller, o_larger, o_leading_zeros, &
                 o_remainder, o_square_root, type_is_real, type_bytes, t_none, t_i32, t_i64, t_u32, t_u64, &
                 o_convert, o_constant, o_local, o_parameter, &
                 o_load, o_store, o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, o_fence, o_call, o_call_address, &
@@ -510,7 +510,7 @@ contains
     answer = code == o_add .or. code == o_subtract .or. code == o_multiply .or. code == c_add_subtract
     if (type_of(v) == t_none) return
     if (type_is_real(type_of(v))) then
-      answer = answer .or. code == o_divide
+      answer = answer .or. code == o_divide .or. code == o_smaller .or. code == o_larger
     else
       answer = answer .or. code == o_and .or. code == o_or .or. code == o_xor
       if (type_bytes(type_of(v)) < 4 .and. lanes_of(v) == 0) answer = .false.
@@ -639,7 +639,7 @@ contains
     end if
     if (code >= o_and .and. code <= o_convert) return
     if (code == o_square_root .or. code == c_bits .or. code == c_select .or. code == c_fused .or. code == c_quiet) return
-    if (code == c_lane .or. code == c_reduce .or. code == o_leading_zeros) return
+    if (code == c_lane .or. code == c_reduce .or. code == o_leading_zeros .or. code == o_smaller .or. code == o_larger) return
     if (lanes_of(v) > 0) then
       if (code /= c_rare .and. code /= c_wide_call) return
     end if
@@ -710,8 +710,8 @@ contains
             call count_use((used(k)), (place(v)), b)
           end do
           if (code_of(v) == c_fused) heir(first_operand(v)) = v
-          if ((code_of(v) >= o_add .and. code_of(v) <= o_convert .or. code_of(v) == c_select .or. code_of(v) == c_rare) .and. &
-              needs_place(v)) then
+          if ((code_of(v) >= o_add .and. code_of(v) <= o_convert .or. code_of(v) == c_select .or. code_of(v) == c_rare .or. &
+               code_of(v) == o_smaller .or. code_of(v) == o_larger) .and. needs_place(v)) then
             heir(x_of(v)) = v
             if (is_commutative(code_of(v))) then
               if (heir(y_of(v)) == 0) heir(y_of(v)) = v

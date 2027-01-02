@@ -1,7 +1,8 @@
 ! Loops that can do several rounds at once: one block that counts its rounds, and the role of each value in a round.
 module vector_loops
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: t_f32, t_f64, type_bytes, type_is_real, t_none, t_i32, t_i64, o_constant, o_address, o_parameter, o_load, o_store, &
+  use ir, only: o_smaller, o_larger, &
+                t_f32, t_f64, type_bytes, type_is_real, t_none, t_i32, t_i64, o_constant, o_address, o_parameter, o_load, o_store, &
                 o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_equal, o_not_equal, &
                 o_greater_equal, o_greater, o_less, o_less_equal, o_convert, o_square_root, o_negate, o_call
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, &
@@ -9,7 +10,7 @@ module vector_loops
                     wide_form, m_pure, is_distant, fact_of
   use operands, only: list_operands, listed, listed_count, count_uses
   use memory, only: are_distinct
-  use processor, only: has_free_sums
+  use processor, only: has_free_zeros, has_free_sums
   implicit none
   private
   public :: find_counter, from_round, from_front, open_counts, role_of, find_roles, as_vector, minus_zero, part_sum, is_worth_it
@@ -380,6 +381,13 @@ contains
     next = from_round(v, h)
     if (next == 0) return
     if (block_of(next) /= h) return
+    if (code_of(next) == o_smaller .or. code_of(next) == o_larger) then                 ! a number that is none never gets into it
+      if (y_of(next) /= v .or. x_of(next) == v .or. uses(v) /= 1 .or. inner(next) /= 1) return
+      if (n_of(next) /= 1 .and. .not. has_free_zeros) return
+      role(v) = r_sum
+      role(next) = r_sum
+      return
+    end if
     if (type_is_real(type_of(v))) then               ! only if the language leaves the order of the additions open
       if (code_of(next) /= o_add .or. n_of(next) /= 1 .or. .not. has_free_sums) then
         call find_ordered_sum(v, next, h)
@@ -638,7 +646,7 @@ contains
     code = code_of(v)
     if (type_is_real(type_of(v))) then
       answer = code == o_add .or. code == o_subtract .or. code == o_multiply .or. code == o_divide .or. code == o_square_root .or. &
-               code == o_convert .or. code == o_negate .or. code == c_bits
+               code == o_smaller .or. code == o_larger .or. code == o_convert .or. code == o_negate .or. code == c_bits
     else
       answer = code == o_add .or. code == o_subtract .or. code == o_multiply .or. code == o_and .or. code == o_or .or. &
                code == o_xor .or. code == o_convert .or. code == o_negate .or. code == c_bits

@@ -7,7 +7,8 @@
 ! the two has. Behind the last value with four lanes, and in front of calls, c_quiet empties the upper halves of the registers.
 module bundles
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: t_f64, t_i32, o_call_address, o_copy_memory, o_clear_memory, o_load, o_store, o_add, o_subtract, o_multiply, &
+  use ir, only: o_smaller, o_larger, &
+                t_f64, t_i32, o_call_address, o_copy_memory, o_clear_memory, o_load, o_store, o_add, o_subtract, o_multiply, &
                 o_divide, o_square_root, o_negate, o_xor, o_call, o_constant, type_is_real
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, index_of, block_of, first_of, next_of, &
                     lanes_of, fact_of, operand, has_effect, unlink, link_before, link_last, resolve, final_value, make_value, &
@@ -317,7 +318,7 @@ contains
       answer = .true.
     else
       answer = code == o_add .or. code == o_subtract .or. code == o_multiply .or. code == o_divide .or. code == o_square_root .or. &
-               code == o_xor
+               code == o_xor .or. code == o_smaller .or. code == o_larger
       if (answer .and. type_is_real(type_of(v)) .and. (n_of(v) == is_fused .or. n_of(w) == is_fused)) answer = .false.
       if (answer .and. code == o_multiply) answer = (n_of(v) == is_rounded) .eqv. (n_of(w) == is_rounded)
     end if
@@ -514,10 +515,11 @@ contains
     if (x /= y .or. x == 0) x = 0
   end function common_factor
 
-  function factor_of(v) result(x)                    ! v = x*constant, 0: it is something else
+  function factor_of(v) result(x)                    ! v = x*constant in this block, 0: it is something else
     integer, intent(in) :: v
     integer :: x
     x = 0
+    if (place(v) == 0) return
     if (code_of(v) == o_negate) x = x_of(v)
     if (code_of(v) /= o_multiply) return
     if (code_of(y_of(v)) == o_constant) x = x_of(v)

@@ -11,7 +11,7 @@ module values
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
                 o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere, o_shared, &
                 o_any_order, o_pure, o_candidate, o_one_rounding, o_rounded, o_distant, o_nest, o_subtract, o_leading_zeros, &
-                o_multiply_high
+                o_multiply_high, o_smaller, o_larger
   use processor, only: is_arm64
   implicit none
   private
@@ -36,11 +36,11 @@ module values
   public :: s_all, s_own, s_nothing, facts, add_fact, scopes
   public :: is_pure, has_effect, has_list, resolve, new_operands, class_of, is_commutative, is_constant, is_short
 
-  integer, parameter :: c_phi = 60, c_bits = 61, c_select = 62       ! besides those of the IR
-  integer, parameter :: c_splat = 63, c_reduce = 64, c_wide = 65, c_quiet = 66, c_fused = 67
-  integer, parameter :: c_wide_call = 68, c_second = 69
-  integer, parameter :: c_pair = 70, c_lane = 71, c_swap = 72, c_add_subtract = 73, c_numbers = 74, c_rare = 75
-  integer, parameter :: c_given = 76, c_by_lane = 77
+  integer, parameter :: c_phi = 160, c_bits = 161, c_select = 162    ! above all those of the IR
+  integer, parameter :: c_splat = 163, c_reduce = 164, c_wide = 165, c_quiet = 166, c_fused = 167
+  integer, parameter :: c_wide_call = 168, c_second = 169
+  integer, parameter :: c_pair = 170, c_lane = 171, c_swap = 172, c_add_subtract = 173, c_numbers = 174, c_rare = 175
+  integer, parameter :: c_given = 176, c_by_lane = 177
   ! c_bits: the same bits as another type of this size
   ! c_given: parameter a of a procedure that has its numbers in registers, only as the first values of the first block
 
@@ -139,8 +139,8 @@ module values
   integer :: judged_reading = 0                      ! the one that fitness is for
   integer, allocatable :: procedure_at(:), fitness(:), calls_of(:)
   logical :: knows_procedures = .false.
-  integer, parameter :: f_unknown = 0, f_good = 1, f_bad = 2
-  integer, parameter :: always_length = 20, local_length = 100, loop_length = 200, single_length = 1000
+  integer, parameter :: f_unknown = 0, f_bad = 1, f_good = 2, f_straight = 3      ! straight: without branches and calls
+  integer, parameter :: always_length = 20, straight_length = 60, local_length = 100, loop_length = 200, single_length = 1000
   integer, parameter :: deepest = 8, most_values = 20000, most_kept = 60
   integer(int64), parameter :: largest_frame = 4096
   integer :: level                                   ! of procedures within procedures now
@@ -351,7 +351,7 @@ contains
     logical :: answer
     answer = code == o_constant .or. (code >= o_address .and. code <= o_parameter) .or. &
              (code >= o_add .and. code <= o_convert) .or. code == o_square_root .or. code == c_bits .or. &
-             code == o_leading_zeros .or. code == o_multiply_high .or. &
+             code == o_leading_zeros .or. code == o_multiply_high .or. code == o_smaller .or. code == o_larger .or. &
              code == c_select .or. code == c_rare .or. (code >= c_pair .and. code <= c_add_subtract)
   end function is_pure
 
@@ -721,7 +721,7 @@ contains
       v = add_value(code, t_none, x, y, 0_int64)
       fact_of(v) = fact
     case default
-      if (code >= o_add .and. code <= o_shift_right .or. code == o_multiply_high) then
+      if (code >= o_add .and. code <= o_shift_right .or. code == o_multiply_high .or. code == o_smaller .or. code == o_larger) then
         y = pop()
         second = popped
         x = pop()
@@ -732,7 +732,9 @@ contains
         call note_box_use(x)
         call note_box_use(y)
         n = 0
-        if ((code == o_add .or. code == o_subtract) .and. type_is_real(type) .and. list%op(i - 1)%code == o_any_order) n = 1
+        if (list%op(i - 1)%code == o_any_order .and. type_is_real(type)) then
+          if (code == o_add .or. code == o_subtract .or. code == o_smaller .or. code == o_larger) n = 1
+        end if
         if (list%op(i - 1)%code == o_one_rounding .and. code_of(y) == o_multiply) then
           n = is_fused                               ! see fused.f90
           n_of(y) = is_fused
@@ -1016,6 +1018,7 @@ contains
 
   subroutine note_box_use(v)                         ! the same for a variable that is more than one address
     integer, intent(in) :: v
+    if (v == 0) return
     if (code_of(v) /= o_local) return
     if (a_of(v) == 0) return
     if (variable_bytes(a_of(v)) /= 8) call note_other_use(v)
@@ -1234,7 +1237,7 @@ contains
     if (judged_reading /= readings) call open_fitness()
     if (fitness(name) == f_unknown) call judge(list, name)
     length = 1000000
-    if (fitness(name) == f_good) then
+    if (fitness(name) >= f_good) then
       length = 0
       i = procedure_at(name) + 1
       do while (list%op(i)%code /= o_end_procedure)
@@ -1256,6 +1259,8 @@ contains
     type(code_list), intent(in) :: list
     integer, intent(in) :: name
     integer :: i, code, length
+    logical :: is_straight
+    is_straight = .true.
     fitness(name) = f_bad
     i = procedure_at(name)
     if (i == 0) return
@@ -1267,18 +1272,21 @@ contains
       if (code == o_call .and. list%op(i)%a == name) return
       if (code == o_local .and. list%op(i)%n < 8) return       ! the address of the whole local memory
       if (code == o_parameter .and. list%op(i + 1)%code /= o_load) return
+      if (code == o_if .or. code == o_loop .or. code == o_switch .or. code == o_call .or. code == o_call_address .or. &
+          code == o_branch .or. code == o_branch_if .or. code == o_label) is_straight = .false.
       if (is_counted(code)) length = length + 1
       if (length > longest_of(name)) return
       i = i + 1
     end do
     fitness(name) = f_good
+    if (is_straight) fitness(name) = f_straight
   end subroutine judge
 
   function is_inlined(list, name, count) result(answer)        ! the operands are on the stack
     type(code_list), intent(in) :: list
     integer, intent(in) :: name, count
     logical :: answer
-    integer :: k, length, first, from, to
+    integer :: k, length, short, first, from, to
     answer = .false.
     if (.not. knows_procedures .or. level == deepest .or. returns_twice) return
     if (values_count > most_values .and. wide_form(name, f_always) == 0) return
@@ -1292,7 +1300,9 @@ contains
         if (calls_of(inside(k)) /= 1) return
       end do
     end if
-    if (length > always_length .and. wide_form(name, f_always) == 0) then
+    short = always_length
+    if (fitness(name) == f_straight) short = straight_length
+    if (length > short .and. wide_form(name, f_always) == 0) then
       do k = 1, nested
         if (nest_code(k) == o_loop) answer = .true.
       end do

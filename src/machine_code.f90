@@ -3,7 +3,7 @@ module machine_code
   use, intrinsic :: iso_fortran_env, only: int64
   use buffers, only: put_text, put_byte_to
   use names, only: name_table, put_name
-  use ir, only: o_leading_zeros, o_multiply_high, &
+  use ir, only: o_leading_zeros, o_multiply_high, o_smaller, o_larger, &
                 type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_f32, &
                 t_f64, o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, o_subtract, &
                 o_multiply, o_divide, o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, &
@@ -767,7 +767,8 @@ contains
     integer, intent(in) :: code, type
     logical :: answer
     answer = code == o_add .or. code == o_subtract
-    if (type_is_real(type)) answer = answer .or. code == o_multiply .or. code == o_divide .or. code == o_xor
+    if (type_is_real(type)) answer = answer .or. code == o_multiply .or. code == o_divide .or. code == o_xor .or. &
+                                    code == o_smaller .or. code == o_larger
     if (.not. type_is_real(type)) answer = answer .or. code == o_and .or. code == o_or .or. code == o_xor
   end function takes_slot
 
@@ -1196,6 +1197,8 @@ contains
     if (code_of(v) == o_multiply) code = 3929
     if (code_of(v) == o_subtract) code = 3932
     if (code_of(v) == o_divide) code = 3934
+    if (code_of(v) == o_smaller) code = 3933         ! minss, minsd. They give the second operand if one is NaN
+    if (code_of(v) == o_larger) code = 3935
   end function real_code
 
   subroutine write_real(v, code, table)
@@ -1428,10 +1431,6 @@ contains
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
     integer :: condition, d, x, y, z, wide
-    if (type_is_real(type_of(v))) then
-      call write_smallest(v, table)
-      return
-    end if
     z = z_of(v)
     if (is_folded(z)) then
       call write_flags(z, condition, table)
@@ -1454,17 +1453,6 @@ contains
       call two(0, wide, 3904 + condition, d, z)
     end if
   end subroutine write_choice
-
-  ! x if it is smaller or larger than y, otherwise y: minss, maxss, minsd, maxsd. branches.f90 makes no other choice of real numbers
-  subroutine write_smallest(v, table)
-    integer, intent(in) :: v
-    type(name_table), intent(in) :: table
-    integer :: code, z
-    z = z_of(v)
-    code = 3933
-    if ((code_of(z) == o_greater) .eqv. (x_of(z) == x_of(v))) code = 3935
-    call write_real(v, code, table)
-  end subroutine write_smallest
 
   ! The value x, also with lanes. Behind the procedure stands the call for the rare case: xmm0 and xmm1 get the argument and x, eax
   ! one bit for each number that needs the function. The result comes in xmm0, and nothing else changes

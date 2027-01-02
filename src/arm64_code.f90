@@ -4,7 +4,7 @@ module arm64_code
   use, intrinsic :: iso_fortran_env, only: int64
   use buffers, only: put_text, put_byte_to, put_hexadecimal
   use names, only: name_table, put_name
-  use ir, only: o_leading_zeros, o_multiply_high, &
+  use ir, only: o_leading_zeros, o_multiply_high, o_smaller, o_larger, &
                 type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_f32, &
                 o_constant, o_address, o_procedure_address, o_local, o_parameter, o_load, o_store, o_add, o_subtract, o_multiply, &
                 o_divide, o_remainder, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_negate, o_equal, o_not_equal, o_less, &
@@ -690,6 +690,11 @@ contains
     d = home(v)
     x = fetch((x_of(v)), 0, table)
     y = fetch_folded((y_of(v)), 1, table)
+    if (code_of(v) == o_smaller .or. code_of(v) == o_larger) then       ! false for a NaN, which gives y
+      call three_reals(i_real_compare_order, wide_type(type_of(v)), 0, x, y)
+      if (code_of(v) == o_smaller) code = i_real_choose + 4096*if_negative
+      if (code_of(v) == o_larger) code = i_real_choose + 4096*if_greater
+    end if
     call three_reals(code, wide_type(type_of(v)), d, x, y)
   end subroutine write_real
 

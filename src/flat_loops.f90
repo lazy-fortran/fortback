@@ -8,9 +8,10 @@ module flat_loops
                     end_kind, end_value, to_1, to_2, operand, operand_from, make_value, link_last, link_before, unlink, &
                     final_value, is_pure, is_constant, has_list, same_as, c_phi, c_select, e_none, e_jump, e_branch, pass_uses
   use edges, only: sequence, reached_count, loop_head, position, before_first, before_count, before, rename_before
+  use operands, only: count_uses
   use processor, only: is_arm64
   use loops, only: can_always_be_loaded
-  use value_facts, only: is_truth_within
+  use value_facts, only: is_truth_within, new_choice, make_choice
   implicit none
   private
   public :: flatten, put_branches_back
@@ -22,6 +23,7 @@ module flat_loops
   integer :: had_x(most_values), had_y(most_values), had_z(most_values), had_code(most_values), had_a(most_values)
   integer :: phis, phi_list(most_choices)
   integer :: choices, choice_list(most_choices)      ! all new values
+  integer, allocatable :: uses(:)
   integer :: stores, store_list(most_choices), store_block(most_choices)       ! not in every round
 
 contains
@@ -79,7 +81,19 @@ contains
     end do
     call rename_before((to_1(h)), last, h)
     call rename_before((to_2(h)), last, h)
+    call drop_conditions(h)
   end subroutine flatten
+
+  subroutine drop_conditions(h)                      ! the smaller and the larger one compare themselves
+    integer, intent(in) :: h
+    integer :: i, v
+    call count_uses(uses)
+    do i = 1, blocks
+      if (kind_of(i) /= e_branch) cycle
+      v = final_value(value_of(i))
+      if (uses(v) == 0 .and. block_of(v) == h) call unlink(v)
+    end do
+  end subroutine drop_conditions
 
   subroutine find_loop(h, fits)                      ! its blocks, if it leaves only at its end and the ways between are harmless
     integer, intent(in) :: h
@@ -190,11 +204,8 @@ contains
     call value_behind(d, (to_1(d)), v, one, fits)
     if (fits) call value_behind(d, (to_2(d)), v, other, fits)
     if (.not. fits) return
-    z_of(v) = final_value(end_value(d))
-    x_of(v) = one
-    y_of(v) = other
-    code_of(v) = c_select
-    call join_truths(v)
+    call make_choice(v, one, other, final_value(end_value(d)))
+    if (code_of(v) == c_select) call join_truths(v)
   end subroutine choose
 
   subroutine join_truths(v)                          ! a choice of truths as z .and. x or z .or. y, which lanes know
@@ -262,9 +273,8 @@ contains
     if (one == other) return
     if (choices == most_choices) fits = .false.
     if (.not. fits) return
-    x = make_value(c_select, (type_of(v)), one, other, 0_int64)
-    z_of(x) = final_value(end_value(s))
-    call join_truths(x)
+    x = new_choice((type_of(v)), one, other, final_value(end_value(s)))
+    if (code_of(x) == c_select) call join_truths(x)
     call link_before(x, v)
     choices = choices + 1
     choice_list(choices) = x

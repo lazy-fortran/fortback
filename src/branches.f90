@@ -12,6 +12,7 @@ module branches
   use edges, only: sequence, reached_count, before_first, before_count, before, dominates, comes_before, replace_successor, &
                    add_from, add_edge, above
   use loops, only: is_in_used_object
+  use value_facts, only: new_choice
   use processor, only: is_arm64
   implicit none
   private
@@ -304,8 +305,7 @@ contains
       if (code_of(v) /= c_phi) exit
       next = next_of(v)
       call find_ways(v, b, first, second, behind, one, other)
-      w = make_value(c_select, type_of(v), one, other, 0_int64)
-      z_of(w) = end_value(b)
+      w = new_choice(type_of(v), one, other, (end_value(b)))
       call link_last(b, w)
       if (y_of(v) > 2) then
         call take_way(v, b, first, second, behind, w)
