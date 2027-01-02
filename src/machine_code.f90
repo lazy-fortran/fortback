@@ -17,7 +17,9 @@ module machine_code
   use value_facts, only: is_truth_of_choice
   use code_layout, only: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, has_register, &
                          place_or_none, stands_in_slot, list_moves, next_move, drop_move, move_to, move_from, move_value, &
-                         move_class, way_none, way_ring, way_made, are_dense
+                         move_class, way_none, way_ring, way_made, are_dense, place_of, source_of, open_moves, add_place_move, &
+                         bytes_for_calls, needs_base, argument, given_bits
+  use register_calls, only: is_at_home
   use registers, only: register_of, slot_of, slots, given_slot, stays_given, has_wide_slots, is_folded, is_made_again, &
                        is_wide_number, needs_place, is_used, enter_block, leave_block, list_stays, stay_now, stay_register, &
                        loads_at, stores_at
@@ -26,7 +28,7 @@ module machine_code
   use instructions, only: vex, m_base, m_index, m_scale, m_distance, byte, number_bytes, end_line, begin_code, two, with_number, &
                           place_bytes, at_place, with_memory, is_wide_now, second_now, vex_operand, &
                           m_label, vex_two
-  use processor, only: has_avx2, first_slot, kept, kept_count
+  use processor, only: has_avx2, first_slot, kept, kept_count, argument_register, register_arguments
   use wide_code, only: long_now, wide_pair, wide_halves, wide_half, wide_twice, wide_swap, wide_lane, wide_lane_bits, &
                        wide_lanes_of_two, &
                        wide_multiply_short
@@ -42,6 +44,8 @@ module machine_code
   ! Below r15: the place of the parameters, the registers of `kept` that are used, the slots, then the variables. So the bytes for the
   ! distance to a slot are few
   integer(int64) :: frame                            ! bytes of all this
+  integer(int64) :: below                            ! for the arguments of calls
+  logical :: has_base                                ! r15 points to the frame
   integer(int64) :: first_bytes                      ! in front of the slots
   integer :: flags_register, flags_wide, flags_length          ! what the last addition of -1 gave, and how long the text was then
   integer :: settled_value, settled_length           ! the value that went to memory last, and how long the text was then
@@ -64,24 +68,29 @@ contains
     frame = first_bytes + 8*slots
     if (needs_frame()) frame = frame + frame_bytes   ! no memory if all variables have become values
     frame = iand(frame + 15, -16_int64)
-    if (has_wide_slots) frame = iand(frame + 31, -32_int64)
-    call line('push t7')
+    below = bytes_for_calls()
+    if (has_wide_slots) below = iand(below + frame + 31, -32_int64) - frame
+    has_base = frame + below > 0
+    if (.not. has_base) has_base = needs_base()
+    if (has_base) call line('push t7')
     if (has_wide_slots) then                         ! r15 = a multiple of 32. Below it stands the place of the parameters
       call two(0, 1, 139, rax, rsp)
       call two(0, 1, 139, r15, rsp)
       call with_number(0, 1, 4, r15, -32_int64)
       call two(0, 1, 139, rsp, r15)
       call with_memory(0, 1, 137, rax, r15, -8_int64)
-    else
+    else if (has_base) then
       call line('stack_to t7')
     end if
-    if (frame > 0) call with_number(0, 1, 5, rsp, frame)
+    if (frame + below > 0) call with_number(0, 1, 5, rsp, frame + below)
     call move_kept(137)
     numbers = 0
     settled_value = 0
     flags_length = -1
     block_labels = labels
     labels = labels + block_count
+    is_wide_now = has_avx2                           ! the caller may have used the upper halves
+    call write_arrival(table)
     call find_goals()
     call find_wide_blocks()
     last = 0
@@ -111,6 +120,33 @@ contains
     call put_asides()
     call write_numbers()
   end subroutine write_machine_code
+
+  subroutine write_arrival(table)                    ! of the parameters: from their registers to where they stay
+    type(name_table), intent(in) :: table
+    integer :: k, v, base
+    integer(int64) :: first
+    base = r15
+    first = 16
+    if (has_wide_slots) base = rax                   ! still the address of the parameters
+    do k = 0, register_arguments - 1
+      if (is_at_home(k + 1)) call with_memory(0, 1, 137, argument_register(k), base, first + 8*k)
+    end do
+    v = first_of(order(1))
+    do while (v > 0)
+      if (code_of(v) == c_given .and. n_of(v) == 1 .and. type_is_real(type_of(v)) .and. register_of(v) >= 0) &
+        call copy(register_of(v), argument_register(a_of(v)), class_of(type_of(v)))
+      v = next_of(v)
+    end do
+    call open_moves()
+    v = first_of(order(1))
+    do while (v > 0)
+      if (code_of(v) == c_given .and. n_of(v) == 1 .and. (register_of(v) < 0 .or. .not. type_is_real(type_of(v)))) then
+        if (register_of(v) >= 0 .or. slot_of(v) > 0) call add_place_move(place_of(v), argument_register(a_of(v)), v, 2)
+      end if
+      v = next_of(v)
+    end do
+    call write_moves(table)
+  end subroutine write_arrival
 
   subroutine move_kept(code)                         ! the registers that a call keeps. 137: into the frame, 139: back
     integer, intent(in) :: code
@@ -613,6 +649,7 @@ contains
         call wide_lane_bits(home(v), r)
       end if
     case (c_given)
+      if (n_of(v) == 1) return                       ! write_arrival
       call copy(home(v), xmm0 + a_of(v), class_of(type_of(v)))
     case (c_second)
       call copy(home(v), xmm1, class_of(type_of(v)))
@@ -1665,26 +1702,15 @@ contains
   subroutine write_call(v, table)
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
-    integer :: k, r, d, last
-    last = x_of(v) + y_of(v) - 1
-    k = x_of(v)
-    do while (k <= last)
-      if (type_is_real(type_of(operand(k)))) then
-        call push_reals(k, last, table)
-      else
-        call push_argument((operand(k)), table)
-        k = k + 1
-      end if
-    end do
+    integer :: r, d
+    call give_arguments(v, table)
     if (code_of(v) == o_call_address) then
-      r = fetch((z_of(v)), rcx, table)
-      call two(0, 0, 255, 2, r)
+      call two(0, 0, 255, 2, rcx)
     else
       call put_text(a2_text, 'call ')
       call put_name(a2_text, table, a_of(v))
       call end_line()
     end if
-    if (y_of(v) > 0) call with_number(0, 1, 0, rsp, 8_int64*y_of(v))
     if (type_of(v) == t_none) return
     r = r8
     if (type_is_real(type_of(v))) r = xmm0
@@ -1693,50 +1719,59 @@ contains
     if (slot_of(v) > 0) call store_slot(r, slot_of(v))
   end subroutine write_call
 
-  ! Those from operand k on, without the way through another register. k then is the one behind them
-  subroutine push_reals(k, last, table)
-    integer, intent(inout) :: k
-    integer, intent(in) :: last
-    type(name_table), intent(in) :: table
-    integer :: count
-    count = 1
-    do while (k + count <= last)
-      if (.not. type_is_real(type_of(operand(k + count)))) exit
-      count = count + 1
-    end do
-    call with_number(0, 1, 5, rsp, 8_int64*count)
-    do while (count > 0)
-      count = count - 1
-      call with_memory(102, 0, 4054, fetch((operand(k)), xmm0, table), rsp, 8_int64*count)      ! movq
-      k = k + 1
-    end do
-  end subroutine push_reals
-
-  subroutine push_argument(v, table)                 ! a whole number or an address
+  ! The last operand is the first argument. An address that is called comes into rcx
+  subroutine give_arguments(v, table)
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
-    integer :: r, type
-    type = type_of(v)
-    if (code_of(v) == o_constant .and. n_of(v) >= -128 .and. n_of(v) <= 127 .and. (type /= t_u32 .or. n_of(v) >= 0)) then
-      call byte(106)
-      call number_bytes(n_of(v), 1)
-      call end_line()
-      return
-    end if
-    if (code_of(v) == o_constant .and. is_short(n_of(v)) .and. (type /= t_u32 .or. n_of(v) >= 0)) then
-      call byte(104)
-      call number_bytes(n_of(v), 4)
-      call end_line()
-      return
-    end if
-    r = fetch(v, spare_of(v), table)
-    if (type_bytes(type) < 8) then
-      call widen(type, rax, r)
+    integer :: k, x, r
+    do k = register_arguments, y_of(v) - 1
+      call give_in_memory((argument(v, k)), 8_int64*k, table)
+    end do
+    call open_moves()
+    do k = 0, min(y_of(v), register_arguments) - 1
+      x = argument(v, k)
+      if (code_of(x) == o_constant .or. is_real_register(x)) cycle
+      call add_place_move(argument_register(k), source_of(x), x, 2)
+    end do
+    if (code_of(v) == o_call_address) call add_place_move(rcx, source_of(z_of(v)), (z_of(v)), 2)
+    call write_moves(table)
+    do k = 0, min(y_of(v), register_arguments) - 1
+      x = argument(v, k)
+      r = argument_register(k)
+      if (code_of(x) == o_constant) then
+        call set_number(r, given_bits(x), 1)
+      else if (is_real_register(x)) then
+        call copy(r, register_of(x), class_of(type_of(x)))
+      else if (type_bytes(type_of(x)) < 8 .and. .not. type_is_real(type_of(x))) then
+        call widen(type_of(x), r, r)
+      end if
+    end do
+  end subroutine give_arguments
+
+  function is_real_register(x) result(answer)
+    integer, intent(in) :: x
+    logical :: answer
+    answer = type_is_real(type_of(x)) .and. register_of(x) >= 0
+  end function is_real_register
+
+  subroutine give_in_memory(x, place, table)
+    integer, intent(in) :: x
+    integer(int64), intent(in) :: place
+    type(name_table), intent(in) :: table
+    integer :: r
+    if (code_of(x) == o_constant) then
+      call set_number(rax, given_bits(x), 1)
       r = rax
+    else
+      r = fetch(x, spare_of(x), table)
+      if (type_bytes(type_of(x)) < 8 .and. .not. type_is_real(type_of(x))) then
+        call widen(type_of(x), rax, r)
+        r = rax
+      end if
     end if
-    call begin_code(0, 0, 80 + iand(r, 7), 0, -1, r, .false.)
-    call end_line()
-  end subroutine push_argument
+    if (r >= 16) call with_memory(102, 0, 4054, r, rsp, place)           ! movq
+    if (r < 16) call with_memory(0, 1, 137, r, rsp, place)
+  end subroutine give_in_memory
 
   subroutine write_copy(v, table)
     integer, intent(in) :: v
@@ -1951,8 +1986,8 @@ contains
       end if
       call move_kept(139)
       if (has_wide_slots) call with_memory(0, 1, 139, rsp, r15, -8_int64)
-      if (.not. has_wide_slots) call line('stack_from t7')
-      call line('pop t7')
+      if (has_base .and. .not. has_wide_slots) call line('stack_from t7')
+      if (has_base) call line('pop t7')
       call line('return')
     case (e_branch)
       first = to_1(b)

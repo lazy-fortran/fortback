@@ -83,8 +83,8 @@ has the variable. All procedures between the two then count the variable as one 
 
 An address without `object` can belong to anything. Where memory passes from one object to another, as in `move_alloc`, stands a `fence`.
 
-**Parameters:** each takes 8 bytes, one behind the other. The first parameter is the last value before the call, so a procedure with a variable
-number of them finds them all.
+**Parameters:** the first parameter is the last value before the call. Each has a place of 8 bytes, one behind the other, so a procedure with a
+variable number of them finds them all through the address of one. The first six come in registers, see [the optimiser](optimiser.md#calls).
 
 **Control:** `block`, `loop` and `if T` ... `else` ... `end` stand inside each other as in WebAssembly. `if` takes an `i32`. With a type, both parts leave a
 value. `branch n` leaves the n-th block around it, from 0, or starts it again if it is a loop. `branch_if n` does so if its `i32` is not 0. For C there

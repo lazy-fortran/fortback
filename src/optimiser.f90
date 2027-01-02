@@ -23,7 +23,7 @@ module optimiser
   use bundles, only: bundle_operations
   use addresses, only: add_addresses_in_front
   use vectors, only: make_vectors
-  use register_calls, only: call_in_registers, join_functions, take_from_registers
+  use register_calls, only: call_in_registers, join_functions, take_from_registers, take_arguments
   use values, only: f_itself
   use fixed_conditions, only: split_loops, split_for_strides
   use counters, only: drop_counters, share_counters
@@ -111,6 +111,7 @@ contains
       call put_constants_in_front()
     end if
     call remove_unused()
+    call take_arguments()
     call split_edges()
     call find_dominators()
     call find_loops()

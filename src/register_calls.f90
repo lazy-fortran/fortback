@@ -1,13 +1,17 @@
 ! Functions with a form for one number get it in a register and not on the stack, two functions of the same number one call.
 module register_calls
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_is_real, t_u64, t_none, o_call, o_load, o_parameter
-  use values, only: values_count, code_of, type_of, x_of, y_of, a_of, n_of, block_of, operand, make_value, link_before, &
+  use ir, only: type_bytes, type_is_real, t_u64, t_none, o_call, o_load, o_parameter
+  use values, only: values_count, code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, operand, make_value, link_before, &
+                    index_of, lanes_of, next_of, first_of, end_value, order_count, returns_twice, unlink, &
                     final_value, order, link_first, c_given, c_wide_call, c_second, wide_form, m_pure, stands_before, replace
-  use edges, only: dominates
+  use operands, only: places_in, operand_at, resolve_all
+  use edges, only: dominates, before_count
+  use processor, only: register_arguments
   implicit none
   private
-  public :: call_in_registers, join_functions, take_from_registers
+  public :: call_in_registers, join_functions, take_from_registers, take_arguments
+  logical, public :: is_at_home(register_arguments)  ! the procedure needs parameter k - 1 in the memory that its caller keeps for it
 
 contains
 
@@ -46,7 +50,7 @@ contains
         if (code_of(final_value(x_of(v))) /= o_parameter) cycle
         if (a_of(final_value(x_of(v))) /= k) cycle
         if (w == 0) then
-          w = make_value(c_given, (type_of(v)), 0, 0, int(k, int64))
+          w = make_value(c_given, (type_of(v)), 0, 0, 0_int64)
           a_of(w) = k
           call link_first((order(1)), w)
         end if
@@ -55,6 +59,92 @@ contains
       end do
     end do
   end subroutine take_from_registers
+
+  ! The first parameters are values from the start on. All of them stay in memory if anything but loads uses the address of one, since
+  ! a procedure can look for the others behind it
+  subroutine take_arguments()
+    integer :: i, k, v, next
+    integer :: taken(4*register_arguments)           ! for each parameter and type: the value
+    logical :: is_changed, is_plain
+    is_plain = has_plain_parameters()
+    do k = 1, register_arguments
+      is_at_home(k) = .not. is_plain
+    end do
+    if (.not. is_plain) return
+    do k = 1, 4*register_arguments
+      taken(k) = 0
+    end do
+    is_changed = .false.
+    do i = 1, order_count
+      v = first_of(order(i))
+      do while (v > 0)
+        next = next_of(v)
+        if (code_of(v) == o_load) then
+          if (code_of(x_of(v)) == o_parameter) then
+            if (a_of(x_of(v)) < register_arguments) call take_argument(v, taken, is_changed)
+          end if
+        end if
+        v = next
+      end do
+    end do
+    if (is_changed) call resolve_all()
+  end subroutine take_arguments
+
+  subroutine take_argument(v, taken, is_changed)     ! v: a load
+    integer, intent(in) :: v
+    integer, intent(inout) :: taken(:)
+    logical, intent(inout) :: is_changed
+    integer :: k, place
+    k = a_of(x_of(v))
+    place = 4*k + 1                                  ! for 4 and 8 bytes, whole and real
+    if (type_bytes(type_of(v)) == 8) place = place + 1
+    if (type_is_real(type_of(v))) place = place + 2
+    if (type_bytes(type_of(v)) < 4 .or. a_of(v) /= 0 .or. z_of(v) /= 0 .or. lanes_of(v) > 0 .or. &
+        n_of(v) + n_of(x_of(v)) /= 0) then
+      is_at_home(k + 1) = .true.
+      return
+    end if
+    if (taken(place) > 0) then
+      call replace(v, (taken(place)))
+      is_changed = .true.
+      return
+    end if
+    taken(place) = v
+    call unlink(v)
+    call link_first((order(1)), v)
+    code_of(v) = c_given
+    x_of(v) = 0
+    a_of(v) = k
+    n_of(v) = 1
+  end subroutine take_argument
+
+  function has_plain_parameters() result(answer)     ! nothing but loads uses their places
+    logical :: answer
+    integer :: i, k, v
+    answer = .false.
+    if (returns_twice .or. before_count(order(1)) > 0) return
+    do i = 1, order_count
+      v = first_of(order(i))
+      do while (v > 0)
+        do k = 1, places_in(v)
+          if (is_place((operand_at(v, k))) .and. (k > 1 .or. code_of(v) /= o_load)) return
+        end do
+        if (code_of(v) == o_load) then
+          if (is_place((x_of(v))) .and. index_of(v) /= 0) return
+        end if
+        v = next_of(v)
+      end do
+      if (is_place((end_value(order(i))))) return
+    end do
+    answer = .true.
+  end function has_plain_parameters
+
+  function is_place(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = .false.
+    if (v > 0) answer = code_of(v) == o_parameter
+  end function is_place
 
   ! Two functions of the same number that one call gives, such as sin and cos. The call stands where the first of them stood
   subroutine join_functions(is_changed)

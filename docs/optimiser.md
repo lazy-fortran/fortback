@@ -36,7 +36,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `vector_places.f90` | which memory the rounds share, and what the program has to ask itself |
 | `vector_code.f90` | the new loop |
 | `bundles.f90` | equal operations of one block become one with two or four lanes, see below |
-| `register_calls.f90` | functions with a form for one number get it in a register, sine and cosine of the same number come from one call. A procedure marked with `n = -5` gets its own numbers in registers |
+| `register_calls.f90` | the first six parameters are values from the start, if the procedure only loads them. Functions with a form for one number get it in a register for real numbers, sine and cosine of the same number come from one call. A procedure marked with `n = -5` gets its own numbers there |
 | `counters.f90` | one counter for the rounds and all addresses of a loop |
 | `two_results.f90` | two long calculations of which bits choose one, such as the series of sine and cosine: a single number branches to one of them |
 | `real_bits.f90` | operations on the bits of real numbers, and a whole number from them that becomes a real, stay in the registers for real numbers |
@@ -93,6 +93,20 @@ would need each of them on its own, which took more than half of the processor t
 | 64 bits, addresses | the whole register |
 
 Parameters and results of calls have 64 bits, each with the sign of its type.
+
+## Calls
+
+| | x86-64 | ARM64 |
+| --- | --- | --- |
+| arguments 1 to 6, also real ones | `r8 r9 r10 r11 rsi rdi` | `x19 x20 x21 x22 x3 x4` |
+| the others | `[rsp + 48]` and above | `[x28 + 48]` and above |
+| result | `r8`, real `xmm0` | `x19`, real `d0` |
+| address of the procedure, if it is a value | `rcx` | `x1` |
+
+- **Places:** the caller keeps the 48 bytes at `rsp` free, and more for further arguments. A procedure stores an argument there if it needs its address, has too few registers, or looks for a variable number of them.
+- **Stack:** `rsp` is a multiple of 16 at each call, as C expects it. The room for arguments belongs to the frame, so a call does not move it.
+- **Without a frame:** a procedure that calls nothing and needs no memory has none.
+- **Assembly:** a routine in A2 finds its first four arguments in `t0` to `t3`. If it calls a procedure with arguments, it reserves the 48 bytes.
 
 ## Registers
 

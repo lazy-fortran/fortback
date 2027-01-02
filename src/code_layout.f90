@@ -2,17 +2,19 @@
 ! or first_slot + slot.
 module code_layout
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: o_constant, o_local, o_multiply
+  use ir, only: o_constant, o_local, o_multiply, o_parameter, o_call, o_call_address, t_u32, t_f32
   use values, only: code_of, type_of, x_of, y_of, n_of, next_of, operand, operand_from, block_count, first_of, end_kind, to_1, &
-                    to_2, order, order_count, class_of, lanes_of, is_constant, grow, c_phi, e_jump, e_branch, &
+                    to_2, order, order_count, class_of, lanes_of, is_constant, grow, c_phi, c_given, e_jump, e_branch, &
                     case_number
   use edges, only: loop_head
   use registers, only: register_of, slot_of, is_made_again, enter_block, leave_block, list_stays
-  use processor, only: first_slot
+  use register_calls, only: is_at_home
+  use processor, only: first_slot, register_arguments
   implicit none
   private
   public :: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, has_register, place_or_none
-  public :: stands_in_slot, are_dense
+  public :: stands_in_slot, are_dense, place_of, source_of, open_moves, add_place_move, bytes_for_calls, needs_base, argument, &
+            given_bits
   public :: list_moves, next_move, drop_move, move_to, move_from, move_value, move_class, way_none, way_ring, way_made, way_copy
 
   integer, allocatable :: goal(:)                    ! where a jump to a block leads, behind blocks without any instruction
@@ -38,6 +40,54 @@ contains
     end do
     answer = .false.
   end function needs_frame
+
+  ! Below everything else the frame has room for arguments. That of the first ones belongs to the called procedure, which can store them
+  function bytes_for_calls() result(bytes)
+    integer(int64) :: bytes
+    integer :: i, v, count
+    count = 0
+    do i = 1, order_count
+      v = first_of(order(i))
+      do while (v > 0)
+        if (code_of(v) == o_call .or. code_of(v) == o_call_address) count = max(count, register_arguments, y_of(v))
+        v = next_of(v)
+      end do
+    end do
+    bytes = iand(8_int64*count + 15, -16_int64)      ! at each call the stack is at a multiple of 16, as C expects it
+  end function bytes_for_calls
+
+  function needs_base() result(answer)               ! for something in memory, if the frame is empty: parameters
+    logical :: answer
+    integer :: i, v
+    answer = .true.
+    do i = 1, register_arguments
+      if (is_at_home(i)) return
+    end do
+    do i = 1, order_count
+      v = first_of(order(i))
+      do while (v > 0)
+        if (code_of(v) == o_parameter) return
+        if (code_of(v) == c_given) then
+          if (slot_of(v) > 0) return
+        end if
+        v = next_of(v)
+      end do
+    end do
+    answer = .false.
+  end function needs_base
+
+  function argument(v, k) result(x)
+    integer, intent(in) :: v, k
+    integer :: x
+    x = operand(x_of(v) + y_of(v) - 1 - k)
+  end function argument
+
+  function given_bits(x) result(n)                   ! a constant with 64 bits
+    integer, intent(in) :: x
+    integer(int64) :: n
+    n = n_of(x)
+    if (type_of(x) == t_u32 .or. type_of(x) == t_f32) n = iand(n, 4294967295_int64)
+  end function given_bits
 
   function following(i) result(b)                    ! the next block that is written, 0: none
     integer, intent(in) :: i
@@ -181,27 +231,41 @@ contains
     end do
   end subroutine list_moves
 
+  subroutine open_moves()
+    move_count = 0
+  end subroutine open_moves
+
   subroutine add_move(v, x)
     integer, intent(in) :: v, x
+    integer :: class
+    class = class_of(type_of(v))
+    if (lanes_of(v) > 0) class = 5
+    if (lanes_of(v) == 2) class = 6                  ! 16 bytes
+    call add_place_move(place_of(v), source_of(x), x, class)
+  end subroutine add_move
+
+  function source_of(x) result(from)                 ! -1: made at the place where it goes
+    integer, intent(in) :: x
     integer :: from
-    from = -1                                        ! made at this place
-    if (.not. is_made_again(x)) then
-      from = place_of(x)
-      if (from == first_slot) from = -1
-    end if
-    if (from == place_of(v)) return
+    from = -1
+    if (is_made_again(x)) return
+    from = place_of(x)
+    if (from == first_slot) from = -1
+  end function source_of
+
+  subroutine add_place_move(to, from, x, class)      ! x: the value, which only counts for from = -1
+    integer, intent(in) :: to, from, x, class
+    if (from == to) return
     move_count = move_count + 1
     call grow(move_to, move_count)
     call grow(move_from, move_count)
     call grow(move_value, move_count)
     call grow(move_class, move_count)
-    move_to(move_count) = place_of(v)
+    move_to(move_count) = to
     move_from(move_count) = from
     move_value(move_count) = x
-    move_class(move_count) = class_of(type_of(v))
-    if (lanes_of(v) > 0) move_class(move_count) = 5
-    if (lanes_of(v) == 2) move_class(move_count) = 6                       ! 16 bytes
-  end subroutine add_move
+    move_class(move_count) = class
+  end subroutine add_place_move
 
   function is_needed(p) result(answer)               ! another move still reads the place
     integer, intent(in) :: p
