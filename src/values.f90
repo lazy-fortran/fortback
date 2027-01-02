@@ -30,8 +30,8 @@ module values
   public :: returns_twice, order, order_count, is_reached, variables, variable_offset, variable_bytes, own_bytes, &
             frame_bytes
   public :: open_inlining, close_inlining, read_procedure, expand_calls, has_late_calls, make_value, &
-            link_last, link_first, link_before, unlink, final_value, new_block, grow, grow_long, only_variable_at, whole_type, &
-            need_value_room, replace, pass_uses
+            link_last, link_first, link_before, unlink, final_value, new_block, take_end, grow, grow_long, only_variable_at, &
+            whole_type, need_value_room, replace, pass_uses
   public :: fact_of, fact_scope, fact_object, fact_outside, fact_base, fact_bytes, scope_start, joined_to, final_block
   public :: s_all, s_own, s_nothing, facts, add_fact, scopes
   public :: is_pure, has_effect, has_list, resolve, new_operands, class_of, is_commutative, is_constant, is_short
@@ -1458,6 +1458,17 @@ contains
     if (has_waiting) call settle_facts()
   end subroutine expand_calls
 
+  subroutine take_end(b, from)                       ! b ends as from did
+    integer, intent(in) :: b, from
+    end_kind(b) = end_kind(from)
+    end_value(b) = end_value(from)
+    end_type(b) = end_type(from)
+    to_1(b) = to_1(from)
+    to_2(b) = to_2(from)
+    case_first(b) = case_first(from)
+    case_count(b) = case_count(from)
+  end subroutine take_end
+
   subroutine open_at(v)                              ! what follows is read in place of v, which still knows its neighbours
     integer, intent(in) :: v
     here = block_of(v)
@@ -1486,7 +1497,7 @@ contains
     end_type(here) = end_type(b)
     case_first(here) = case_first(b)
     case_count(here) = case_count(b)
-    case_count(b) = 0
+    if (here /= b) case_count(b) = 0                 ! the same if what was read has no jumps
     if (cut_kind == e_jump .or. cut_kind == e_branch) call come_from(b, (to_1(here)))
     if (cut_kind == e_branch .or. cut_kind == e_switch) call come_from(b, (to_2(here)))
     if (cut_kind == e_switch) then

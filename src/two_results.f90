@@ -5,8 +5,8 @@ module two_results
   use ir, only: t_i32, t_f64, o_constant, o_and, o_xor, o_negate, o_equal, o_not_equal, o_greater_equal
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, lanes_of, block_of, next_of, before_of, &
                     first_of, end_kind, end_value, end_type, to_1, to_2, order, order_count, operand, operand_from, make_value, &
-                    new_block, new_operands, link_first, link_last, link_before, unlink, final_value, is_pure, is_constant, grow, &
-                    c_phi, c_bits, c_rare, rare_used, e_jump, e_branch
+                    new_block, take_end, new_operands, link_first, link_last, link_before, unlink, final_value, is_pure, &
+                    is_constant, grow, c_phi, c_bits, c_rare, rare_used, e_jump, e_branch
   use operands, only: resolve_all, count_uses
   use edges, only: sequence, reached_count, successors, successor, rename_before, find_blocks_before, find_dominators
   implicit none
@@ -170,11 +170,7 @@ contains
     x_of(v) = phi
     y_of(v) = 0
     a_of(v) = t_f64
-    end_kind(behind) = end_kind(b)
-    end_value(behind) = end_value(b)
-    end_type(behind) = end_type(b)
-    to_1(behind) = to_1(b)
-    to_2(behind) = to_2(b)
+    call take_end(behind, b)
     do k = 1, successors(behind)
       call rename_before((successor(behind, k)), b, behind)
     end do
