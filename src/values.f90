@@ -42,7 +42,8 @@ module values
   integer, parameter :: c_pair = 170, c_lane = 171, c_swap = 172, c_add_subtract = 173, c_numbers = 174, c_rare = 175
   integer, parameter :: c_given = 176, c_by_lane = 177
   ! c_bits: the same bits as another type of this size
-  ! c_given: parameter a of a procedure that has its numbers in registers, only as the first values of the first block
+  ! c_given: parameter a, only as the first values of the first block. n = 1: as each procedure gets it, 0: the procedure has its
+  ! numbers in registers for real ones
 
   integer(int64), parameter :: m_mark = 1, m_complete_mark = 2, m_take = 3, m_release = 4      ! n of a call, otherwise 0. With
   ! the other sign it changes the record of the thread in the sight of this procedure, and nothing else

@@ -1,6 +1,6 @@
 ! A2 of test/control.ir equals the regression golden. It changes only with a stated reason. What has no machine code is refused.
-! Both goldens are of 1 January 2027, when rdx became a register for values and the slots moved to the start of the frame. The IR test
-! of ffc ran the program from them on x86-64 and ARM64 with the expected output.
+! Both goldens are of 2 January 2027, when the first six arguments of a call moved from the stack to registers. The IR test of ffc ran
+! the program from them on x86-64 and ARM64 with the expected output.
 program test_translation
   use translated_files, only: a2_of, a2_of_text, kernel_problem, file_content
   use eu_code, only: no_problem

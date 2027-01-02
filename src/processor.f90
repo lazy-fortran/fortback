@@ -3,7 +3,7 @@
 module processor
   implicit none
   private
-  public :: whole_register, real_register, kept, is_kept, is_changed_by_copy, is_spare, holds_reals
+  public :: argument_register, whole_register, real_register, kept, is_kept, is_changed_by_copy, is_spare, holds_reals
   logical, public :: is_arm64 = .false.              ! ARM with 64 bits, otherwise x86-64
   logical, public :: has_avx2 = .false.              ! and AVX: three operands, 32 bytes at once. No question at run time
   logical, public :: has_fma = .false.               ! a product and a sum with one rounding
@@ -28,7 +28,19 @@ module processor
   integer, parameter :: whole_of_x86 = 12, real_of_x86 = 14    ! how many of them, in the order in which they are tried
   integer, parameter :: x86_choice(whole_of_x86) = [2, 6, 7, 8, 9, 10, 11, 12, 13, 3, 5, 14]
 
+  ! The first arguments of a call, the others stand in memory. t0 to t3 of A2 and two more. The first one is also for the result
+  integer, parameter, public :: register_arguments = 6
+  integer, parameter :: x86_argument(register_arguments) = [8, 9, 10, 11, 6, 7]
+  integer, parameter :: arm64_argument(register_arguments) = [8, 52, 53, 54, 6, 7]
+
 contains
+
+  pure function argument_register(k) result(r)       ! of parameter k = 0, 1, ...
+    integer, intent(in) :: k
+    integer :: r
+    r = x86_argument(k + 1)
+    if (is_arm64) r = arm64_argument(k + 1)
+  end function argument_register
 
   pure function whole_register(k) result(r)          ! the one to try as number k, -1: no more
     integer, intent(in) :: k

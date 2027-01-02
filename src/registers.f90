@@ -14,12 +14,12 @@ module registers
                     end_kind, &
                     end_value, to_1, order, order_count, grow, grow_long, lanes_of, wide_used, has_list, is_constant, is_short, &
                     is_commutative, returns_twice, c_phi, c_bits, c_select, c_rare, c_quiet, c_fused, c_numbers, c_splat, &
-                    c_wide_call, c_add_subtract, c_pair, c_lane, c_reduce, e_branch, replace
+                    c_wide_call, c_add_subtract, c_pair, c_lane, c_reduce, c_given, e_branch, e_return, replace
   use operands, only: list_operands, listed, listed_count, places_in, operand_at, put_operand, count_uses
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_depth, loop_head, loop_before, successors, &
                    successor
   use processor, only: registers_count, holds_reals, most_candidates, whole_register, real_register, is_kept, is_changed_by_copy, &
-                       is_spare, is_arm64
+                       is_spare, is_arm64, argument_register, register_arguments
   implicit none
   private
   public :: choose_addresses, assign_registers, split_at_loops, register_of, slot_of, slots, given_slot, &
@@ -44,6 +44,7 @@ module registers
 
   integer, allocatable :: web(:)                     ! a value that stands for all with the same place
   integer, allocatable :: near(:)                    ! another web whose register would save a copy
+  integer, allocatable :: wanted(:)                  ! the register from which the value comes or to which it goes, -1: none
   integer, allocatable :: heir(:)                    ! an operation that can work in the register of this first operand
   integer(int64), allocatable :: frequency(:), weight(:)
   integer(int64), allocatable :: cost(:)             ! of standing in memory: how often the web is used
@@ -666,6 +667,10 @@ contains
     do i = 1, values_count
       uses(i) = 0
     end do
+    call grow(wanted, values_count + 1)
+    do i = 1, values_count
+      wanted(i) = -1
+    end do
     total = 0
     do i = 1, order_count                            ! numbers first, then places
       b = order(i)
@@ -714,6 +719,7 @@ contains
           do k = 1, used_count
             call count_use((used(k)), (place(v)), b)
           end do
+          call note_wanted(v)
           if (code_of(v) == c_fused) heir(first_operand(v)) = v
           if ((code_of(v) >= o_add .and. code_of(v) <= o_convert .or. code_of(v) == c_select .or. code_of(v) == c_rare .or. &
                code_of(v) == o_smaller .or. code_of(v) == o_larger) .and. needs_place(v)) then
@@ -735,11 +741,29 @@ contains
       do k = 1, used_count
         call count_use((used(k)), block_stop(b) - 2, b)
       end do
+      if (end_kind(b) == e_return .and. end_value(b) > 0) call want((end_value(b)), argument_register(0))
     end do
     do i = 1, values_count                           ! back to the first use
       use_first(i) = use_first(i) - uses(i)
     end do
   end subroutine find_uses
+
+  ! Arguments, parameters and results have fixed registers. A value that gets its own there needs no copy
+  subroutine note_wanted(v)
+    integer, intent(in) :: v
+    integer :: k
+    if (code_of(v) == c_given .and. n_of(v) == 1) call want(v, argument_register(a_of(v)))
+    if (code_of(v) /= o_call .and. code_of(v) /= o_call_address) return
+    do k = 0, min(y_of(v), register_arguments) - 1   ! the last operand is the first argument
+      call want((operand(x_of(v) + y_of(v) - 1 - k)), argument_register(k))
+    end do
+    call want(v, argument_register(0))
+  end subroutine note_wanted
+
+  subroutine want(v, r)
+    integer, intent(in) :: v, r
+    if (wanted(v) < 0 .and. .not. type_is_real(type_of(v))) wanted(v) = r
+  end subroutine want
 
   subroutine add_part(v, b, from, to)
     integer, intent(in) :: v, b, from, to
@@ -1237,6 +1261,12 @@ contains
         return
       end if
     end if
+    if (wanted(w) >= 0) then
+      if (may_have(w, (wanted(w)), has_call, has_copy, has_spare)) then
+        call take(w, (wanted(w)))
+        return
+      end if
+    end if
     v = w                                            ! the register of the first operand saves a copy
     x = first_operand(v)
     if (x > 0) then
@@ -1332,7 +1362,8 @@ contains
   function is_parameter(v) result(answer)            ! the number that the procedure got, which fills its place
     integer, intent(in) :: v
     logical :: answer
-    answer = .false.
+    answer = code_of(v) == c_given .and. n_of(v) == 1
+    if (answer) return
     if (code_of(v) /= o_load .or. index_of(v) /= 0 .or. n_of(v) /= 0) return
     if (code_of(x_of(v)) /= o_parameter .or. type_bytes(type_of(v)) /= 8) return
     answer = n_of(x_of(v)) == 0
@@ -1433,7 +1464,9 @@ contains
         cycle
       end if
       if (keeps_parameters .and. is_parameter(near(list(i)))) then
-        web_slot(near(list(i))) = given_slot + 16 + 8*a_of(x_of(near(list(i))))
+        w = x_of(near(list(i)))
+        if (w == 0) w = near(list(i))
+        web_slot(near(list(i))) = given_slot + 16 + 8*a_of(w)
         cycle
       end if
       p = 0
@@ -2091,13 +2124,19 @@ contains
       copies(v) = 0
       if (early(v) == 0 .or. calls_until(v) == calls_at(v)) cycle
       if (block_of(v) == 0 .or. code_of(v) == c_phi .or. type_of(v) == t_none .or. lanes_of(v) > 0) cycle
-      if (is_made_again(v) .or. is_parameter(v)) cycle
+      if (is_made_again(v)) cycle
+      if (is_parameter(v) .and. code_of(v) == o_load) cycle
       if (code_of(v) == o_constant .or. code_of(v) == o_address .or. code_of(v) == o_procedure_address) cycle
       w = make_value(c_bits, (type_of(v)), v, 0, 0_int64)
       a_of(w) = type_of(v)
       copies(v) = w
-      if (next_of(v) > 0) then
-        call link_before(w, (next_of(v)))
+      k = v
+      do while (code_of(v) == c_given .and. next_of(k) > 0)              ! they all arrive at the same time
+        if (code_of(next_of(k)) /= c_given) exit
+        k = next_of(k)
+      end do
+      if (next_of(k) > 0) then
+        call link_before(w, (next_of(k)))
       else
         call link_last((block_of(v)), w)
       end if

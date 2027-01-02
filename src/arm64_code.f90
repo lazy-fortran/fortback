@@ -14,16 +14,18 @@ module arm64_code
                     end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_number, case_to, order, order_count, &
                     frame_bytes, class_of, is_constant, grow, grow_long, values_count, &
                     c_fused, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return, &
-                    lanes_of, c_splat, c_reduce, c_quiet, c_pair, c_lane, c_swap, c_wide_call, c_second, c_rare, c_by_lane
+                    lanes_of, c_splat, c_reduce, c_quiet, c_pair, c_lane, c_swap, c_wide_call, c_second, c_rare, c_by_lane, c_given
   use value_facts, only: is_truth_of_choice
   use code_layout, only: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, list_moves, next_move, &
                         drop_move, &
-                         move_to, move_from, move_value, move_class, way_none, way_ring, way_made, are_dense
+                         move_to, move_from, move_value, move_class, way_none, way_ring, way_made, are_dense, place_of, source_of, &
+                         open_moves, add_place_move, bytes_for_calls, needs_base, argument, given_bits
+  use register_calls, only: is_at_home
   use registers, only: register_of, slot_of, slots, given_slot, stays_given, &
                        has_wide_slots, is_folded, is_made_again, needs_place, is_used, &
                        enter_block, leave_block, list_stays, stay_now, stay_register, loads_at, stores_at
   use edges, only: loop_depth, loop_head
-  use processor, only: holds_reals, first_slot, kept, kept_count
+  use processor, only: holds_reals, first_slot, kept, kept_count, argument_register, register_arguments
   use a2_lines, only: a2_text, line, put_label, labels, is_empty, distance_behind_data, makes_object, open_aside, close_aside, &
                       put_asides
   use arm64_instructions, only: word, three, two_reals, three_reals, add_number, set_number, copy, access, access_at, bit_field, &
@@ -61,7 +63,7 @@ module arm64_code
                                i_real_number = 505417728_int64, i_load_near = 469762048_int64
   integer(int64), parameter :: i_bits_to_32 = 505872384_int64, i_bits_to_64 = 2657550336_int64, i_bits_from_32 = 505806848_int64, &
                                i_bits_from_64 = 2657484800_int64
-  integer(int64), parameter :: i_push = 4162817920_int64, i_push_real = 4229926784_int64, i_jump_if = 1409286208_int64, &
+  integer(int64), parameter :: i_push = 4162817920_int64, i_jump_if = 1409286208_int64, &
                                i_jump_register = 3592355840_int64, i_call_register = 3594452992_int64, &
                                i_address_here = 268435456_int64
   ! Conditions. The last bit turns one round
@@ -70,6 +72,8 @@ module arm64_code
 
   ! Below t7: the kept registers, the slots, then the variables. So one instruction reaches a slot
   integer(int64) :: frame                            ! bytes of all this
+  integer(int64) :: below                            ! for the arguments of calls
+  logical :: has_base                                ! t7 points to the frame
   integer(int64) :: first_bytes                      ! in front of the slots
   integer :: settled_value, settled_length           ! the value that went to memory last, and how long the text was then
   integer :: block_labels                            ! label of block b: block_labels + b
@@ -95,13 +99,17 @@ contains
     frame = first_bytes + 8*slots
     if (needs_frame()) frame = frame + frame_bytes
     frame = iand(frame + 15, -16_int64)
-    call line('push t7')
-    call line('stack_to t7')
-    if (frame > 0) call add_number(stack_register, stack_register, -frame, 1)
+    below = bytes_for_calls()
+    has_base = frame + below > 0
+    if (.not. has_base) has_base = needs_base()
+    if (has_base) call line('push t7')
+    if (has_base) call line('stack_to t7')
+    if (frame + below > 0) call add_number(stack_register, stack_register, -frame - below, 1)
     call move_kept(0)
     settled_value = 0
     block_labels = labels
     labels = labels + block_count
+    call write_arrival(table)
     call find_goals()
     last = 0
     do i = 1, order_count
@@ -126,6 +134,29 @@ contains
     call put_asides()
     call write_numbers()
   end subroutine write_arm64_code
+
+  subroutine write_arrival(table)                    ! of the parameters: from their registers to where they stay
+    type(name_table), intent(in) :: table
+    integer :: k, v
+    do k = 0, register_arguments - 1
+      if (is_at_home(k + 1)) call access(8, 0, .false., x_of_register(argument_register(k)), frame_register, 16_int64 + 8*k)
+    end do
+    v = first_of(order(1))
+    do while (v > 0)
+      if (code_of(v) == c_given .and. is_real(v) .and. register_of(v) >= 0) &
+        call move_place(register_of(v), argument_register(a_of(v)), class_of(type_of(v)))
+      v = next_of(v)
+    end do
+    call open_moves()
+    v = first_of(order(1))
+    do while (v > 0)
+      if (code_of(v) == c_given .and. (register_of(v) < 0 .or. .not. is_real(v))) then
+        if (register_of(v) >= 0 .or. slot_of(v) > 0) call add_place_move(place_of(v), argument_register(a_of(v)), v, 2)
+      end if
+      v = next_of(v)
+    end do
+    call write_moves(table)
+  end subroutine write_arrival
 
   subroutine move_kept(kind)                         ! 0: into the frame, 1: back
     integer, intent(in) :: kind
@@ -384,7 +415,7 @@ contains
     type(name_table), intent(in) :: table
     integer :: code, x, y
     code = code_of(v)
-    if (is_folded(v) .or. code == c_quiet) return
+    if (is_folded(v) .or. code == c_quiet .or. code == c_given) return
     if (lanes_of(v) > 0) then
       call write_lanes(v, table)
       return
@@ -931,20 +962,15 @@ contains
   subroutine write_call(v, table)
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
-    integer :: k
-    do k = x_of(v), x_of(v) + y_of(v) - 1
-      call push_argument((operand(k)), table)
-    end do
+    call give_arguments(v, table)
     if (code_of(v) == o_call_address) then
-      k = fetch((z_of(v)), call_register, table)
       call word(i_address_here + 96 + 9)             ! adr x9, behind the jump
       call word(i_push + 9)
-      if (makes_object) call word(i_call_register + 32*k)
-      if (.not. makes_object) call word(i_jump_register + 32*k)
+      if (makes_object) call word(i_call_register + 32)
+      if (.not. makes_object) call word(i_jump_register + 32)
     else
       call call_name((a_of(v)), table)
     end if
-    if (y_of(v) > 0) call add_number(stack_register, stack_register, 8_int64*y_of(v), 1)
     if (type_of(v) == t_none) return
     if (type_is_real(type_of(v))) then
       if (register_of(v) >= 0) call copy_real(x_of_register(register_of(v)), 0)
@@ -963,21 +989,59 @@ contains
     call put_byte_to(a2_text, 10)
   end subroutine call_name
 
-  subroutine push_argument(v, table)
+  ! The last operand is the first argument. An address that is called comes into x1
+  subroutine give_arguments(v, table)
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
+    integer :: k, x, r
+    do k = register_arguments, y_of(v) - 1
+      call give_in_memory((argument(v, k)), 8_int64*k, table)
+    end do
+    call open_moves()
+    do k = 0, min(y_of(v), register_arguments) - 1
+      x = argument(v, k)
+      if (code_of(x) == o_constant .or. is_real_register(x)) cycle
+      call add_place_move(argument_register(k), source_of(x), x, 2)
+    end do
+    if (code_of(v) == o_call_address) call add_place_move(1, source_of(z_of(v)), (z_of(v)), 2)
+    call write_moves(table)
+    do k = 0, min(y_of(v), register_arguments) - 1
+      x = argument(v, k)
+      r = argument_register(k)
+      if (code_of(x) == o_constant) then
+        call set_number(x_of_register(r), given_bits(x), 1)
+      else if (is_real_register(x)) then
+        call move_place(r, register_of(x), class_of(type_of(x)))
+      else if (type_bytes(type_of(x)) < 8 .and. .not. is_real(x)) then
+        call widen(type_of(x), x_of_register(r), x_of_register(r))
+      end if
+    end do
+  end subroutine give_arguments
+
+  function is_real_register(x) result(answer)
+    integer, intent(in) :: x
+    logical :: answer
+    answer = is_real(x) .and. register_of(x) >= 0
+  end function is_real_register
+
+  subroutine give_in_memory(x, place, table)
+    integer, intent(in) :: x
+    integer(int64), intent(in) :: place
+    type(name_table), intent(in) :: table
     integer :: r
-    r = fetch(v, 0, table)
-    if (is_real(v)) then
-      call word(i_push_real + r)
+    if (code_of(x) == o_constant) then
+      r = 0
+      call set_number(r, given_bits(x), 1)
+      call access(8, 0, .false., r, stack_register, place)
       return
     end if
-    if (type_bytes(type_of(v)) < 8) then
-      call widen((type_of(v)), 0, r)
+    r = fetch(x, 0, table)
+    if (type_bytes(type_of(x)) < 8 .and. .not. is_real(x)) then
+      call widen(type_of(x), 0, r)
       r = 0
     end if
-    call word(i_push + r)
-  end subroutine push_argument
+    call access(8, 0, is_real(x), r, stack_register, place)
+  end subroutine give_in_memory
 
   subroutine write_copy(v, table)                    ! lowest byte first
     integer, intent(in) :: v
@@ -1130,8 +1194,8 @@ contains
         end if
       end if
       call move_kept(1)
-      call line('stack_from t7')
-      call line('pop t7')
+      if (has_base) call line('stack_from t7')
+      if (has_base) call line('pop t7')
       call line('return')
     case (e_branch)
       first = to_1(b)
