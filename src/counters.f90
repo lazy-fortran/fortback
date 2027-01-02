@@ -85,12 +85,24 @@ contains
     end do
   end function at_edge
 
-  function is_counter(v) result(answer)              ! a phi with 64 bits that grows by the same number in each round
+  function is_index(v) result(answer)                ! also one with 32 bits
     integer, intent(in) :: v
+    logical :: answer
+    answer = is_counter(v, 4)
+  end function is_index
+
+  function is_wide_counter(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = is_counter(v, 8)
+  end function is_wide_counter
+
+  function is_counter(v, least_bytes) result(answer) ! a phi that grows by the same number in each round
+    integer, intent(in) :: v, least_bytes
     logical :: answer
     integer :: step
     answer = .false.
-    if (v > counted .or. type_is_real(type_of(v)) .or. type_bytes(type_of(v)) /= 8 .or. y_of(v) /= 2) return
+    if (v > counted .or. type_is_real(type_of(v)) .or. type_bytes(type_of(v)) < least_bytes .or. y_of(v) /= 2) return
     from_start(v) = at_edge(v, start_block)
     from_last(v) = at_edge(v, last_block)
     step = from_last(v)
@@ -131,7 +143,7 @@ contains
     rounds = x_of(next)
     if (code_of(rounds) /= c_phi) return
     if (block_of(rounds) /= h) return
-    if (.not. is_counter(rounds)) return
+    if (.not. is_wide_counter(rounds)) return
     if (from_last(rounds) /= next .or. .not. is_constant(y_of(next))) return
     if (uses(rounds) /= 1 .or. uses(next) /= 2 .or. uses(test) /= 1) return
     call find_rounds(test, next, rounds, h, known, by)
@@ -142,10 +154,13 @@ contains
     v = first_of(h)
     do while (v > 0)
       if (code_of(v) /= c_phi) exit
-      if (v /= rounds .and. is_counter(v)) then
+      if (v /= rounds .and. is_index(v)) then
         step = from_last(v)
         if (is_constant(y_of(step))) then
           n = n_of(y_of(step))
+          if (type_bytes(type_of(v)) == 4) then
+            if (n > 1024 .or. known > 1048576) n = 0             ! the last value fits into 32 bits
+          end if
           if (n > 0 .and. n <= most .and. uses(v) >= 2) then
             if (by > 1) then                         ! the distance of the other counter is a multiple of this
               if (mod(n, by) /= 0) n = 0
@@ -176,6 +191,10 @@ contains
         n = n/by
         count = y_of(test)
         last_value = made(start_block, 0, o_subtract, t_i64, count, last_value)
+      end if
+      if (type_bytes(type) == 4) then
+        last_value = made(start_block, 0, o_convert, type, last_value, 0)
+        a_of(last_value) = t_i64
       end if
       if (n > 1) last_value = made(start_block, 0, o_multiply, type, last_value, number(start_block, 0, type, n))
     end if
@@ -371,7 +390,7 @@ contains
     v = first_of(h)
     do while (v > 0)
       if (code_of(v) /= c_phi) exit
-      if (is_counter(v)) then
+      if (is_wide_counter(v)) then
         total = total + 1
         call grow(list, total)
         list(total) = v

@@ -43,6 +43,7 @@ module machine_code
   ! distance to a slot are few
   integer(int64) :: frame                            ! bytes of all this
   integer(int64) :: first_bytes                      ! in front of the slots
+  integer :: flags_register, flags_wide, flags_length          ! what the last addition of -1 gave, and how long the text was then
   integer :: settled_value, settled_length           ! the value that went to memory last, and how long the text was then
   integer :: block_labels                            ! label of block b: block_labels + b
   integer, allocatable :: begins_wide(:)             ! 1: the upper halves of the registers are in use where the block begins
@@ -81,6 +82,7 @@ contains
     call move_kept(137)
     numbers = 0
     settled_value = 0
+    flags_length = -1
     block_labels = labels
     labels = labels + block_count
     call find_goals()
@@ -1117,6 +1119,11 @@ contains
     select case (code)
     case (o_add)
       if (d == x) call with_number(0, wide, 0, d, n)
+      if (d == x .and. n == -1) then
+        flags_register = d
+        flags_wide = wide
+        flags_length = a2_text%length
+      end if
       if (d /= x) call with_memory(0, wide, 141, d, x, n)
     case (o_subtract)
       call copy(d, x, 1 + wide)
@@ -1405,8 +1412,9 @@ contains
       has_number = is_short(n)
     end if
     x = fetch(x, rax, table)
-    if (has_number .and. n == 0) then
-      call two(0, wide_type(type), 133, x, x)
+    if (has_number .and. n == 0) then                ! a round less: the smallest integer does not come here
+      if (x /= flags_register .or. wide_type(type) /= flags_wide .or. a2_text%length /= flags_length .or. &
+          type == t_u32 .or. type == t_u64) call two(0, wide_type(type), 133, x, x)
     else if (has_number) then
       call with_number(0, wide_type(type), 7, x, n)
     else if (stands_in_slot(y)) then
