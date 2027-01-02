@@ -39,6 +39,8 @@ module bundles
   integer, allocatable :: made(:)                    ! the value with two lanes
 
   integer, allocatable :: uses(:)                    ! of each value in the whole procedure
+  integer, allocatable :: again(:)                   ! values with one more use because of the present tree
+  integer :: again_count = 0
   integer, allocatable :: bundle_of(:)               ! of each value, 0: it stays alone
   integer, allocatable :: place(:)                   ! in the block, 0: elsewhere
   integer, allocatable :: mark(:), state(:)
@@ -357,6 +359,7 @@ contains
     integer, intent(in) :: v, w, least
     integer :: before, k
     before = bundles_count
+    again_count = 0
     k = bundle(v, w, 0)
     is_possible = gain_of(before + 1) > least
     if (is_possible) call find_order()
@@ -369,7 +372,18 @@ contains
       bundle_of(high(k)) = 0
     end do
     bundles_count = before
+    do k = 1, again_count
+      uses(again(k)) = uses(again(k)) - 1
+    end do
   end subroutine try_tree
+
+  subroutine use_again(v)                            ! only if the tree stays
+    integer, intent(in) :: v
+    uses(v) = uses(v) + 1
+    again_count = again_count + 1
+    call grow(again, again_count)
+    again(again_count) = v
+  end subroutine use_again
 
   function new_bundle(what, v, w) result(k)
     integer, intent(in) :: what, v, w
@@ -431,8 +445,8 @@ contains
           y = scaled_part(w, v)
         end if
         if (x > 0 .and. y > 0) then
-          if (x /= v .and. uses(v) > 1) uses(x) = uses(x) + 1          ! the single -x stays for the others
-          if (y /= w .and. uses(w) > 1) uses(y) = uses(y) + 1
+          if (x /= v .and. uses(v) > 1) call use_again(x)     ! the single -x stays for the others
+          if (y /= w .and. uses(w) > 1) call use_again(y)
           k = new_bundle(b_scaled, v, w)
           if (x == v) from_y(k) = -1                 ! the constant belongs to w
           part = bundle(x, y, depth + 1)

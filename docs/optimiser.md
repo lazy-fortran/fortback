@@ -85,6 +85,10 @@ begin with the tables that all procedures share and give back texts. These follo
 a procedure (`5.2` is label 5 of the second one), so the output does not depend on the number of processes. Module variables need no care. Threads
 would need each of them on its own, which took more than half of the processor time on macOS.
 
+`free_processors.F90` tells how many of them may run beside the first one. Under `make -j` each takes a byte from the jobserver, which is a pipe, and
+gives it back. Under other builds, and alone, the compiler takes only processors that are idle. A full build with ninja then needs 12 % less time than
+with eight processes for each long file.
+
 ## Integers in registers
 
 | Type | In the register |

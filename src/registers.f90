@@ -78,7 +78,7 @@ module registers
   integer, allocatable :: loop_front(:), loop_exit(:)          ! for the first block of a loop: the one block in front, or behind
   integer, allocatable :: copies(:)                  ! of each value for the loops, one after the other
   integer :: values_before
-  integer, parameter :: most_stays = 400
+  integer, parameter :: most_stays = 400, deepest_nest = 30
   integer :: stays                                   ! webs in memory with a register for a loop
   integer, parameter :: least_uses = 3      ! in a block that loads a web for itself
   integer, allocatable :: stay_first(:), stay_next(:)          ! of each loop, by its first block
@@ -1559,6 +1559,10 @@ contains
       stay_in(i) = 0
       tried(i) = 0
       needed_by(i) = 0
+    end do
+    do i = 1, block_count                            ! each question climbs the loops, and generated programs can have hundreds
+      if (loop_head(i) == 0) cycle
+      if (loop_depth(loop_head(i)) > deepest_nest) return
     end do
     do i = 1, webs
       w = ranked(i)

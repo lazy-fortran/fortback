@@ -262,6 +262,8 @@ contains
       if (x == 0) fits = .false.
       return
     end if
+    if (number_of(s) > number_of((block_of(v)))) fits = .false.          ! this way goes past v
+    if (.not. fits) return
     if (end_kind(s) == e_jump) then
       call value_behind(s, (to_1(s)), v, x, fits)
       return

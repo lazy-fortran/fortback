@@ -5,6 +5,7 @@
 module workers
   use, intrinsic :: iso_c_binding, only: c_int, c_size_t, c_long, c_ptr, c_loc, c_char, c_null_char
   use buffers, only: buffer, open_buffer
+  use free_processors, only: take_processors, return_processors
   implicit none
   private
   public :: begin_workers, take_share, give_buffer, end_worker, find_share, take_buffer
@@ -94,6 +95,15 @@ contains
 #ifndef __fortos__
   subroutine copy_process(wanted)
     integer, intent(in) :: wanted
+    integer :: free
+    call take_processors(min(wanted, most) - 1, free)
+    if (free == 0) return
+    call copy_to_free_ones(free)
+    if (own == 0) call return_processors(free + 1 - workers_count)       ! for those that could not begin
+  end subroutine copy_process
+
+  subroutine copy_to_free_ones(free)
+    integer, intent(in) :: free
     integer(c_int), target :: k
     integer(c_int) :: ignored
     if (pipe(ways) /= 0) return
@@ -101,7 +111,7 @@ contains
       if (write_bytes(ways(2), c_loc(k), 4_c_size_t) /= 4) stop 1
     end do
     ignored = close_unit(ways(2))
-    do k = 1, min(wanted, most) - 1
+    do k = 1, free
       files(k) = nameless_file()
       if (files(k) < 0) return
       process(k) = fork()
@@ -113,7 +123,7 @@ contains
       is_waited_for(k) = .false.
       workers_count = k + 1
     end do
-  end subroutine copy_process
+  end subroutine copy_to_free_ones
 
   function nameless_file() result(unit)
     integer(c_int) :: unit, ignored
@@ -174,7 +184,11 @@ contains
 #ifndef __fortos__
     integer(c_int) :: status
     if (.not. is_waited_for(worker)) then
-      if (waitpid(process(worker), status, 0_c_int) /= process(worker) .or. status /= 0) stop 1
+      if (waitpid(process(worker), status, 0_c_int) /= process(worker) .or. status /= 0) then
+        call return_processors(workers_count - worker)
+        stop 1
+      end if
+      call return_processors(1)
       if (lseek(files(worker), 0_c_long, 0_c_int) /= 0) stop 1
       is_waited_for(worker) = .true.
     end if

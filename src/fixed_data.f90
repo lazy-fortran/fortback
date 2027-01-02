@@ -5,7 +5,7 @@ module fixed_data
   use ir, only: code_list, type_bytes, type_is_signed, o_data, o_end_data, o_zeros, o_constant, o_fixed
   implicit none
   private
-  public :: note_fixed_data, find_fixed_number, is_fixed
+  public :: note_fixed_data, find_fixed_number, is_fixed, fixed_bytes
 
   integer, allocatable :: start_of(:), bytes_of(:)   ! for each name: the place in front of its first byte in content
   type(buffer) :: content
@@ -70,12 +70,18 @@ contains
     end do
   end subroutine put_number
 
+  function fixed_bytes(name) result(bytes)           ! 0: no such table
+    integer, intent(in) :: name
+    integer(int64) :: bytes
+    bytes = 0
+    if (.not. allocated(start_of) .or. name <= 0) return
+    if (name <= size(start_of)) bytes = int(bytes_of(name), int64)
+  end function fixed_bytes
+
   function is_fixed(name) result(answer)
     integer, intent(in) :: name
     logical :: answer
-    answer = .false.
-    if (.not. allocated(start_of) .or. name <= 0) return
-    if (name <= size(start_of)) answer = bytes_of(name) > 0
+    answer = fixed_bytes(name) > 0
   end function is_fixed
 
   subroutine find_fixed_number(name, place, type, n, is_known)           ! place: bytes behind the start of the data
