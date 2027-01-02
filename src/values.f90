@@ -11,12 +11,12 @@ module values
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
                 o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere, o_shared, &
                 o_any_order, o_pure, o_candidate, o_one_rounding, o_rounded, o_distant, o_nest, o_subtract, o_leading_zeros, &
-                o_multiply_high, o_smaller, o_larger, o_less, o_greater, o_spares, o_changes
+                o_multiply_high, o_smaller, o_larger, o_less, o_greater, o_spares, o_changes, o_waits
   use processor, only: is_arm64
   implicit none
   private
   public :: stands_before
-  public :: m_mark, m_complete_mark, m_take, m_release, m_pure, is_fused, is_rounded, add_variable, wide_form
+  public :: m_mark, m_complete_mark, m_take, m_release, m_pure, is_fused, is_rounded, is_waiting, add_variable, wide_form
   public :: is_distant
   public :: lanes_of, wide_name, wide_used, rare_used, c_splat, c_reduce, c_wide, c_quiet, c_fused, c_wide_call, c_second
   public :: f_always, f_itself, c_given, c_pair, c_lane, c_swap, c_add_subtract, c_numbers, c_rare, c_by_lane
@@ -48,6 +48,7 @@ module values
   integer(int64), parameter :: m_mark = 1, m_complete_mark = 2, m_take = 3, m_release = 4      ! n of a call, otherwise 0. With
   ! the other sign it changes the record of the thread in the sight of this procedure, and nothing else
   integer(int64), parameter :: is_rounded = 4        ! a product in parentheses: a sum does not take it in
+  integer, parameter :: is_waiting = 1               ! a_of of such a product: only because its sum waits for the last one
   integer(int64), parameter :: is_fused = 2          ! a product and its sum: they must get one rounding
   integer(int64), parameter :: m_pure = 5            ! its result depends only on its operands
 
@@ -64,7 +65,7 @@ module values
   ! c_fused, also with several lanes: x*y + z with one rounding. n = 1: -x*y + z, 2: x*y - z,
   ! 3: x*y - z in the low lane, x*y + z in the high one, 4: z minus the product of x and lane 1 of y there, z plus that with lane 0,
   ! 5: these signs exchanged. In 4 and 5 only lane 1 of x counts. c_by_lane: x times lane 0 of y. Both exist on ARM64. 6: -x*y - z,
-  ! on ARM64 only for one number
+  ! on ARM64 only for one number. 7 and 8: as 0 and 1, but lane 0 of y for all lanes of x, only on ARM64
   !
   ! c_rare, also with several lanes: x, or the function a of y if z is not 0. n = 1: if z is 0. The function keeps all registers
   !
@@ -694,6 +695,11 @@ contains
     case (o_elsewhere, o_any_order, o_candidate, o_one_rounding, o_spares, o_changes)
     case (o_rounded)
       if (code_of(stack(depth)) == o_multiply .and. n_of(stack(depth)) == 0) n_of(stack(depth)) = is_rounded
+    case (o_waits)
+      if (code_of(stack(depth)) == o_multiply .and. n_of(stack(depth)) == 0) then
+        n_of(stack(depth)) = is_rounded
+        a_of(stack(depth)) = is_waiting
+      end if
     case (o_distant)
       if (code_of(stack(depth)) == o_load) is_distant(stack(depth)) = 1
     case (o_pure)

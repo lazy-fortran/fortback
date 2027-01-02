@@ -73,10 +73,14 @@ contains
     call vex_two(1, bytes/8, 0, bytes*lanes/32, 80, r, none, x)                 ! vmovmskps, vmovmskpd
   end subroutine wide_signs
 
-  subroutine wide_splat(d, x, bytes)                 ! x: any register
+  subroutine wide_splat(d, x, bytes)                 ! x: any register, or in_memory for 4 and 8 bytes
     integer, intent(in) :: d, x, bytes
     integer, parameter :: codes(4) = [120, 121, 88, 89]
     integer :: from
+    if (x == in_memory) then
+      call vex_operand(2, 1, 0, 1, codes(1 + power_of(bytes)), d, none)
+      return
+    end if
     from = x
     if (x < 16) then
       call vex_two(1, 1, bytes/8, 0, 110, d, none, x)                     ! vmovd, vmovq

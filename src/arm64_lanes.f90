@@ -163,7 +163,9 @@ contains
       call turn_low_sign(to, z)
     end if
     if (signs == 1) call operate(i_subtract_product, full, size_of(type), to, x, y)
-    if (signs > 3) then                              ! fcmla with 90 or 270 degrees
+    if (signs >= 7) then                             ! fmla and fmls by lane 0
+      call word(260050944_int64 + 1073741824_int64*full + 4194304*size_of(type) + 16384*(signs - 7) + 65536*y + 32*x + to)
+    else if (signs > 3) then                             ! fcmla with 90 or 270 degrees
       call word(1858128896_int64 + 4096*(signs - 4) + 65536*y + 32*x + to)
     else if (signs /= 1) then
       call operate(i_add_product, full, size_of(type), to, x, y)

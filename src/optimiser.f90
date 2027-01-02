@@ -231,8 +231,9 @@ contains
     call remove_unused()
     call open_loops()
     if (has_lanes) call move_out_of_loops(.false.)   ! what stands around a short inner loop and is the same each time
-    call join_rounds(is_changed)
-    if (is_changed) then
+    do round = 1, 3                                  ! registers, one register, pairs
+      call join_rounds(round == 1, is_changed)
+      if (.not. is_changed) exit
       call find_blocks_before()
       call find_dominators()
       call simplify_values(is_changed)
@@ -241,7 +242,9 @@ contains
       call remove_unused()
       call open_loops()
       call move_out_of_loops(.false.)
-    end if
+      call add_addresses_in_front()                  ! the distances of the copies go into their accesses
+      call simplify_values(is_changed)
+    end do
     call count_in_strides(.true., is_changed)        ! make_vectors knows such products
     if (is_changed) call simplify_values(is_changed)
     call drop_counters(is_changed)

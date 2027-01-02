@@ -6,7 +6,7 @@ module fused
                 o_load
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, n_of, block_of, first_of, next_of, lanes_of, operand, &
                     has_list, unlink, final_value, grow, c_fused, c_phi, c_splat, c_add_subtract, c_pair, c_swap, c_lane, &
-                    c_by_lane, make_value, link_before, a_of, fact_of, has_effect, is_fused, is_rounded
+                    c_by_lane, make_value, link_before, a_of, fact_of, has_effect, is_fused, is_rounded, is_constant
   use operands, only: resolve_all, count_uses
   use edges, only: sequence, reached_count
   use processor, only: has_fma, rounds_products, is_arm64
@@ -125,10 +125,30 @@ contains
       do while (v > 0)
         next = next_of(v)
         if (code_of(v) == c_fused .and. n_of(v) == 4) call join_parts_of(v)
+        if (code_of(v) == c_fused .and. lanes_of(v) > 0 .and. n_of(v) < 2) call take_lane(v)
         v = next
       end do
     end do
   end subroutine join_parts
+
+  subroutine take_lane(v)                            ! a number that stands in all lanes can also come from one
+    integer, intent(in) :: v
+    integer :: x, y, k
+    do k = 1, 2
+      x = x_of(v)
+      y = y_of(v)
+      if (k == 2) then
+        x = y
+        y = x_of(v)
+      end if
+      if (code_of(y) /= c_splat) cycle
+      if (type_of(x_of(y)) /= type_of(v) .or. lanes_of(x_of(y)) > 0 .or. is_constant(x_of(y))) cycle
+      x_of(v) = x
+      y_of(v) = x_of(y)
+      n_of(v) = n_of(v) + 7
+      return
+    end do
+  end subroutine take_lane
 
   subroutine join_parts_of(v)
     integer, intent(in) :: v

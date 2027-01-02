@@ -714,6 +714,9 @@ contains
     else if (is_wide_number(v)) then
       if (register_of(v) < 0) return                 ! read at each use
       call load_wide_number(d, v)
+    else if (code == c_splat .and. is_folded(x_of(v))) then
+      call find_memory((x_of(v)), table)
+      call wide_splat(d, in_memory, bytes)
     else if (code == c_splat) then
       x = fetch((x_of(v)), spare_of((x_of(v))), table)
       call wide_splat(d, x, bytes)

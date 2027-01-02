@@ -58,6 +58,7 @@ Operations take their operands from a stack of values and put the result there. 
 | `elsewhere` | | first operation of a procedure whose code stands in another object file. It gets no code here and only serves to be read in place of its calls |
 | `fence` | | loads behind it read memory again |
 | `any_order` | | the `add` or `subtract` of real numbers behind it belongs to a sum whose terms can be added in any order. In front of `smaller` or `larger`: the numbers can be compared in any order |
+| `waits` | | as `rounded`, but only for speed: the sum behind it waits for its last value. If enough such sums run side by side, they may take their products in |
 | `rounded` | | the product in front of it keeps its own rounding, also if a sum follows |
 | `distant` | | the `load` in front of it gives a number of bytes that is rarely the size of an element, as between two rows of a matrix |
 | `one_rounding` | | the product and the `add` or `subtract` behind it, whose second operand it is, get one rounding. Only for processors with FMA |

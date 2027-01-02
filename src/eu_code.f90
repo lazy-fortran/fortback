@@ -109,7 +109,7 @@ contains
     logical :: answer
     answer = code == o_object .or. code == o_fence .or. code == o_any_order .or. code == o_variable .or. code == o_vectors .or. &
              code == o_rounded .or. code == o_distant .or. code == o_nest .or. code == o_spares .or. &
-             code == o_changes
+             code == o_changes .or. code == o_waits
   end function is_remark
 
   subroutine start_kernel(list, first, last)

@@ -35,7 +35,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `vector_steps.f90` | loads and stores whose places do not follow each other |
 | `vector_places.f90` | which memory the rounds share, and what the program has to ask itself |
 | `vector_code.f90` | the new loop |
-| `side_by_side.f90` | up to four rounds of an outer loop go through its inner loop together, if that loop waits for sums or other numbers it carries on. Each of them keeps its order, so the result has the same bits. The stores of the outer loop have to be separate from all loads in front of them |
+| `side_by_side.f90` | up to eight rounds of an outer loop go through its inner loop together, if that loop waits for sums or other numbers it carries on. If neighbouring rounds read and write neighbouring numbers, they become the lanes of registers, several registers at once, then one, then pairs of rounds. Each round keeps its order. With six or more sums side by side their products are fused, as no sum waits for another any more. The stores of the outer loop have to be separate from all loads in front of them |
 | `bundles.f90` | equal operations of one block become one with two or four lanes, see below |
 | `register_calls.f90` | the first six parameters are values from the start, if the procedure only loads them. Functions with a form for one number get it in a register for real numbers, sine and cosine of the same number come from one call. A procedure marked with `n = -5` gets its own numbers there |
 | `counters.f90` | one counter for the rounds and all addresses of a loop |

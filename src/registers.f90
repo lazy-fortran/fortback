@@ -481,6 +481,8 @@ contains
           else if (can_fold((z_of(v)), v, last_change)) then
             folded(z_of(v)) = .true.
           end if
+        else if (code == c_splat .and. .not. is_arm64) then
+          if (can_fold_number((x_of(v)), v, last_change)) folded(x_of(v)) = .true.
         else if (code == c_pair .and. n_of(v) == 0 .and. .not. is_arm64) then
           if (can_fold_half((y_of(v)), v, last_change)) folded(y_of(v)) = .true.
         else if (reads_memory(v)) then
@@ -524,6 +526,15 @@ contains
     end if
     if (y_of(v) == 0) answer = .false.
   end function reads_memory
+
+  function can_fold_number(w, v, last_change) result(answer)   ! that an instruction spreads over all lanes
+    integer, intent(in) :: w, v, last_change
+    logical :: answer
+    answer = .false.
+    if (code_of(w) /= o_load .or. block_of(w) /= block_of(v) .or. lanes_of(w) > 0) return
+    if (uses(w) /= 1 .or. place(w) < last_change .or. a_of(w) /= 0 .or. z_of(w) /= 0) return
+    answer = type_is_real(type_of(w)) .and. type_of(w) == type_of(v)
+  end function can_fold_number
 
   function can_fold_half(w, v, last_change) result(answer)     ! the second half of a pair
     integer, intent(in) :: w, v, last_change
