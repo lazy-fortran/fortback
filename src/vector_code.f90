@@ -1,7 +1,8 @@
 ! The new loop with several rounds at once. It stands in front of the old one, which does what is left.
 module vector_code
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: type_bytes, type_is_real, type_is_signed, t_i8, t_i16, t_i32, t_i64, t_u8, t_u64, t_f64, o_constant, o_load, &
+  use ir, only: o_smaller, o_larger, &
+                type_bytes, type_is_real, type_is_signed, t_i8, t_i16, t_i32, t_i64, t_u8, t_u64, t_f64, o_constant, o_load, &
                 o_store, o_add, o_subtract, o_multiply, o_and, o_or, o_xor, o_shift_left, o_shift_right, o_equal, o_not_equal, &
                 o_greater_equal, o_less_equal, o_convert, o_negate, o_call, o_divide, o_square_root
   use values, only: code_of, type_of, x_of, y_of, z_of, a_of, n_of, block_of, next_of, operand, operand_from, order, &
@@ -498,7 +499,7 @@ contains
         case (r_sum)
           x = x_of(v)
           if (role_of(x, h) == r_sum) x = y_of(v)
-          w = lanes_value(b, code_of(v), lane(v), wide(phi_of_sum(v, h)), in_lanes(x, (type_of(v)), (lane(v)), .false., b, h))
+          w = lanes_value(b, code_of(v), lane(v), in_lanes(x, (type_of(v)), (lane(v)), .false., b, h), wide(phi_of_sum(v, h)))
           if (type_is_real(type_of(v))) type_of(w) = type_of(v)
           wide(v) = w
         case (r_ordered)
@@ -942,14 +943,15 @@ contains
 
   subroutine open_phis(h, prepare, loop)
     integer, intent(in) :: h, prepare, loop
-    integer :: v, w, start
+    integer :: v, w, start, next
     v = first_of(h)
     do while (v > 0)
       if (code_of(v) /= c_phi) exit
       start = from_front(v, h)
       if (role(v) == r_sum) then
-        w = whole(prepare, type_of(v), start_of_sum(from_round(v, h)))
-        start = splat(w, lane(v))
+        next = from_round(v, h)
+        if (code_of(next) /= o_smaller .and. code_of(next) /= o_larger) start = whole(prepare, type_of(v), start_of_sum(next))
+        start = splat(start, lane(v))
       end if
       w = new_phi(loop, prepare, (type_of(v)), start)
       if (role(v) == r_sum) then

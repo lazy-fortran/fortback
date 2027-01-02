@@ -2,7 +2,7 @@
 module arm64_lanes
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_bytes, type_is_real, type_is_signed, t_f32, o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, &
-                o_shift_left, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_square_root
+                o_shift_left, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_square_root, o_smaller, o_larger
   use values, only: c_add_subtract
   use code_layout, only: power_of
   use arm64_instructions, only: word, three, second_register, place_register
@@ -108,6 +108,11 @@ contains
       if (code == o_multiply) call operate(i_real_multiply, full, size, d, x, y)
       if (code == o_divide) call operate(i_real_divide, full, size, d, x, y)
       if (code == o_xor) call operate(i_xor, full, 0, d, x, y)
+      if (code == o_smaller .or. code == o_larger) then
+        if (code == o_smaller) call lanes_compare(o_less, full, lanes_scratch, x, y, type)
+        if (code == o_larger) call lanes_compare(o_greater, full, lanes_scratch, x, y, type)
+        call lanes_select(d, x, y, lanes_scratch)
+      end if
     else if (code == o_add) then
       call operate(i_add, full, size, d, x, y)
     else if (code == o_subtract) then
@@ -273,7 +278,17 @@ contains
     integer, intent(in) :: d, x, code, type, lanes
     integer :: from
     integer(int64) :: way
-    if (type_is_real(type)) then
+    if (code == o_smaller .or. code == o_larger) then                   ! fminnmp, fmaxnmp. No lane is a NaN, or all are
+      way = 0
+      if (code == o_smaller) way = 8388608_int64
+      from = x
+      if (lanes == 4) then
+        call operate(1847641088_int64 + way, 0, 0, spare, x, x)
+        from = spare
+      end if
+      if (type == t_f32) call operate(2117126144_int64 + way, 0, 0, d, from, 0)
+      if (type /= t_f32) call operate(2121320448_int64 + way, 0, 0, d, from, 0)
+    else if (type_is_real(type)) then
       from = x
       if (lanes == 4) then
         call operate(1847645184_int64, 0, 0, spare, x, x)                 ! faddp, neighbours

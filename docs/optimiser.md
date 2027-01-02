@@ -8,7 +8,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 
 | File in `src` | Task |
 | --- | --- |
-| `values.f90` | operations of a stack become numbered values in blocks (SSA form). Small procedures are read in place of their calls. A loop that begins with its test gets the test again at its end |
+| `values.f90` | operations of a stack become numbered values in blocks (SSA form). Procedures with up to 20 operations, 60 if they have neither branches nor calls, are read in place of their calls. A loop that begins with its test gets the test again at its end |
 | `edges.f90` | reached blocks, blocks before each one, dominators, loops, fewer blocks, order of the blocks |
 | `copies.f90` | a copy of up to 128 bytes from or to a local variable becomes loads and stores of its parts, such as the two of a complex number |
 | `promotion.f90` | local variables, their components and parameters become values if their address only serves to load and store |
@@ -29,7 +29,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `joins.f90` | a division, root or function behind a join that one of the ways has already calculated is only calculated on the others |
 | `vectors.f90` | several rounds of a loop at once with AVX2 or NEON, see below. It asks the next six one after the other |
 | `flat_loops.f90` | an inner loop with branches becomes one block for `vectors.f90`: a condition chooses between numbers and says whether a store takes place. If the loop does not fit then, its branches come back |
-| `vector_loops.f90` | which loops fit, and what each value is in a round: fixed, linear, a sum, one per lane |
+| `vector_loops.f90` | which loops fit, and what each value is in a round: fixed, linear, a sum, the smallest or largest number so far, one per lane |
 | `number_ranges.f90` | which numbers a whole number can be, and how many bits show it |
 | `vector_lanes.f90` | how many bytes each number gets |
 | `vector_steps.f90` | loads and stores whose places do not follow each other |

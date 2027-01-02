@@ -1,7 +1,7 @@
 ! Instructions of AVX2 for operations with several lanes. Registers d, x, y, z: 16 to 31. scratch is free for each operation.
 module wide_code
   use ir, only: type_bytes, type_is_real, type_is_signed, t_f32, o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, &
-                o_shift_left, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_square_root
+                o_shift_left, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_square_root, o_smaller, o_larger
   use values, only: c_add_subtract
   use instructions, only: byte, end_line, vex_two, vex_number, vex_place, vex_masked, vex_operand
   implicit none
@@ -171,6 +171,8 @@ contains
       if (code == o_divide) c = 94
       if (code == c_add_subtract) c = 208
       if (code == o_xor) c = 87
+      if (code == o_smaller) c = 93
+      if (code == o_larger) c = 95
       call operate(1, prefix, 0, long_now, c, d, x, y)
     else if (code == o_multiply .and. type_bytes(type) == 4) then
       call operate(2, 1, 0, 1, 64, d, x, y)          ! vpmulld
@@ -354,7 +356,10 @@ contains
     integer :: from, k, half, bytes
     bytes = type_bytes(type)
     if (type_is_real(type)) then
-      call add_all(d, x, bytes/8, lanes*bytes/32, lanes)
+      k = 88
+      if (code == o_smaller) k = 93
+      if (code == o_larger) k = 95
+      call join_all(k, d, x, bytes/8, lanes*bytes/32, lanes)
       return
     end if
     from = x
@@ -375,24 +380,24 @@ contains
     call vex_two(1, 1, bytes/8, 0, 126, scratch, none, d)
   end subroutine wide_reduce
 
-  subroutine add_all(d, x, prefix, size, lanes)      ! real numbers. prefix: 1 for 8 bytes each
-    integer, intent(in) :: d, x, prefix, size, lanes
+  subroutine join_all(code, d, x, prefix, size, lanes)         ! real numbers. prefix: 1 for 8 bytes each
+    integer, intent(in) :: code, d, x, prefix, size, lanes
     integer :: left
     call wide_copy(scratch, x)
     left = lanes
     if (size == 1) then
       call vex_number(3, 1, 0, 1, 25, scratch, none, 16, 1)               ! vextractf128
-      call vex_two(1, prefix, 0, 0, 88, scratch, scratch, 16)
+      call vex_two(1, prefix, 0, 0, code, scratch, scratch, 16)
       left = left/2
     end if
     if (left == 4) then
       call vex_number(1, 1, 0, 0, 112, 16, none, scratch, 78)             ! vpshufd: the upper half
-      call vex_two(1, prefix, 0, 0, 88, scratch, scratch, 16)
+      call vex_two(1, prefix, 0, 0, code, scratch, scratch, 16)
       left = 2
     end if
     if (prefix == 1) call vex_number(1, 1, 0, 0, 112, 16, none, scratch, 78)
     if (prefix == 0) call vex_number(1, 1, 0, 0, 112, 16, none, scratch, 225)
-    call vex_two(1, 2 + prefix, 0, 0, 88, d, scratch, 16)
-  end subroutine add_all
+    call vex_two(1, 2 + prefix, 0, 0, code, d, scratch, 16)
+  end subroutine join_all
 
 end module wide_code

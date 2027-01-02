@@ -3,14 +3,15 @@ module value_facts
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_bytes, type_is_real, type_is_signed, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_f32, &
                 o_constant, o_divide, o_address, o_local, o_parameter, o_load, o_add, o_multiply, o_and, o_or, o_xor, &
-                o_shift_right, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert
+                o_shift_right, o_equal, o_not_equal, o_less, o_less_equal, o_greater, o_greater_equal, o_convert, &
+                o_smaller, o_larger
   use values, only: code_of, type_of, x_of, y_of, z_of, n_of, a_of, make_value, link_before, is_constant, is_short, &
-                    lanes_of, c_select
+                    lanes_of, final_value, c_select
   use processor, only: inverts_divisors
   use real_arithmetic, only: calculate_real, inverse_power_of_2
   implicit none
   private
-  public :: new_value, new_number, moved_place
+  public :: new_value, new_number, moved_place, new_choice, make_choice
   public :: type_is_whole, type_is_long, same_register, unsigned, bits_of, one_of
   public :: is_calm, canonical, has_one_bit, power_for, divides_quickly, factor_for, has_inverse, inverse_of
   public :: is_comparison, opposite, mirrored, holds_for_equal, is_truth, is_truth_within, never_negative, covers, is_place
@@ -46,6 +47,36 @@ contains
     v = new_value((code_of(x)), (type_of(x)), 0, 0, 0, (a_of(x)), place)
     n_of(v) = n_of(x) + distance
   end function moved_place
+
+  function new_choice(type, one, other, c) result(v)
+    integer, intent(in) :: type, one, other, c
+    integer :: v
+    v = make_value(c_select, type, one, other, 0_int64)
+    call make_choice(v, one, other, c)
+  end function new_choice
+
+  ! v becomes one if c is true, otherwise other. Of two real numbers that c compares it is the smaller or the larger one. Equal ones
+  ! and those with a NaN give the second operand then
+  subroutine make_choice(v, one, other, c)
+    integer, intent(in) :: v, one, other, c
+    integer :: x, y
+    code_of(v) = c_select
+    x_of(v) = one
+    y_of(v) = other
+    z_of(v) = c
+    if (.not. type_is_real(type_of(v)) .or. a_of(c) /= type_of(v)) return
+    if (code_of(c) /= o_less .and. code_of(c) /= o_greater) return
+    x = final_value(x_of(c))
+    y = final_value(y_of(c))
+    if (final_value(one) == x .and. final_value(other) == y) then
+      code_of(v) = o_smaller
+      if (code_of(c) == o_greater) code_of(v) = o_larger
+    else if (final_value(one) == y .and. final_value(other) == x) then
+      code_of(v) = o_larger
+      if (code_of(c) == o_greater) code_of(v) = o_smaller
+    end if
+    if (code_of(v) /= c_select) z_of(v) = 0
+  end subroutine make_choice
 
   function is_place(x, distance) result(answer)
     integer, intent(in) :: x

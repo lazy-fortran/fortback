@@ -9,6 +9,7 @@ module processor
   logical, public :: has_fma = .false.               ! a product and a sum with one rounding
   logical, public :: keeps_distance = .true.         ! r14 of x86-64 holds the distance to the data in memory, see a2_lines
   logical, public :: has_free_sums = .true.          ! the terms that `any_order` names can be added in any order
+  logical, public :: has_free_zeros = .false.        ! +0 and -0 are the same
   logical, public :: inverts_divisors = .false.    ! x/y can be x*(1/y)
   logical, public :: rounds_products = .false.       ! also before a sum. Only `one_rounding` asks for one rounding of both
 
