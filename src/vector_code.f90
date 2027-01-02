@@ -25,7 +25,7 @@ module vector_code
   use vector_places, only: checks, check_store, check_other, is_strict
   implicit none
   private
-  public :: build
+  public :: build, new_blocks, made, whole, compared, long, new_phi, close_phi
 
   integer :: next_index                              ! what the counter that ends the new loop has in the next round
   integer, parameter :: most_splats = 40

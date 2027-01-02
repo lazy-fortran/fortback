@@ -23,6 +23,7 @@ module optimiser
   use bundles, only: bundle_operations
   use addresses, only: add_addresses_in_front
   use vectors, only: make_vectors
+  use side_by_side, only: join_rounds
   use register_calls, only: call_in_registers, join_functions, take_from_registers, take_arguments
   use values, only: f_itself
   use fixed_conditions, only: split_loops, split_for_strides
@@ -230,6 +231,17 @@ contains
     call remove_unused()
     call open_loops()
     if (has_lanes) call move_out_of_loops(.false.)   ! what stands around a short inner loop and is the same each time
+    call join_rounds(is_changed)
+    if (is_changed) then
+      call find_blocks_before()
+      call find_dominators()
+      call simplify_values(is_changed)
+      call tidy_blocks()
+      call find_dominators()
+      call remove_unused()
+      call open_loops()
+      call move_out_of_loops(.false.)
+    end if
     call count_in_strides(.true., is_changed)        ! make_vectors knows such products
     if (is_changed) call simplify_values(is_changed)
     call drop_counters(is_changed)

@@ -45,18 +45,18 @@ module vector_loops
 contains
 
   ! Either rest = rest - 1, once more if it is still greater than 0. Or a counter that grows by 1 up to a limit: then rest is 0
-  subroutine find_counter(h, fits)
-    integer, intent(in) :: h
+  subroutine find_counter(h, last, fits)             ! last: the block in which the loop h ends, often h itself
+    integer, intent(in) :: h, last
     logical, intent(out) :: fits
     integer :: c, v, k, stay
     fits = .false.
     rest = 0
     next_rest = 0
-    c = end_value(h)
-    if (code_of(c) < o_not_equal .or. code_of(c) > o_greater_equal .or. block_of(c) /= h) return
+    c = end_value(last)
+    if (code_of(c) < o_not_equal .or. code_of(c) > o_greater_equal .or. block_of(c) /= last) return
     if (a_of(c) /= t_i32 .and. a_of(c) /= t_i64) return
     stay = code_of(c)
-    if (to_1(h) /= h) stay = opposite(stay)
+    if (to_1(last) /= h) stay = opposite(stay)
     v = x_of(c)
     k = v
     first_step = 0
@@ -68,13 +68,13 @@ contains
     if (code_of(k) /= c_phi .or. block_of(k) /= h) return
     if (y_of(k) /= 2) return
     if (stay == o_greater .and. is_constant(y_of(c)) .and. first_step == -1) then
-      if (n_of(y_of(c)) /= 0 .or. from_round(k, h) /= v) return
+      if (n_of(y_of(c)) /= 0 .or. from_round(k, last) /= v) return
       rest = k
       next_rest = v
     else if (stay == o_less .or. stay == o_less_equal .or. stay == o_not_equal) then
       limit = y_of(c)
       if (abs(first_step) > 1000) return
-      v = from_round(k, h)
+      v = from_round(k, last)
       if (code_of(v) /= o_add) return
       if (x_of(v) /= k .or. .not. is_constant(y_of(v))) return
       if (n_of(y_of(v)) /= 1) return

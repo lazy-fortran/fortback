@@ -50,7 +50,7 @@ contains
       before = values_count
       call compare_choices(h)
       last = values_count
-      call find_counter(h, fits)
+      call find_counter(h, h, fits)
       if (fits) call judge(h, fits)
       if (fits) then
         if (is_flat .and. needs_sums) needs_last = .true.        ! put_branches_back knows only the exit that was there
