@@ -76,7 +76,9 @@ module registers
   integer :: values_before
   integer, parameter :: most_stays = 400
   integer :: stays                                   ! webs in memory with a register for a loop
+  integer, parameter :: least_uses = 3, many = 1000000000      ! in a block that loads a web for itself
   integer, allocatable :: stay_first(:), stay_next(:)          ! of each loop, by its first block
+  integer, allocatable :: stay_in(:)                 ! of each block for itself
   integer, allocatable :: stay_web(:), stay_register(:), stay_changes(:), stay_comes_in(:)
   integer, allocatable :: stay_now(:), tried(:)
   integer, allocatable :: needed_by(:)               ! of a loop: the last web that it sets or uses
@@ -1440,6 +1442,7 @@ contains
     call move_others()
     call choose_slots()
     call stay_in_loops()
+    call stay_in_blocks()
   end subroutine assign_registers
 
   ! ------ A register for a loop
@@ -1453,10 +1456,12 @@ contains
     logical :: has_more
     stays = 0
     call grow(stay_first, block_count + 1)
+    call grow(stay_in, block_count + 1)
     call grow(tried, block_count + 1)
     call grow(needed_by, block_count + 1)
     do i = 1, block_count
       stay_first(i) = 0
+      stay_in(i) = 0
       tried(i) = 0
       needed_by(i) = 0
     end do
@@ -1485,6 +1490,111 @@ contains
       end do
     end do
   end subroutine stay_in_loops
+
+  ! A web in memory that one block needs several times and does not set is loaded once at its beginning, if a register is free there.
+  ! stay_loop is -block
+  subroutine stay_in_blocks()
+    integer :: i, w, p, v, k, b, last
+    do i = 1, block_count
+      tried(i) = 0                                   ! now: how often the block uses the web
+    end do
+    do i = 1, webs
+      w = ranked(i)
+      if (web_register(w) >= 0 .or. web_slot(w) == 0 .or. lanes_of(w) > 0) cycle
+      if (stays == most_stays) return
+      last = 0
+      p = part_first(w)
+      do while (p > 0)
+        v = part_of(p)
+        p = part_next(p)
+        if (v == last) cycle
+        last = v
+        tried(block_of(v)) = -many
+        do k = use_first(v), use_first(v) + uses(v) - 1
+          tried(use_block(k)) = tried(use_block(k)) + 1
+        end do
+      end do
+      p = part_first(w)
+      do while (p > 0)
+        b = part_block(p)
+        if (tried(b) >= least_uses .and. part_from(p) <= block_begin(b)) call try_in_block(w, p, b)
+        p = part_next(p)
+      end do
+      last = 0
+      p = part_first(w)
+      do while (p > 0)
+        v = part_of(p)
+        p = part_next(p)
+        if (v == last) cycle
+        last = v
+        tried(block_of(v)) = 0
+        do k = use_first(v), use_first(v) + uses(v) - 1
+          tried(use_block(k)) = 0
+        end do
+      end do
+    end do
+  end subroutine stay_in_blocks
+
+  function free_register(w, p) result(r)             ! for the part p of w alone, -1: none
+    integer, intent(in) :: w, p
+    integer :: k, r
+    logical :: has_call, has_copy, has_spare
+    has_call = .false.
+    has_copy = .false.
+    has_spare = .false.
+    call add_events(p, has_call, has_copy, has_spare)
+    do k = 1, most_candidates
+      r = candidate(w, k)
+      if (r < 0) return
+      if (is_allowed(w, r, has_call, has_copy, has_spare)) then
+        if (.not. is_busy(r, (part_from(p)), part_to(p) - 1)) return
+      end if
+    end do
+    r = -1
+  end function free_register
+
+  subroutine try_in_block(w, p, b)                   ! p: the only part of w in b
+    integer, intent(in) :: w, p, b
+    integer :: r
+    tried(b) = 0
+    if (loop_head(b) > 0) then
+      if (has_stay((loop_head(b)), w)) return
+    end if
+    r = free_register(w, p)
+    if (r < 0) return
+    call open_stay(w, r, -b)
+    stay_changes(stays) = 0
+    stay_comes_in(stays) = 1
+    stay_host(stays) = 0
+    stay_next(stays) = stay_in(b)
+    stay_in(b) = stays
+    call take_part(p, r)
+  end subroutine try_in_block
+
+  subroutine open_stay(w, r, h)
+    integer, intent(in) :: w, r, h
+    stays = stays + 1
+    call grow(stay_web, stays)
+    call grow(stay_register, stays)
+    call grow(stay_next, stays)
+    call grow(stay_changes, stays)
+    call grow(stay_comes_in, stays)
+    call grow(stay_host, stays)
+    call grow(stay_loop, stays)
+    stay_web(stays) = w
+    stay_register(stays) = r
+    stay_loop(stays) = h
+    is_taken(r + 1) = .true.
+  end subroutine open_stay
+
+  subroutine take_part(p, r)
+    integer, intent(in) :: p, r
+    integer :: e
+    e = r + 1 + registers_count*(part_block(p) - 1)
+    taken_next(p) = taken_first(e)
+    taken_first(e) = p
+    call mark_busy(r, (part_from(p)), part_to(p) - 1, .true.)
+  end subroutine take_part
 
   subroutine note_loops_of(w)                        ! those that set or use the web
     integer, intent(in) :: w
@@ -1548,7 +1658,7 @@ contains
 
   subroutine try_to_stay(w, h)
     integer, intent(in) :: w, h
-    integer :: p, e, k, r, v, last, front, changes, comes_in, host, best, best_host
+    integer :: p, k, r, v, last, front, changes, comes_in, host, best, best_host
     integer(int64) :: gain, price, least
     logical :: has_call, has_copy, has_spare
     front = only_way_in(h)
@@ -1610,23 +1720,12 @@ contains
       best_host = host
     end do
     if (best < 0) return
-    stays = stays + 1
-    call grow(stay_web, stays)
-    call grow(stay_register, stays)
-    call grow(stay_next, stays)
-    call grow(stay_changes, stays)
-    call grow(stay_comes_in, stays)
-    call grow(stay_host, stays)
-    call grow(stay_loop, stays)
-    stay_web(stays) = w
-    stay_register(stays) = best
+    call open_stay(w, best, h)
     stay_changes(stays) = changes
     stay_comes_in(stays) = comes_in
     stay_host(stays) = best_host
-    stay_loop(stays) = h
     stay_next(stays) = stay_first(h)
     stay_first(h) = stays
-    is_taken(best + 1) = .true.
     if (best_host > 0) then
       if (web_slot(best_host) == 0) then
         slots = slots + 1
@@ -1635,12 +1734,7 @@ contains
     end if
     p = part_first(w)
     do while (p > 0)
-      if (is_within((loop_head(part_block(p))), h)) then
-        e = best + 1 + registers_count*(part_block(p) - 1)
-        taken_next(p) = taken_first(e)
-        taken_first(e) = p
-        call mark_busy(best, (part_from(p)), part_to(p) - 1, .true.)
-      end if
+      if (is_within((loop_head(part_block(p))), h)) call take_part(p, best)
       p = part_next(p)
     end do
   end subroutine try_to_stay
@@ -1698,7 +1792,9 @@ contains
     logical, intent(in) :: at_begin
     integer :: w
     w = 0
-    if (at_begin) then
+    if (stay_loop(k) < 0) then
+      w = stay_web(k)
+    else if (at_begin) then
       if (stay_host(k) == 0) return
       if (lives_into((stay_host(k)), b)) w = stay_host(k)
     else if (stay_comes_in(k) == 1) then
@@ -1769,6 +1865,11 @@ contains
     integer, intent(in) :: b
     integer :: h, k
     if (stays == 0) return
+    k = stay_in(b)
+    do while (k > 0)
+      web_register(stay_web(k)) = stay_register(k)
+      k = stay_next(k)
+    end do
     h = loop_head(b)
     do while (h > 0)
       k = stay_first(h)
@@ -1784,6 +1885,11 @@ contains
     integer, intent(in) :: b
     integer :: h, k
     if (stays == 0) return
+    k = stay_in(b)
+    do while (k > 0)
+      web_register(stay_web(k)) = -1
+      k = stay_next(k)
+    end do
     h = loop_head(b)
     do while (h > 0)
       k = stay_first(h)
@@ -1800,9 +1906,23 @@ contains
     integer, intent(in) :: b
     logical, intent(in) :: at_begin
     integer, intent(out) :: count
-    integer :: h, k
+    integer :: k
     count = 0
     if (stays == 0) return
+    call list_stays_of_loops(b, at_begin, count)
+    if (.not. at_begin) return
+    k = stay_in(b)                                   ! behind what the loops store
+    do while (k > 0)
+      call add_stay(k, count)
+      k = stay_next(k)
+    end do
+  end subroutine list_stays
+
+  subroutine list_stays_of_loops(b, at_begin, count)
+    integer, intent(in) :: b
+    logical, intent(in) :: at_begin
+    integer, intent(inout) :: count
+    integer :: h, k
     if (at_begin) then
       if (before_count(b) == 0) return
       h = loop_head(before(before_first(b)))
@@ -1828,7 +1948,7 @@ contains
       if (.not. at_begin) return
       h = loop_before(h)
     end do
-  end subroutine list_stays
+  end subroutine list_stays_of_loops
 
   subroutine add_stay(k, count)
     integer, intent(in) :: k

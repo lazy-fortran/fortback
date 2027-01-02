@@ -2,7 +2,7 @@
 module edges
   use values, only: code_of, x_of, y_of, block_of, next_of, before_of, operand, operand_from, block_count, first_of, last_of, &
                     end_kind, end_value, end_type, to_1, to_2, case_first, case_count, case_to, order, order_count, is_reached, &
-                    joined_to, new_block, new_operands, grow, c_phi, e_jump, e_branch, e_switch, replace
+                    joined_to, new_block, take_end, new_operands, grow, c_phi, e_jump, e_branch, e_switch, replace
   implicit none
   private
   public :: is_open, is_entered
@@ -267,13 +267,7 @@ contains
         v = next_of(v)
       end do
     end if
-    end_kind(b) = end_kind(s)
-    end_value(b) = end_value(s)
-    end_type(b) = end_type(s)
-    to_1(b) = to_1(s)
-    to_2(b) = to_2(s)
-    case_first(b) = case_first(s)
-    case_count(b) = case_count(s)
+    call take_end(b, s)
     is_reached(s) = .false.
     joined_to(s) = b
     first_of(s) = 0
