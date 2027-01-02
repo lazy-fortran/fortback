@@ -8,6 +8,6 @@ program write_simpler_values
     'o_greater_equal o_convert', &
     'values code_of type_of x_of y_of z_of a_of n_of is_constant is_short c_bits c_select', &
     'value_facts new_value new_number moved_place type_is_whole type_is_long same_register is_calm has_one_bit '// &
-    'divides_quickly has_inverse covers never_negative is_place is_truth is_comparison opposite holds_for_equal power_for '// &
+    'divides_quickly has_inverse covers never_negative has_result result_of is_place is_truth is_comparison opposite holds_for_equal power_for '// &
     'factor_for inverse_of one_of bits_of unsigned'])
 end program write_simpler_values

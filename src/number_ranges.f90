@@ -7,7 +7,7 @@ module number_ranges
   implicit none
   private
   public :: find_range, find_range_as, find_bits, is_never_negative, has_32_bits
-  public :: endless
+  public :: range_of_type, endless
 
   integer(int64), parameter :: endless = 9223372036854775807_int64
 
