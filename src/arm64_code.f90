@@ -245,6 +245,7 @@ contains
 
   subroutine write_numbers()
     integer :: i
+    if (makes_object .and. numbers > 0) call line('.numbers 8')
     do i = 1, numbers
       call put_label(':', number_label(i))
       call word(iand(number(i), 4294967295_int64))
