@@ -43,6 +43,7 @@ module machine_code
   ! distance to a slot are few
   integer(int64) :: frame                            ! bytes of all this
   integer(int64) :: first_bytes                      ! in front of the slots
+  integer :: settled_value, settled_length           ! the value that went to memory last, and how long the text was then
   integer :: block_labels                            ! label of block b: block_labels + b
   integer, allocatable :: begins_wide(:)             ! 1: the upper halves of the registers are in use where the block begins
   logical :: gives_register                          ! xmm0 for the result
@@ -79,6 +80,7 @@ contains
     if (frame > 0) call with_number(0, 1, 5, rsp, frame)
     call move_kept(137)
     numbers = 0
+    settled_value = 0
     block_labels = labels
     labels = labels + block_count
     call find_goals()
@@ -404,6 +406,14 @@ contains
     end if
   end subroutine make_again
 
+  ! The result of the last operation is still in the register from which it went to memory. Each instruction and each block adds to
+  ! the text, so that its length tells whether this was the last one
+  function is_at_hand(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = v == settled_value .and. a2_text%length == settled_length
+  end function is_at_hand
+
   function fetch(v, spare, table) result(r)          ! the register of v. Without one it comes into the spare one
     integer, intent(in) :: v, spare
     type(name_table), intent(in) :: table
@@ -418,6 +428,8 @@ contains
     r = spare
     if (slot_of(v) == 0) then
       call make_again(v, r, table)
+    else if (is_at_hand(v)) then
+      call copy(r, home(v), class_of(type_of(v)))
     else if (lanes_of(v) > 0) then
       call load_wide_slot(r, slot_of(v), lanes_of(v))
     else
@@ -482,6 +494,9 @@ contains
     if (slot_of(v) == 0) return
     if (lanes_of(v) > 0) call store_wide_slot(home(v), slot_of(v), lanes_of(v))
     if (lanes_of(v) == 0) call store_slot(home(v), slot_of(v))
+    if (lanes_of(v) > 0) return
+    settled_value = v
+    settled_length = a2_text%length
   end subroutine settle
 
   subroutine wrap(type, r)                           ! 8 and 16 bits stand with their sign in 32
@@ -548,7 +563,12 @@ contains
     case (c_bits)
       r = spare_of((x_of(v)))
       if (lanes_of(x_of(v)) > 0) r = xmm0
+      if (type_is_real(type_of(v)) .and. r == xmm0) r = home(v)
       r = fetch((x_of(v)), r, table)
+      if (register_of(v) < 0 .and. type_is_real(type_of(v)) .and. r >= xmm0) then
+        call store_slot(r, (slot_of(v)))
+        return
+      end if
       call copy(home(v), r, class_of(type_of(v)))
     case (c_select)
       call write_choice(v, table)
@@ -1218,7 +1238,7 @@ contains
       return
     end if
     if (code_of(v) == o_add .or. code_of(v) == o_multiply) then
-      if (stands_in_memory(x) .and. .not. stands_in_memory(y)) then       ! the instruction reads its second operand there
+      if (stands_in_memory(x) .and. .not. stands_in_memory(y) .or. is_at_hand(y)) then       ! it reads its second operand there
         x = y
         y = x_of(v)
       end if
@@ -1316,7 +1336,7 @@ contains
     integer, intent(in) :: v
     logical :: answer
     answer = is_in_table(v)
-    if (answer .or. is_made_again(v)) return
+    if (answer .or. is_made_again(v) .or. is_at_hand(v)) return
     if (.not. has_register(v)) answer = slot_of(v) > 0
   end function stands_in_memory
 
@@ -1612,9 +1632,16 @@ contains
   subroutine write_call(v, table)
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
-    integer :: k, r, d
-    do k = x_of(v), x_of(v) + y_of(v) - 1
-      call push_argument((operand(k)), table)
+    integer :: k, r, d, last
+    last = x_of(v) + y_of(v) - 1
+    k = x_of(v)
+    do while (k <= last)
+      if (type_is_real(type_of(operand(k)))) then
+        call push_reals(k, last, table)
+      else
+        call push_argument((operand(k)), table)
+        k = k + 1
+      end if
     end do
     if (code_of(v) == o_call_address) then
       r = fetch((z_of(v)), rcx, table)
@@ -1631,7 +1658,26 @@ contains
     if (slot_of(v) > 0) call store_slot(r8, slot_of(v))
   end subroutine write_call
 
-  subroutine push_argument(v, table)
+  ! Those from operand k on, without the way through another register. k then is the one behind them
+  subroutine push_reals(k, last, table)
+    integer, intent(inout) :: k
+    integer, intent(in) :: last
+    type(name_table), intent(in) :: table
+    integer :: count
+    count = 1
+    do while (k + count <= last)
+      if (.not. type_is_real(type_of(operand(k + count)))) exit
+      count = count + 1
+    end do
+    call with_number(0, 1, 5, rsp, 8_int64*count)
+    do while (count > 0)
+      count = count - 1
+      call with_memory(102, 0, 4054, fetch((operand(k)), xmm0, table), rsp, 8_int64*count)      ! movq
+      k = k + 1
+    end do
+  end subroutine push_reals
+
+  subroutine push_argument(v, table)                 ! a whole number or an address
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
     integer :: r, type
@@ -1649,10 +1695,7 @@ contains
       return
     end if
     r = fetch(v, spare_of(v), table)
-    if (type_is_real(type)) then
-      call copy(rax, r, class_of(type))
-      r = rax
-    else if (type_bytes(type) < 8) then
+    if (type_bytes(type) < 8) then
       call widen(type, rax, r)
       r = rax
     end if

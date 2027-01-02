@@ -44,6 +44,7 @@ operations ── values ── edges ── copies, promotion ⇄ simplify, tem
 | `real_arithmetic.f90` | sums, products, quotients and comparisons of real constants, rounded as the processor does |
 | `processor.f90` | what the processor of the program has, set by the front end, and its registers |
 | `fused.f90` | a product that only sums use becomes one instruction with each of them, with one rounding (FMA), if the processor has it. It stays rounded if one of these sums depends on another, as in `y = a + p`, `rest = (a - y) + p`. `0 + x*y` is always one instruction, because its result is the same |
+| `long_blocks.f90` | in a long block with more real numbers than registers, a number that is needed soon and much later becomes two |
 | `registers.f90` | time in which each value is alive, one place for the values that a phi joins, registers by use for the time they are needed |
 | `code_layout.f90` | where jumps lead and the order of the moves at the end of a block, for every processor |
 | `machine_code.f90` | instructions of x86-64 as bytes |
@@ -108,7 +109,8 @@ A value that is needed behind a call gets a copy for each loop without calls, in
 the loop gives it. So it has a register in the loop. This also holds for a value that a phi joins with such a value.
 
 A real constant needs no register. It stands behind the code of the procedure, where an instruction reads it. An instruction also reads its last
-operand from memory if this value has no register.
+operand from memory if this value has no register. A result that the operation before has just put there is still in a register, and is taken
+from it.
 
 A value without a register can still have one during a loop: one that no value of the loop needs. It is loaded in front of the loop and,
 if the loop changes it, stored on each way out (`stay_in_loops`).

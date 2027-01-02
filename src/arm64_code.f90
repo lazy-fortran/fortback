@@ -71,6 +71,7 @@ module arm64_code
   ! Below t7: the kept registers, the slots, then the variables. So one instruction reaches a slot
   integer(int64) :: frame                            ! bytes of all this
   integer(int64) :: first_bytes                      ! in front of the slots
+  integer :: settled_value, settled_length           ! the value that went to memory last, and how long the text was then
   integer :: block_labels                            ! label of block b: block_labels + b
   integer :: m_base, m_index, m_scale                ! the present place in memory, m_index = -1: none
   integer(int64) :: m_distance
@@ -98,6 +99,7 @@ contains
     call line('stack_to t7')
     if (frame > 0) call add_number(stack_register, stack_register, -frame, 1)
     call move_kept(0)
+    settled_value = 0
     block_labels = labels
     labels = labels + block_count
     call find_goals()
@@ -281,6 +283,14 @@ contains
     call add_number(r, r, more, 1)
   end subroutine write_address
 
+  ! The result of the last operation is still in the register from which it went to memory. Each instruction and each block adds to
+  ! the text, so that its length tells whether this was the last one
+  function is_at_hand(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    answer = v == settled_value .and. a2_text%length == settled_length
+  end function is_at_hand
+
   function fetch(v, spare, table) result(r)          ! the register of v. Without one it comes into the spare one
     integer, intent(in) :: v, spare
     type(name_table), intent(in) :: table
@@ -296,6 +306,9 @@ contains
     end if
     if (slot_of(v) == 0) then
       call make_again(v, r, table)
+    else if (is_at_hand(v)) then
+      if (is_real(v)) call copy_real(r, home(v))
+      if (.not. is_real(v)) call copy(r, home(v), 1)
     else if (lanes_of(v) > 0) then
       call move_wide_slot(1, r, slot_of(v))
     else
@@ -342,6 +355,9 @@ contains
     if (register_of(v) >= 0 .or. slot_of(v) == 0) return
     if (lanes_of(v) > 0) call move_wide_slot(0, home(v), slot_of(v))
     if (lanes_of(v) == 0) call move_slot(0, is_real(v), home(v), slot_of(v))
+    if (lanes_of(v) > 0) return
+    settled_value = v
+    settled_length = a2_text%length
   end subroutine settle
 
   subroutine wrap(type, r)                           ! 8 and 16 bits stand with their sign in 32
@@ -399,6 +415,10 @@ contains
     case (o_convert)
       call write_convert(v, table)
     case (c_bits)
+      if (register_of(v) < 0 .and. is_real(v) .and. is_real(x_of(v))) then
+        call move_slot(0, .true., fetch((x_of(v)), 0, table), slot_of(v))
+        return
+      end if
       call write_bits(v, table)
     case (c_select)
       call write_choice(v, table)
@@ -718,8 +738,10 @@ contains
     integer, intent(in) :: v
     type(name_table), intent(in) :: table
     integer :: x, d, wide
-    x = fetch((x_of(v)), 0, table)
     d = home(v)
+    x = 0
+    if (is_real(v) .and. is_real(x_of(v))) x = d
+    x = fetch((x_of(v)), x, table)
     wide = wide_type(type_of(v))
     if (is_real(v) .and. (is_real(x_of(v)) .or. lanes_of(x_of(v)) > 0)) then
       call copy_real(d, x)
