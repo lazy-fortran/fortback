@@ -60,7 +60,7 @@ contains
       do while (v > 0 .and. has_more == 0)
         code = code_of(v)
         if (has_effect(code) .and. code /= o_store) then
-          if (code /= o_call .or. n_of(v) == 0) has_more = 1
+          if (code /= o_call .or. n_of(v) <= 0) has_more = 1
         end if
         v = next_of(v)
       end do

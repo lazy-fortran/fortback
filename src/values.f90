@@ -44,7 +44,8 @@ module values
   ! c_bits: the same bits as another type of this size
   ! c_given: parameter a of a procedure that has its numbers in registers, only as the first values of the first block
 
-  integer(int64), parameter :: m_mark = 1, m_complete_mark = 2, m_take = 3, m_release = 4      ! n of a call, otherwise 0
+  integer(int64), parameter :: m_mark = 1, m_complete_mark = 2, m_take = 3, m_release = 4      ! n of a call, otherwise 0. With
+  ! the other sign it changes the record of the thread in the sight of this procedure, and nothing else
   integer(int64), parameter :: is_rounded = 4        ! a product in parentheses: a sum does not take it in
   integer(int64), parameter :: is_fused = 2          ! a product and its sum: they must get one rounding
   integer(int64), parameter :: m_pure = 5            ! its result depends only on its operands
@@ -82,6 +83,7 @@ module values
   logical :: wide_used                               ! there are values with lanes
   logical :: rare_used                               ! and c_rare
   logical :: has_late_calls = .false., is_expanding = .false.          ! of functions whose operations follow later
+  integer(int64) :: expanded = 0                     ! m_take and the like: what the call does that they replace now
   integer :: cut_kind, cut_value, cut_to_1, cut_to_2           ! the end of the block that expand_calls has opened
   integer, allocatable :: block_of(:), next_of(:), before_of(:)        ! 0: in no block
   integer, allocatable :: same_as(:)                 ! the value that has taken the place of this one, or 0
@@ -700,6 +702,9 @@ contains
       if (code == o_mark) n_of(v) = m_mark
       if (code == o_mark .and. n == 1) n_of(v) = m_complete_mark
       if (code == o_release) n_of(v) = m_release
+      if (knows_procedures) then
+        if (procedure_at(list%op(i)%a) > 0) has_late_calls = .true.
+      end if
       a_of(v) = list%op(i)%a
       if (code /= o_release) call push(v)
     case (o_copy_memory)
@@ -782,6 +787,10 @@ contains
     v = add_value(code, list%op(i)%type, x, count, 0_int64)
     z_of(v) = address
     a_of(v) = list%op(i)%a
+    if (is_expanding) n_of(v) = -expanded            ! the longer way of taking or releasing. Others get the address of a variable
+    do k = x, x + count - 1
+      if (code_of(operand(k)) == o_local .and. is_expanding) n_of(v) = 0
+    end do
     if (list%op(i - 1)%code == o_pure) n_of(v) = m_pure
     if (list%op(i)%type /= t_none) call push(v)
   end subroutine read_call
@@ -1302,7 +1311,9 @@ contains
     end if
     short = always_length
     if (fitness(name) == f_straight) short = straight_length
-    if (length > short .and. wide_form(name, f_always) == 0) then
+    if (expanded > 0) then                           ! a longer way within stays a call
+      if (level > 0 .and. length > short) return
+    else if (length > short .and. wide_form(name, f_always) == 0) then
       do k = 1, nested
         if (nest_code(k) == o_loop) answer = .true.
       end do
@@ -1403,7 +1414,8 @@ contains
     result_place = old_result
   end subroutine read_inside
 
-  ! The operations of the functions that read_call has left as calls. Until now equal calls could become one, and move out of loops
+  ! The operations of the functions that read_call has left as calls. Until now equal calls could become one, and move out of loops.
+  ! Also those that take and release memory for the values of a statement: while they are calls, temporaries.f90 knows them
   subroutine expand_calls(list)
     type(code_list), intent(in) :: list
     integer :: v, k, last, name, count, place, old_order
@@ -1412,15 +1424,20 @@ contains
     last = values_count
     do v = 1, last
       if (block_of(v) == 0 .or. code_of(v) /= o_call) cycle
-      if (n_of(v) /= m_pure) cycle
+      if (n_of(v) <= 0) cycle
       name = a_of(v)
-      if (wide_form(name, f_always) == 0) cycle
+      if (n_of(v) == m_pure .and. wide_form(name, f_always) == 0) cycle
+      expanded = n_of(v)
+      if (n_of(v) == m_pure) expanded = 0
       count = y_of(v)
       depth = 0
       do k = 1, count
         call push(final_value(operand(x_of(v) + k - 1)))
       end do
-      if (.not. is_inlined(list, name, count)) cycle
+      if (.not. is_inlined(list, name, count)) then
+        if (n_of(v) /= m_pure) n_of(v) = -n_of(v)
+        cycle
+      end if
       place = order_count
       do while (place > 0)
         if (order(place) == block_of(v)) exit
@@ -1430,11 +1447,14 @@ contains
       old_order = order_count
       call open_at(v)
       call read_inside(list, name, (type_of(v)), count)
-      k = pop()
-      call pass_uses(v, k)
+      if (type_of(v) /= t_none) then
+        k = pop()
+        call pass_uses(v, k)
+      end if
       call close_at(v, place, old_order)
     end do
     is_expanding = .false.
+    expanded = 0
     if (has_waiting) call settle_facts()
   end subroutine expand_calls
 
