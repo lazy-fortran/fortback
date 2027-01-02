@@ -685,15 +685,15 @@ contains
       end if
       v = next_of(v)
     end do
+    if (now == 0) then
+      now = new_phi(some, prepare, type, count)
+      call close_phi(now, behind, left)
+    end if
     v = first_of(h)
     do while (v > 0)
       if (is_ramp(v, h)) wide(v) = ramp(lanes_value(some, c_splat, (lane(v)), scalar(v, some, h), 0), v, some)
       v = next_of(v)
     end do
-    if (now == 0) then
-      now = new_phi(some, prepare, type, count)
-      call close_phi(now, behind, left)
-    end if
     call make_masks(some, now)
     call write_round(some, h)
     end_kind(some) = e_jump
