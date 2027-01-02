@@ -946,6 +946,11 @@ contains
     end if
     if (y_of(v) > 0) call add_number(stack_register, stack_register, 8_int64*y_of(v), 1)
     if (type_of(v) == t_none) return
+    if (type_is_real(type_of(v))) then
+      if (register_of(v) >= 0) call copy_real(x_of_register(register_of(v)), 0)
+      if (slot_of(v) > 0) call move_slot(0, .true., 0, slot_of(v))
+      return
+    end if
     if (register_of(v) >= 0) call move_place(register_of(v), 8, class_of(type_of(v)))
     if (slot_of(v) > 0) call move_slot(0, .false., result_register, slot_of(v))
   end subroutine write_call
@@ -1118,10 +1123,8 @@ contains
     case (e_return)
       if (v > 0) then
         r = fetch(v, 0, table)
-        if (end_type(b) == t_f32) then
-          call two_reals(i_bits_from_32, 0, result_register, r)
-        else if (type_is_real(end_type(b))) then
-          call two_reals(i_bits_from_64, 0, result_register, r)
+        if (type_is_real(end_type(b))) then
+          call copy_real(0, r)
         else
           call widen((end_type(b)), result_register, r)
         end if

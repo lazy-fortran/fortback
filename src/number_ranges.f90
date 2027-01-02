@@ -2,8 +2,8 @@
 module number_ranges
   use, intrinsic :: iso_fortran_env, only: int64
   use ir, only: type_bytes, type_is_real, type_is_signed, t_u32, t_u64, o_constant, o_add, o_subtract, o_multiply, o_divide, &
-                o_and, o_or, o_xor, o_shift_left, o_shift_right, o_equal, o_greater_equal, o_convert
-  use values, only: code_of, type_of, x_of, y_of, a_of, n_of, c_select
+                o_and, o_or, o_xor, o_shift_left, o_shift_right, o_equal, o_greater_equal, o_less, o_greater, o_convert
+  use values, only: code_of, type_of, x_of, y_of, z_of, a_of, n_of, c_select
   implicit none
   private
   public :: find_range, find_range_as, find_bits, is_never_negative, has_32_bits
@@ -37,6 +37,9 @@ contains
       call find_range_as((y_of(v)), (type_of(v)), depth - 1, c, d)
       low = min(a, c)
       high = max(b, d)
+      if (x_of(z_of(v)) /= x_of(v) .or. y_of(z_of(v)) /= y_of(v) .or. a_of(z_of(v)) /= type_of(v)) return
+      if (code_of(z_of(v)) == o_less) high = min(b, d)                  ! the smaller one of the two
+      if (code_of(z_of(v)) == o_greater) low = max(a, c)
       return
     end if
     if (code_of(v) == o_convert) then

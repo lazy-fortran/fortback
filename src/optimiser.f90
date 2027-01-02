@@ -119,7 +119,7 @@ contains
     call assign_registers()
     call keep_loops_together()
     if (is_arm64) call write_arm64_code(table)
-    if (.not. is_arm64) call write_machine_code(table, has_registers)
+    if (.not. is_arm64) call write_machine_code(table)
   end subroutine write_procedure
 
   subroutine make_values_stable(is_changed)

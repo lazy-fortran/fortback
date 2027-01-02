@@ -47,18 +47,15 @@ module machine_code
   integer :: settled_value, settled_length           ! the value that went to memory last, and how long the text was then
   integer :: block_labels                            ! label of block b: block_labels + b
   integer, allocatable :: begins_wide(:)             ! 1: the upper halves of the registers are in use where the block begins
-  logical :: gives_register                          ! xmm0 for the result
   integer :: numbers                                 ! real constants that stand behind the procedure
   integer(int64), allocatable :: number_of(:)
   integer, allocatable :: number_bytes_of(:), number_label(:)
 
 contains
 
-  subroutine write_machine_code(table, has_registers)          ! for its parameters and its result, see take_from_registers
+  subroutine write_machine_code(table)
     type(name_table), intent(in) :: table
-    logical, intent(in) :: has_registers
     integer :: i, b, v, last
-    gives_register = has_registers
     first_bytes = 0
     do i = 1, kept_count
       if (is_used(kept(i))) first_bytes = first_bytes + 8
@@ -1689,9 +1686,11 @@ contains
     end if
     if (y_of(v) > 0) call with_number(0, 1, 0, rsp, 8_int64*y_of(v))
     if (type_of(v) == t_none) return
+    r = r8
+    if (type_is_real(type_of(v))) r = xmm0
     d = register_of(v)
-    if (d >= 0) call copy(d, r8, class_of(type_of(v)))
-    if (slot_of(v) > 0) call store_slot(r8, slot_of(v))
+    if (d >= 0) call copy(d, r, class_of(type_of(v)))
+    if (slot_of(v) > 0) call store_slot(r, slot_of(v))
   end subroutine write_call
 
   ! Those from operand k on, without the way through another register. k then is the one behind them
@@ -1944,10 +1943,8 @@ contains
     case (e_return)
       if (v > 0) then
         r = fetch(v, spare_of(v), table)
-        if (gives_register) then
+        if (type_is_real(end_type(b))) then
           call copy(xmm0, r, class_of(end_type(b)))
-        else if (type_is_real(end_type(b))) then
-          call copy(r8, r, class_of(end_type(b)))
         else
           call widen((end_type(b)), r8, r)
         end if

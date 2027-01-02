@@ -10,7 +10,8 @@ module registers
                 o_load, o_store, o_add, o_subtract, o_multiply, o_divide, o_and, o_or, o_xor, o_fence, o_call, o_call_address, &
                 o_copy_memory, o_clear_memory, o_equal, o_not_equal, o_greater_equal, o_address, o_procedure_address
   use values, only: values_count, code_of, type_of, x_of, y_of, z_of, index_of, scale_of, n_of, a_of, block_of, next_of, &
-                    operand, final_value, make_value, link_first, link_last, operand_from, block_count, first_of, end_kind, &
+                    operand, final_value, make_value, link_first, link_last, link_before, operand_from, block_count, first_of, &
+                    end_kind, &
                     end_value, to_1, order, order_count, grow, grow_long, lanes_of, wide_used, has_list, is_constant, is_short, &
                     is_commutative, returns_twice, c_phi, c_bits, c_select, c_rare, c_quiet, c_fused, c_numbers, c_splat, &
                     c_wide_call, c_add_subtract, c_pair, c_lane, c_reduce, e_branch, replace
@@ -68,6 +69,8 @@ module registers
 
   integer :: calls, quiet_loops
   integer, allocatable :: calls_at(:), calls_until(:)          ! calls in front of each value, and in front of its last use
+  integer, allocatable :: shared(:)                  ! 1: this web has its register together with a copy
+  integer, allocatable :: early(:)                   ! uses of each value with no call since its definition
   integer, allocatable :: meets(:)                   ! 1: this value, or one that phis join with it, is needed behind a call
   integer, allocatable :: block_calls(:), loop_calls(:), loop_first_calls(:)  ! first: in front of it
   integer, allocatable :: quiet_loop(:), loud(:)
@@ -1119,6 +1122,53 @@ contains
     end do
   end subroutine move_others
 
+  ! A value and its copy never differ, so they can have the same register at the same time
+  subroutine share_registers()
+    integer :: i, v
+    call grow(shared, values_count + 1)
+    do i = 1, values_count
+      shared(i) = 0
+    end do
+    do i = 1, order_count
+      v = first_of(order(i))
+      do while (v > 0)
+        if (code_of(v) == c_bits .and. lanes_of(v) == 0) call share_register(v, (x_of(v)))
+        v = next_of(v)
+      end do
+    end do
+  end subroutine share_registers
+
+  subroutine share_register(w, v)                    ! w: a copy of v. v moves to the register of w
+    integer, intent(in) :: w, v
+    integer :: p, q, r, all
+    logical :: is_common
+    if (type_of(v) /= type_of(w) .or. .not. needs_place(v)) return
+    if (web_of(v) /= v .or. register_of(v) < 0 .or. lanes_of(v) > 0) return
+    all = web_of(w)
+    r = web_register(all)
+    if (r < 0 .or. r == web_register(v) .or. all == v .or. shared(v) == 1) return
+    if (.not. is_allowed(v, r, (meets_call(v)), (meets_copy(v)), (meets_spare(v)))) return
+    p = part_first(v)
+    do while (p > 0)
+      if (part_of(p) /= v) return
+      q = part_first(all)
+      do while (q > 0)
+        if (part_of(q) /= w .and. part_block(q) == part_block(p)) return
+        q = part_next(q)
+      end do
+      p = part_next(p)
+    end do
+    call leave(all)
+    is_common = is_free(v, r)
+    if (is_common) then
+      call leave(v)
+      call take(v, r)
+      shared(v) = 1                                  ! to leave it would free places of the other
+      shared(all) = 1
+    end if
+    call take(all, r)
+  end subroutine share_register
+
   function is_in_real_register(v) result(answer)
     integer, intent(in) :: v
     logical :: answer
@@ -1440,6 +1490,7 @@ contains
       call choose_register((ranked(i)))
     end do
     call move_others()
+    call share_registers()
     call choose_slots()
     call stay_in_loops()
     call stay_in_blocks()
@@ -1982,10 +2033,12 @@ contains
   subroutine split_at_loops()
     integer :: i, b, v, k, h
     logical :: crosses                               ! a call
-    call count_calls()
+    call split_at_calls()
     if (calls == 0) return
+    call count_calls()
     call find_quiet_loops()
     if (quiet_loops == 0) return
+    call grow(early, values_count + 1)
     call find_last_uses()
     call find_meeting()
     call grow(copies, values_count + 1)
@@ -2020,6 +2073,67 @@ contains
       end_value(b) = near_copy((end_value(b)), (quiet_loop(b)), .false.)
     end do
   end subroutine split_at_loops
+
+  ! A value that is needed before a call and behind it gets a copy for the uses behind it. So only the copy stands in memory, which its
+  ! definition stores, and the uses before the call find a register. What the procedure got stands in memory already
+  subroutine split_at_calls()
+    integer :: i, b, v, w, k, now
+    call count_calls()
+    if (calls == 0) return
+    call grow(early, values_count + 1)
+    do i = 1, values_count
+      early(i) = 0
+    end do
+    call find_last_uses()
+    call grow(copies, values_count + 1)
+    values_before = values_count
+    do v = 1, values_before
+      copies(v) = 0
+      if (early(v) == 0 .or. calls_until(v) == calls_at(v)) cycle
+      if (block_of(v) == 0 .or. code_of(v) == c_phi .or. type_of(v) == t_none .or. lanes_of(v) > 0) cycle
+      if (is_made_again(v) .or. is_parameter(v)) cycle
+      if (code_of(v) == o_constant .or. code_of(v) == o_address .or. code_of(v) == o_procedure_address) cycle
+      w = make_value(c_bits, (type_of(v)), v, 0, 0_int64)
+      a_of(w) = type_of(v)
+      copies(v) = w
+      if (next_of(v) > 0) then
+        call link_before(w, (next_of(v)))
+      else
+        call link_last((block_of(v)), w)
+      end if
+    end do
+    if (values_count == values_before) return
+    do i = 1, order_count
+      b = order(i)
+      v = first_of(b)
+      do while (v > 0)
+        if (v <= values_before) then                 ! not a copy
+          if (code_of(v) == c_phi) then
+            do k = x_of(v), x_of(v) + y_of(v) - 1
+              operand(k) = late_copy((operand(k)), (operand_from(k)), (block_calls(operand_from(k))))
+            end do
+          else
+            now = calls_at(v)
+            if (is_call(v)) now = now - 1
+            do k = 1, places_in(v)
+              call put_operand(v, k, late_copy((operand_at(v, k)), b, now))
+            end do
+          end if
+        end if
+        v = next_of(v)
+      end do
+      end_value(b) = late_copy((end_value(b)), b, (block_calls(b)))
+    end do
+  end subroutine split_at_calls
+
+  function late_copy(v, b, now) result(w)            ! v itself for a use with no call since its definition
+    integer, intent(in) :: v, b, now
+    integer :: w
+    w = v
+    if (v == 0) return
+    if (copies(v) == 0) return
+    if (calls_before(v, b, now) > calls_at(v)) w = copies(v)
+  end function late_copy
 
   subroutine count_calls()                           ! calls_at: up to the place of each value
     integer :: i, b, v, h
@@ -2197,21 +2311,29 @@ contains
     end do
   end subroutine note_uses_of
 
-  subroutine note_last(v, b, now)                    ! a use in a loop counts until the end of the loop
+  subroutine note_last(v, b, now)
     integer, intent(in) :: v, b, now
-    integer :: h, own
+    integer :: last
     if (v == 0) return
-    calls_until(v) = max(calls_until(v), now)
+    last = calls_before(v, b, now)
+    if (last == calls_at(v)) early(v) = early(v) + 1
+    calls_until(v) = max(calls_until(v), last)
+  end subroutine note_last
+
+  function calls_before(v, b, now) result(last)      ! up to a use of v in block b. One in a loop counts until the end of the loop
+    integer, intent(in) :: v, b, now
+    integer :: last, h, own
+    last = now
     own = 0
     if (block_of(v) > 0) own = loop_head(block_of(v))
     if (loop_head(b) == own) return
     h = loop_head(b)
     do while (h > 0)
       if (is_within(own, h)) return
-      calls_until(v) = max(calls_until(v), loop_calls(h))
+      last = max(last, loop_calls(h))
       h = loop_before(h)
     end do
-  end subroutine note_last
+  end function calls_before
 
   ! Of v for a use in the quiet loop h, 0: in none. v itself if nothing is won. crosses: its place is needed behind a call
   function near_copy(v, h, crosses) result(w)
