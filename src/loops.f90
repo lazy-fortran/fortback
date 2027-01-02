@@ -671,7 +671,10 @@ contains
         end if
         is_load = code_of(v) == o_load
         stays = .not. is_early .and. is_load
-        if (.not. is_early .and. lanes_of(v) > 0) stays = is_load .or. type_bytes(type_of(v))*lanes_of(v) > 16
+        if (.not. is_early .and. lanes_of(v) > 0) then
+          stays = is_load .or. type_bytes(type_of(v))*lanes_of(v) > 16
+          if (.not. (has_avx2 .or. is_arm64)) stays = .true.         ! behind the question for the processor
+        end if
         if (.not. stays) stays = .not. (is_load .or. is_worth_it(v) .or. is_pure_call(v) .or. is_part_of_question(v))
         if (.not. stays) then
           target = 0
