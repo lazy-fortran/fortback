@@ -14,6 +14,7 @@ module machine_code
                     case_to, order, order_count, frame_bytes, class_of, lanes_of, wide_name, c_splat, c_reduce, c_wide, c_quiet, &
                     c_fused, c_wide_call, c_second, c_pair, c_lane, c_swap, c_numbers, c_rare, c_given, is_commutative, &
                     wide_used, is_constant, is_short, grow, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return
+  use value_facts, only: is_truth_of_choice
   use code_layout, only: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, has_register, &
                          place_or_none, stands_in_slot, list_moves, next_move, drop_move, move_to, move_from, move_value, &
                          move_class, way_none, way_ring, way_made, are_dense
@@ -1418,14 +1419,19 @@ contains
     integer :: condition, d
     call write_flags(v, condition, table)
     d = home(v)
-    call byte(15)                                    ! setcc al
-    call byte(144 + condition)
-    call byte(192)
-    call end_line()
+    call set_from_condition(condition)
     if (type_is_real((a_of(v))) .and. code_of(v) == o_equal) call line('0f 9b c1 20 c8')           ! setnp cl. and al, cl
     if (type_is_real((a_of(v))) .and. code_of(v) == o_not_equal) call line('0f 9a c1 08 c8')       ! setp cl. or al, cl
     call two(0, 0, 4022, d, rax)
   end subroutine write_comparison
+
+  subroutine set_from_condition(condition)           ! setcc al
+    integer, intent(in) :: condition
+    call byte(15)
+    call byte(144 + condition)
+    call byte(192)
+    call end_line()
+  end subroutine set_from_condition
 
   subroutine write_choice(v, table)                  ! nothing behind the comparison changes its flags
     integer, intent(in) :: v
@@ -1443,7 +1449,11 @@ contains
     d = home(v)
     x = x_of(v)
     y = y_of(v)
-    if (place_or_none(x) == d) then
+    if (is_truth_of_choice(v)) then
+      if (n_of(x) == 0) condition = ieor(condition, 1)
+      call set_from_condition(condition)
+      call two(0, 0, 4022, d, rax)
+    else if (place_or_none(x) == d) then
       call fetch_quietly(y, rcx, z, table)
       call two(0, wide, 3904 + ieor(condition, 1), d, z)
     else

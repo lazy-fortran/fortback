@@ -15,6 +15,7 @@ module arm64_code
                     frame_bytes, class_of, is_constant, grow, grow_long, values_count, &
                     c_fused, c_phi, c_bits, c_select, e_jump, e_branch, e_switch, e_return, &
                     lanes_of, c_splat, c_reduce, c_quiet, c_pair, c_lane, c_swap, c_wide_call, c_second, c_rare, c_by_lane
+  use value_facts, only: is_truth_of_choice
   use code_layout, only: goal, find_goals, end_of_loop, following, needs_frame, known_zeros, power_of, list_moves, next_move, &
                         drop_move, &
                          move_to, move_from, move_value, move_class, way_none, way_ring, way_made, are_dense
@@ -814,6 +815,11 @@ contains
     else
       call compare_number(0, fetch(z, 0, table), 0_int64)
       condition = if_not_equal
+    end if
+    if (is_truth_of_choice(v)) then
+      if (n_of(x_of(v)) == 0) condition = ieor(condition, 1)
+      call set_from_condition(home(v), condition)
+      return
     end if
     x = fetch((x_of(v)), 0, table)
     y = fetch((y_of(v)), 1, table)

@@ -2,7 +2,7 @@
 ! same bytes. Rounded once to the nearest number, an even last digit if two are as near. Zeros and normal numbers only
 module real_arithmetic
   use, intrinsic :: iso_fortran_env, only: int64
-  use ir, only: t_f32, t_f64, o_add, o_subtract, o_multiply, o_divide
+  use ir, only: t_f32, t_f64, o_add, o_subtract, o_multiply, o_divide, o_smaller, o_larger
   implicit none
   private
   public :: calculate_real, compare_reals, real_as_double, inverse_power_of_2
@@ -230,6 +230,7 @@ contains
     integer(int64), intent(out) :: r
     logical, intent(out) :: is_known
     integer(int64) :: a, b
+    integer :: way
     r = 0
     a = x
     b = y
@@ -252,6 +253,11 @@ contains
       call multiply(a, b, r, is_known)
     case (o_divide)
       call divide(a, b, r, is_known)
+    case (o_smaller, o_larger)
+      call compare_reals(type, x, y, way, is_known)
+      r = y
+      if (code == o_smaller .and. way < 0 .or. code == o_larger .and. way > 0) r = x
+      return
     case default
       is_known = .false.
     end select

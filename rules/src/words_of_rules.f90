@@ -7,7 +7,7 @@ module words_of_rules
   public :: compare, opposite, if_equal, convert, bits_as, choose, moved_place
   public :: log2, factor_for, inverse, one, bits, unsigned
   public :: whole, long, is_real, is_signed, bytes, same_register, calm, short, has_one_bit, divides_quickly, has_inverse, covers, &
-            never_negative, constant, is_place, truth
+            never_negative, constant, is_place, truth, has_result, result_of
 
 contains
 
@@ -56,6 +56,12 @@ contains
     type(term) :: t
     t = calculate_by('holds_for_equal', [r])
   end function if_equal
+
+  function result_of(r, x, a, type) result(t)        ! of the comparison r
+    type(term), intent(in) :: r, x, a, type
+    type(term) :: t
+    t = calculate_by('result_of', [r, x, a, type])
+  end function result_of
 
   function log2(a) result(t)                         ! the smallest p with a <= 2**p
     type(term), intent(in) :: a
@@ -172,6 +178,12 @@ contains
     type(term) :: t
     t = fact('never_negative', [x, type])
   end function never_negative
+
+  function has_result(r, x, a, type) result(t)       ! all numbers that x can be compare the same way
+    type(term), intent(in) :: r, x, a, type
+    type(term) :: t
+    t = fact('has_result', [r, x, a, type])
+  end function has_result
 
   function constant(x) result(t)
     type(term), intent(in) :: x

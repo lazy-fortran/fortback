@@ -7,6 +7,7 @@ module value_facts
                 o_smaller, o_larger
   use values, only: code_of, type_of, x_of, y_of, z_of, n_of, a_of, make_value, link_before, is_constant, is_short, &
                     lanes_of, final_value, c_select
+  use number_ranges, only: find_range, find_range_as, range_of_type, endless
   use processor, only: inverts_divisors
   use real_arithmetic, only: calculate_real, inverse_power_of_2
   implicit none
@@ -14,7 +15,8 @@ module value_facts
   public :: new_value, new_number, moved_place, new_choice, make_choice
   public :: type_is_whole, type_is_long, same_register, unsigned, bits_of, one_of
   public :: is_calm, canonical, has_one_bit, power_for, divides_quickly, factor_for, has_inverse, inverse_of
-  public :: is_comparison, opposite, mirrored, holds_for_equal, is_truth, is_truth_within, never_negative, covers, is_place
+  public :: is_comparison, opposite, mirrored, holds_for_equal, is_truth, is_truth_within, never_negative, &
+            covers, is_place, has_result, result_of, is_truth_of_choice
 
   integer(int64), parameter :: calm = 1099511627776_int64        ! products and sums of smaller numbers stay in 64 bits
   integer(int64), parameter :: farthest = 1073741824_int64       ! distance in an address
@@ -287,77 +289,81 @@ contains
     if (answer) answer = is_truth_within(v, 2)
   end function is_truth
 
-  ! So many of the lowest binary digits can differ from 0
-  recursive function digits_of(v, depth) result(count)
-    integer, intent(in) :: v, depth
-    integer :: count, all_digits, x, y
-    integer(int64) :: n
-    all_digits = 32
-    if (type_bytes(type_of(v)) == 8) all_digits = 64
-    count = all_digits
-    if (type_is_real(type_of(v)) .or. depth == 0) return
-    select case (code_of(v))
-    case (o_constant)
-      n = n_of(v)
-      if (n < 0) return
-      count = 0
-      do while (n > 0)
-        n = n/2
-        count = count + 1
-      end do
-    case (o_and)
-      x = digits_of(x_of(v), depth - 1)
-      y = digits_of(y_of(v), depth - 1)
-      count = min(x, y)
-    case (o_or, o_xor)
-      x = digits_of(x_of(v), depth - 1)
-      y = digits_of(y_of(v), depth - 1)
-      count = max(x, y)
-    case (o_add)
-      x = digits_of(x_of(v), depth - 1)
-      y = digits_of(y_of(v), depth - 1)
-      count = min(max(x, y) + 1, all_digits)
-    case (o_multiply)
-      x = digits_of(x_of(v), depth - 1)
-      y = digits_of(y_of(v), depth - 1)
-      count = min(x + y, all_digits)
-    case (o_shift_right)
-      if (.not. is_constant(y_of(v))) return
-      if (n_of(y_of(v)) < 0 .or. n_of(y_of(v)) >= all_digits .or. type_bytes(type_of(v)) < 4) return
-      x = digits_of(x_of(v), depth - 1)
-      if (type_is_signed(type_of(v)) .and. x == all_digits) return
-      count = max(x - int(n_of(y_of(v))), 0)
-    case (o_load)
-      if (type_of(v) == t_u8) count = 8
-      if (type_of(v) == t_u16) count = 16
-    case (o_convert)
-      if (type_is_real(a_of(v)) .or. type_bytes(type_of(v)) < 4) return
-      x = digits_of(x_of(v), depth - 1)
-      if (type_is_signed(a_of(v)) .and. x >= 8*type_bytes(a_of(v))) return
-      if (type_bytes(a_of(v)) < 4) return
-      count = min(x, all_digits)
+  ! The result of a comparison of x with n, if all numbers that x can be have the same one, otherwise -1. An end of a range that is
+  ! endless says nothing
+  function result_of(code, x, n, type) result(answer)
+    integer, intent(in) :: code, x, type
+    integer(int64), intent(in) :: n
+    integer(int64) :: answer
+    integer(int64) :: low, high
+    logical :: is_below, is_above, is_within, is_outside
+    answer = -1
+    if (type_is_real(type)) return
+    call range_of_type(type, low, high)
+    if (n < low .or. n > high) return                ! a constant can have more bits than its type
+    call find_range_as(x, type, 4, low, high)
+    is_below = high < n                              ! x < n for all
+    is_above = low > n
+    is_within = high <= n .and. high /= endless      ! x <= n
+    is_outside = low >= n .and. low /= -endless      ! x >= n
+    select case (code)
+    case (o_less)
+      if (is_below) answer = 1
+      if (is_outside) answer = 0
+    case (o_less_equal)
+      if (is_within) answer = 1
+      if (is_above) answer = 0
+    case (o_greater)
+      if (is_above) answer = 1
+      if (is_within) answer = 0
+    case (o_greater_equal)
+      if (is_outside) answer = 1
+      if (is_below) answer = 0
+    case default
+      if (is_below .or. is_above) answer = 0
+      if (is_within .and. is_outside) answer = 1
+      if (code == o_not_equal .and. answer >= 0) answer = 1 - answer
     end select
-    if (is_comparison(code_of(v))) count = 1
-  end function digits_of
+  end function result_of
+
+  function has_result(code, x, n, type) result(answer)
+    integer, intent(in) :: code, x, type
+    integer(int64), intent(in) :: n
+    logical :: answer
+    answer = result_of(code, x, n, type) >= 0
+  end function has_result
+
+  function is_truth_of_choice(v) result(answer)      ! 1 or 0, whichever a condition chooses
+    integer, intent(in) :: v
+    logical :: answer
+    answer = .false.
+    if (type_is_real(type_of(v)) .or. .not. is_constant(x_of(v)) .or. .not. is_constant(y_of(v))) return
+    answer = min(n_of(x_of(v)), n_of(y_of(v))) == 0 .and. max(n_of(x_of(v)), n_of(y_of(v))) == 1
+  end function is_truth_of_choice
 
   function never_negative(x, type) result(answer)    ! as a number of this type
     integer, intent(in) :: x, type
     logical :: answer
+    integer(int64) :: low, high
     answer = .not. type_is_signed(type)
-    if (.not. answer) answer = digits_of(x, 4) < 8*type_bytes(type)
+    if (answer) return
+    call find_range_as(x, type, 4, low, high)
+    answer = low >= 0
   end function never_negative
 
   function covers(mask, x) result(answer)            ! x has no other bits than the mask
     integer(int64), intent(in) :: mask
     integer, intent(in) :: x
     logical :: answer
-    integer(int64) :: all
-    integer :: digits
+    integer(int64) :: low, high, all
     answer = mask == -1
     if (answer) return
-    digits = digits_of(x, 4)
-    if (digits > 62) return
-    all = ishft(1_int64, digits) - 1
+    call find_range(x, 4, low, high)
+    if (low < 0 .or. high >= 4611686018427387904_int64) return
+    all = 0
+    do while (all < high)
+      all = 2*all + 1
+    end do
     answer = iand(mask, all) == all
   end function covers
 

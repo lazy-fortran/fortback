@@ -80,7 +80,8 @@ contains
             compare(r, x, x, from) .to. if_equal(r) .when. whole(from), &
             (compare(r, x, y, old) /= 0) .to. compare(r, x, y, old) .when. whole(from), &
             (compare(r, x, y, old) == 0) .to. compare(opposite(r), x, y, old) .when. whole(from) .and. whole(old), &
-            compare(r, convert(x, int32), a, int64) .to. compare(r, x, a, int32) .when. short(a)]
+            compare(r, convert(x, int32), a, int64) .to. compare(r, x, a, int32) .when. short(a), &
+            compare(r, x, a, from) .to. result_of(r, x, a, from) .when. has_result(r, x, a, from)]
     ! Choices. Lanes know .and. and .or. of truths
     rules = [rules, &
             choose(x, x, z) .to. x, &
