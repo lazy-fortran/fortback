@@ -1075,7 +1075,7 @@ contains
         call copy(d, rax, 1 + wide)
       end if
       if (code == o_shift_left) call wrap(type, d)
-    case default
+    case (o_add, o_subtract, o_multiply, o_and, o_or, o_xor)
       x = fetch((x_of(v)), rax, table)
       if (has_number) then
         call with_constant(code, wide, d, x, n)
@@ -1096,6 +1096,8 @@ contains
         end if
       end if
       if (code == o_add .or. code == o_subtract .or. code == o_multiply) call wrap(type, d)
+    case default
+      stop 1                                         ! no instruction for this operation
     end select
   end subroutine write_whole
 

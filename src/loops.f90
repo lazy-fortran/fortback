@@ -12,11 +12,12 @@ module loops
                     c_wide_call, wide_form, f_always, replace, final_value
   use operands, only: places_in, operand_at, put_operand
   use values, only: s_nothing, s_own, is_reached, fact_of, fact_object, fact_outside, fact_scope, scope_start, final_block, &
-                    fact_base, fact_bytes, final_value
+                    fact_base, fact_bytes, final_value, variable_offset, variable_bytes, scale_of
   use processor, only: has_avx2, is_arm64, inverts_divisors
   use memory, only: is_named, state_block, is_call
   use simplify, only: state_of
-  use fixed_data, only: is_fixed
+  use fixed_data, only: is_fixed, fixed_bytes
+  use number_ranges, only: find_range, endless
   use edges, only: sequence, reached_count, before_first, before_count, before, loop_head, loop_before, dominates, successors, &
                    replace_successor, find_blocks_before, find_dominators, find_loops
   implicit none
@@ -787,6 +788,81 @@ contains
     end do
   end function is_in_known_table
 
+  ! v lies within its variable, also in a round in which the program does not get there and the index can be too large. The size of a
+  ! variable of another file is unknown, so that only places near its beginning count
+  function is_in_variable(v) result(answer)
+    integer, intent(in) :: v
+    logical :: answer
+    integer(int64), parameter :: near = 4096, far = 1099511627776_int64
+    integer(int64) :: low, high, at, bytes
+    integer :: x
+    x = x_of(v)
+    answer = .false.
+    if (.not. is_named(x)) return
+    at = n_of(x) + n_of(v)
+    if (code_of(x) == o_local) then
+      at = at - variable_offset(a_of(x))
+      bytes = variable_bytes(a_of(x))
+    else
+      bytes = fixed_bytes((a_of(x)))
+      if (bytes == 0 .and. index_of(v) == 0) bytes = near
+    end if
+    low = 0
+    high = 0
+    if (index_of(v) > 0) call find_index_range((index_of(v)), 4, low, high)
+    if (low < -far .or. high > far) return
+    answer = at + low*scale_of(v) >= 0 .and. at + high*scale_of(v) + type_bytes(type_of(v)) <= bytes
+  end function is_in_variable
+
+  recursive subroutine find_index_range(i, depth, low, high)            ! also of a counter
+    integer, intent(in) :: i, depth
+    integer(int64), intent(out) :: low, high
+    integer(int64) :: n
+    call find_range(i, 4, low, high)
+    if (depth == 0 .or. lanes_of(i) > 0) return
+    if (code_of(i) == c_phi) call find_counter_range(i, low, high)
+    if (code_of(i) == o_convert .and. (a_of(i) == t_i32 .or. a_of(i) == t_i64) .and. type_bytes(type_of(i)) == 8) &
+      call find_index_range((x_of(i)), depth - 1, low, high)
+    if (code_of(i) /= o_add) return
+    if (.not. is_constant(y_of(i))) return
+    n = n_of(y_of(i))
+    if (.not. is_short(n)) return
+    call find_index_range((x_of(i)), depth - 1, low, high)
+    if (low > -endless) low = low + n
+    if (high < endless) high = high + n
+  end subroutine find_index_range
+
+  ! From the start and the limit of the loop, if the counter grows from one number to another
+  subroutine find_counter_range(i, low, high)
+    integer, intent(in) :: i
+    integer(int64), intent(inout) :: low, high
+    integer :: k, next, last, test
+    integer(int64) :: start, step, limit
+    if (y_of(i) /= 2) return
+    k = x_of(i)
+    if (.not. is_constant(operand(k))) k = k + 1
+    if (.not. is_constant(operand(k))) return
+    start = n_of(operand(k))
+    k = 2*x_of(i) + 1 - k
+    next = final_value(operand(k))
+    last = operand_from(k)
+    if (code_of(next) /= o_add) return
+    if (x_of(next) /= i .or. .not. is_constant(y_of(next)) .or. end_kind(last) /= e_branch) return
+    step = n_of(y_of(next))
+    test = final_value(end_value(last))
+    if (step < 1 .or. to_1(last) /= block_of(i) .or. to_2(last) == to_1(last)) return
+    if (code_of(test) /= o_less .and. code_of(test) /= o_less_equal .and. (code_of(test) /= o_not_equal .or. step > 1)) return
+    if (a_of(test) /= t_i32 .and. a_of(test) /= t_i64 .or. .not. is_constant(y_of(test))) return
+    limit = n_of(y_of(test))
+    if (.not. is_short(start) .or. .not. is_short(step) .or. .not. is_short(limit)) return
+    if (code_of(test) /= o_less_equal) limit = limit - 1
+    if (x_of(test) == i) limit = limit + step
+    if (x_of(test) /= i .and. x_of(test) /= next) return
+    if (code_of(test) == o_not_equal .and. start > limit) return
+    low = start
+    high = max(start, limit)
+  end subroutine find_counter_range
+
   ! The memory of v is there also in block b, where the program does not load it. What a called procedure knows holds from its
   ! beginning on: its caller may have asked before if the argument is present
   function can_always_be_loaded(v, b) result(answer)
@@ -794,7 +870,7 @@ contains
     logical :: answer
     integer :: f, x
     integer(int64) :: at
-    answer = is_named((x_of(v)))
+    answer = is_in_variable(v)
     if (.not. answer) answer = is_in_known_table(v)
     f = fact_of(v)
     do while (f > 0 .and. .not. answer)
