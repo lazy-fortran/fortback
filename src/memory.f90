@@ -5,7 +5,7 @@ module memory
                 o_constant, o_add, o_subtract, t_f32, t_f64
   use values, only: block_count, code_of, type_of, x_of, y_of, z_of, n_of, a_of, block_of, next_of, first_of, final_value, &
                     has_effect, is_constant, is_reached, unlink, grow, fact_of, fact_scope, fact_object, fact_outside, &
-                    values_count, scope_start, lanes_of, final_block, s_own, operand, c_phi, m_take
+                    values_count, scope_start, lanes_of, final_block, s_own, operand, c_phi, m_take, m_pure
   use fixed_data, only: is_fixed
   use edges, only: sequence, reached_count, above, dominates, before_first, before_count, before, is_open
   implicit none
@@ -94,7 +94,7 @@ contains
       call new_state((block_of(v)), v)
     else if (.not. is_call(code)) then
       call new_state((block_of(v)), 0)
-    else if (n_of(v) == 0) then                      ! mark, take, release and pure functions change nothing
+    else if (n_of(v) <= 0) then                      ! mark, take, release and pure functions change nothing
       call new_state((block_of(v)), v)
     end if
   end subroutine note_effect
@@ -221,7 +221,7 @@ contains
         do while (v > 0)
           code = code_of(v)
           if (code == o_store .or. code == o_copy_memory .or. code == o_clear_memory .or. &
-              is_call(code) .and. n_of(v) == 0) then
+              is_call(code) .and. n_of(v) <= 0) then
             if (listed - list_first(b) + 1 >= longest) return
             listed = listed + 1
             call grow(list, listed)
@@ -243,7 +243,10 @@ contains
     integer :: x, y
     integer(int64) :: first, second, bytes
     answer = .false.
-    if (is_call(code_of(c))) return                  ! not even an argument is safe: another thread can have waited for the call
+    if (is_call(code_of(c))) then                    ! not even an argument is safe: another thread can have waited for the call
+      if (n_of(c) < 0) answer = .not. is_of_thread(x_of(v))
+      return
+    end if
     answer = are_distinct((fact_of(c)), (fact_of(v)), from)
     if (answer) return
     if (code_of(v) == o_load) answer = never_changes(v)
@@ -263,6 +266,7 @@ contains
         if (is_named(x)) answer = is_taken(y)
         if (is_named(y)) answer = is_taken(x)
       end if
+      if (is_of_thread(x) .neqv. is_of_thread(y)) answer = .true.
       if (answer .or. .not. is_named(x) .or. .not. is_named(y)) return
       answer = code_of(x) /= code_of(y) .or. a_of(x) /= a_of(y)
       if (answer) return
@@ -296,7 +300,9 @@ contains
       v = way(next)
       next = next + 1
       if (code_of(v) == o_call) then
-        if (n_of(v) /= m_take) return
+        if (abs(n_of(v)) /= m_take) return
+      else if (code_of(v) == o_load) then            ! take has found it in the record of the thread
+        if (.not. is_of_thread(x_of(v))) return
       else if (code_of(v) == o_add) then             ! the address is the first operand, unless a constant took its place
         if (code_of(final_value(y_of(v))) == o_subtract) return
         call note_way(x_of(v))
@@ -312,6 +318,17 @@ contains
     end do
     answer = .true.
   end function is_taken
+
+  ! The record of the thread that fortrt_temporaries keeps, which nothing else can reach. The only function without operands that
+  ! always gives the same says where it is
+  function is_of_thread(x) result(answer)
+    integer, intent(in) :: x
+    logical :: answer
+    integer :: v
+    v = final_value(x)
+    answer = code_of(v) == o_call
+    if (answer) answer = n_of(v) == m_pure .and. y_of(v) == 0
+  end function is_of_thread
 
   subroutine note_way(x)
     integer, intent(in) :: x
