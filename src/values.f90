@@ -11,7 +11,7 @@ module values
                 o_if, o_else, o_end, o_branch, o_branch_if, o_label, o_jump, o_switch, o_case, o_copy_memory, o_clear_memory, &
                 o_square_root, o_variable, o_mark, o_take, o_release, o_fence, o_object, o_vectors, o_elsewhere, o_shared, &
                 o_any_order, o_pure, o_candidate, o_one_rounding, o_rounded, o_distant, o_nest, o_subtract, o_leading_zeros, &
-                o_multiply_high, o_smaller, o_larger, o_spares, o_changes
+                o_multiply_high, o_smaller, o_larger, o_less, o_greater, o_spares, o_changes
   use processor, only: is_arm64
   implicit none
   private
@@ -510,6 +510,13 @@ contains
     call link_last(here, v)
   end function add_value
 
+  function comparison_for(code) result(comparison)   ! that chooses the first operand of smaller and larger
+    integer, intent(in) :: code
+    integer :: comparison
+    comparison = o_less
+    if (code == o_larger) comparison = o_greater
+  end function comparison_for
+
   function fitted(v, type) result(w)                 ! an operand with the width of the operation. Integers can have another one
     integer, intent(in) :: v, type
     integer :: w
@@ -749,7 +756,15 @@ contains
           n = is_fused                               ! see fused.f90
           n_of(y) = is_fused
         end if
-        call push_address(add_value(code, type, x, y, n), fact)
+        if ((code == o_smaller .or. code == o_larger) .and. .not. type_is_real(type)) then
+          z = add_value(comparison_for(code), t_i32, x, y, 0_int64)
+          a_of(z) = type
+          v = add_value(c_select, type, x, y, 0_int64)
+          z_of(v) = z
+          call push(v)
+        else
+          call push_address(add_value(code, type, x, y, n), fact)
+        end if
       else if (code >= o_equal .and. code <= o_greater_equal) then
         y = pop()                                    ! a_of: the type of the operands
         x = pop()

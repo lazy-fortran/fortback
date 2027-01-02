@@ -47,7 +47,7 @@ Operations take their operands from a stack of values and put the result there. 
 | `round d` | | the number of this round in direction d = 0, 1 or 2, `i32` from 0. A procedure with it is a kernel: its body is one round, and all rounds can run in any order or at the same time, with the same parameters. Only the outputs for [Intel graphics](eu.md) and [NVIDIA cards](nv.md) have it |
 | `quick` | | the `divide` or `square_root` of real numbers behind it may differ in its last bits. Only NVIDIA |
 | `absolute T`, `round_down T` | a | real types: \|a\|, the largest whole number that is not greater than a. Only NVIDIA |
-| `smaller T`, `larger T` | a, b | real types: a if it is smaller or larger than b, otherwise b, also for equal numbers and if one is not a number. NVIDIA gives the other one then |
+| `smaller T`, `larger T` | a, b | a if it is smaller or larger than b, otherwise b, also for equal numbers and if one is not a number. NVIDIA gives the other one then, and has both only for real types |
 | `choose T` | a, b, condition `i32` | a if the condition is not 0, otherwise b. Both are calculated. Only NVIDIA |
 | `stage n` | | this procedure calculates a corner of a triangle (n = 1) or the colour of a point (n = 2). For a corner, `round 0` is its number and `round 1` that of the copy. Only NVIDIA, as the next four |
 | `input T n` | | number n of a corner, or number n that the corners of a triangle gave to a point between them, in perspective. n = -4 and -3: the place of a point on the screen in x and y, -2: its depth |

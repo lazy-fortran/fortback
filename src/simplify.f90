@@ -168,23 +168,19 @@ contains
     integer, intent(in) :: v
     integer, intent(out) :: w
     integer :: place, k, last
-    integer(int64) :: bits
     logical :: is_near, is_free
     place = code_of(v) + 64*type_of(v)               ! below 2**24 after each step, so that nothing overflows
     if (code_of(v) == o_call) then
       do k = x_of(v), x_of(v) + y_of(v) - 1
-        place = iand(31*place + operand(k), 16777215)
+        place = iand(31*place + mark_of(operand(k)), 16777215)
       end do
     else
-      place = iand(31*place + x_of(v), 16777215)
+      place = iand(31*place + mark_of(x_of(v)), 16777215)
+      place = iand(31*place + mark_of(y_of(v)), 16777215)
     end if
-    place = iand(31*place + y_of(v), 16777215)
     place = iand(31*place + iand(a_of(v), 1048575), 16777215)
-    bits = ieor(ieor(n_of(v), ishft(n_of(v), -20)), ishft(n_of(v), -40))       ! a real number can have all others 0
-    place = iand(31*place + int(iand(bits, 1048575_int64)), 16777215)
-    is_near = .false.                                ! a register for the way through the procedure costs more than a new value
-    if (code_of(v) == o_constant .and. .not. type_is_real(type_of(v))) is_near = .not. is_short(n_of(v))
-    if (code_of(v) == o_address .or. code_of(v) == o_procedure_address) is_near = .true.
+    place = iand(31*place + mixed_bits(n_of(v)), 16777215)
+    is_near = stays_near(v)
     if (is_near) place = iand(31*place + block_of(v), 16777215)
     if (code_of(v) == o_load) place = iand(31*place + state_of(v), 16777215)
     place = 1 + iand(place, buckets - 1)
@@ -212,6 +208,37 @@ contains
     call link_first(order(1), v)
   end subroutine find_equal
 
+  function stays_near(v) result(answer)              ! a register for the way through the procedure costs more than a new value
+    integer, intent(in) :: v
+    logical :: answer
+    answer = code_of(v) == o_address .or. code_of(v) == o_procedure_address
+    if (code_of(v) == o_constant .and. .not. type_is_real(type_of(v))) answer = .not. is_short(n_of(v))
+  end function stays_near
+
+  function mixed_bits(n) result(bits)                ! below 2**20. A real number can have all but the highest ones 0
+    integer(int64), intent(in) :: n
+    integer :: bits
+    bits = int(iand(ieor(ieor(n, ishft(n, -20)), ishft(n, -40)), 1048575_int64))
+  end function mixed_bits
+
+  ! Each block has such a value for itself. What uses them is equal all the same
+  function is_same(x, y) result(answer)
+    integer, intent(in) :: x, y
+    logical :: answer
+    answer = x == y
+    if (answer .or. x == 0 .or. y == 0) return
+    if (code_of(x) /= code_of(y) .or. .not. stays_near(x)) return
+    answer = type_of(x) == type_of(y) .and. a_of(x) == a_of(y) .and. n_of(x) == n_of(y)
+  end function is_same
+
+  function mark_of(x) result(mark)                   ! the same number for two operands that are the same
+    integer, intent(in) :: x
+    integer :: mark
+    mark = x
+    if (x == 0) return
+    if (stays_near(x)) mark = mixed_bits(n_of(x) + a_of(x))
+  end function mark_of
+
   function is_out_of_reach(w, v) result(answer)       ! the walk has left the blocks that the one of w dominates
     integer, intent(in) :: w, v
     logical :: answer
@@ -225,16 +252,18 @@ contains
     integer, intent(in) :: v, w
     logical :: answer
     integer :: k
-    answer = code_of(v) == code_of(w) .and. type_of(v) == type_of(w) .and. y_of(v) == y_of(w) .and. a_of(v) == a_of(w) .and. &
-             n_of(v) == n_of(w) .and. z_of(v) == z_of(w)
+    answer = code_of(v) == code_of(w) .and. type_of(v) == type_of(w) .and. a_of(v) == a_of(w) .and. n_of(v) == n_of(w) .and. &
+             z_of(v) == z_of(w)
     if (.not. answer) return
     if (code_of(v) == o_call) then
+      answer = y_of(v) == y_of(w)
+      if (.not. answer) return
       do k = 0, y_of(v) - 1
-        if (operand(x_of(v) + k) /= operand(x_of(w) + k)) answer = .false.
+        if (.not. is_same((operand(x_of(v) + k)), (operand(x_of(w) + k)))) answer = .false.
       end do
       return
     end if
-    answer = x_of(v) == x_of(w)
+    answer = is_same((x_of(v)), (x_of(w))) .and. is_same((y_of(v)), (y_of(w)))
     if (.not. answer .or. code_of(v) /= o_load) return
     answer = state_of(v) == state_of(w)
   end function is_equal
