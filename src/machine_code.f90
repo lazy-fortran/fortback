@@ -1,7 +1,7 @@
 ! Writes the machine code for x86-64 of a procedure whose values have their registers. Each instruction is a line of bytes for A2.
 module machine_code
   use, intrinsic :: iso_fortran_env, only: int64
-  use buffers, only: put_text, put_byte_to
+  use buffers, only: put_text, put_hexadecimal, put_byte_to
   use names, only: name_table, put_name
   use ir, only: o_leading_zeros, o_multiply_high, o_smaller, o_larger, &
                 type_bytes, type_is_real, type_is_signed, t_none, t_i8, t_i16, t_i32, t_i64, t_u8, t_u16, t_u32, t_u64, t_f32, &
@@ -110,17 +110,7 @@ contains
     end do
     is_wide_now = .false.
     call put_asides()
-    do i = 1, numbers
-      call put_label(':', number_label(i))
-      if (number_bytes_of(i) == 32) then
-        do v = 1, 4
-          call number_bytes(number_of(i), 8)
-        end do
-      else
-        call number_bytes(number_of(i), number_bytes_of(i))
-      end if
-      call end_line()
-    end do
+    call write_numbers()
   end subroutine write_machine_code
 
   subroutine move_kept(code)                         ! the registers that a call keeps. 137: into the frame, 139: back
@@ -167,6 +157,34 @@ contains
   end subroutine find_wide_blocks
 
   ! ------ Real constants, which an instruction reads from behind the procedure
+
+  subroutine write_numbers()                         ! the largest first, so that each stands at a multiple of its bytes
+    integer :: i, k, bytes
+    bytes = 0
+    do i = 1, numbers
+      bytes = max(bytes, number_bytes_of(i))
+    end do
+    if (makes_object .and. bytes > 0) then
+      call put_text(a2_text, '.numbers ')
+      call put_hexadecimal(a2_text, int(bytes, int64), 0)
+      call put_byte_to(a2_text, 10)
+    end if
+    do while (bytes > 0)
+      do i = 1, numbers
+        if (number_bytes_of(i) /= bytes) cycle
+        call put_label(':', number_label(i))
+        if (bytes == 32) then
+          do k = 1, 4
+            call number_bytes(number_of(i), 8)
+          end do
+        else
+          call number_bytes(number_of(i), bytes)
+        end if
+        call end_line()
+      end do
+      bytes = bytes/2
+    end do
+  end subroutine write_numbers
 
   function label_of_number(v) result(label)
     integer, intent(in) :: v

@@ -76,7 +76,7 @@ module registers
   integer :: values_before
   integer, parameter :: most_stays = 400
   integer :: stays                                   ! webs in memory with a register for a loop
-  integer, parameter :: least_uses = 3, many = 1000000000      ! in a block that loads a web for itself
+  integer, parameter :: least_uses = 3      ! in a block that loads a web for itself
   integer, allocatable :: stay_first(:), stay_next(:)          ! of each loop, by its first block
   integer, allocatable :: stay_in(:)                 ! of each block for itself
   integer, allocatable :: stay_web(:), stay_register(:), stay_changes(:), stay_comes_in(:)
@@ -1494,7 +1494,7 @@ contains
   ! A web in memory that one block needs several times and does not set is loaded once at its beginning, if a register is free there.
   ! stay_loop is -block
   subroutine stay_in_blocks()
-    integer :: i, w, p, v, k, b, last
+    integer :: i, w, p, b
     do i = 1, block_count
       tried(i) = 0                                   ! now: how often the block uses the web
     end do
@@ -1502,24 +1502,21 @@ contains
       w = ranked(i)
       if (web_register(w) >= 0 .or. web_slot(w) == 0 .or. lanes_of(w) > 0) cycle
       if (stays == most_stays) return
-      last = 0
-      p = part_first(w)
-      do while (p > 0)
-        v = part_of(p)
-        p = part_next(p)
-        if (v == last) cycle
-        last = v
-        tried(block_of(v)) = -many
-        do k = use_first(v), use_first(v) + uses(v) - 1
-          tried(use_block(k)) = tried(use_block(k)) + 1
-        end do
-      end do
+      call count_in_blocks(w, 1)
       p = part_first(w)
       do while (p > 0)
         b = part_block(p)
         if (tried(b) >= least_uses .and. part_from(p) <= block_begin(b)) call try_in_block(w, p, b)
         p = part_next(p)
       end do
+      call count_in_blocks(w, 0)
+    end do
+  end subroutine stay_in_blocks
+
+  subroutine count_in_blocks(w, factor)              ! the uses of w, 0: back to nothing
+    integer, intent(in) :: w, factor
+    integer :: round, p, v, last, k
+    do round = 1, 2
       last = 0
       p = part_first(w)
       do while (p > 0)
@@ -1527,13 +1524,20 @@ contains
         p = part_next(p)
         if (v == last) cycle
         last = v
-        tried(block_of(v)) = 0
-        do k = use_first(v), use_first(v) + uses(v) - 1
-          tried(use_block(k)) = 0
-        end do
+        if (round == 1) then
+          do k = use_first(v), use_first(v) + uses(v) - 1
+            tried(use_block(k)) = factor*(tried(use_block(k)) + 1)
+          end do
+        else
+          tried(block_of(v)) = -factor
+          if (code_of(v) /= c_phi) cycle
+          do k = x_of(v), x_of(v) + y_of(v) - 1
+            tried(operand_from(k)) = -factor         ! sets it at its end
+          end do
+        end if
       end do
     end do
-  end subroutine stay_in_blocks
+  end subroutine count_in_blocks
 
   function free_register(w, p) result(r)             ! for the part p of w alone, -1: none
     integer, intent(in) :: w, p
